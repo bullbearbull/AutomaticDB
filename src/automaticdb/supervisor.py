@@ -309,5 +309,5 @@ def _announce(layout: Layout, port: int) -> None:
     if not layout.dedicated:
         _say(
             "사용자 계정으로 돌고 있습니다. "
-            "이 계정으로 켠 다른 프로그램도 데이터를 읽을 수 있습니다."
+            "이 계정으로 켠 다른 프로그램도 데이터를 읽고 바꿀 수 있습니다."
         )
