@@ -105,16 +105,23 @@ REASONS: dict[Reason, tuple[str, str, str, Retry]] = {
         "하나를 잃어버려도 들어올 수 있도록 기기를 하나 더 등록하세요.",
         "after_fix",
     ),
-    "fixed_device_needed": (
+    "fixed_devices_needed": (
         "conflict",
-        "동기화되지 않는 기기(보안 키 등)를 먼저 등록해야 합니다.",
-        "그런 기기를 등록한 뒤에 다시 하세요. 그러지 않으면 스스로 들어올 수 없게 됩니다.",
+        "동기화되지 않는 기기(보안 키 등)를 먼저 둘 이상 등록해야 합니다.",
+        "그런 기기를 등록한 뒤에 다시 하세요. 막고 14일이 지나면 그런 기기로만 들어올 수 있습니다.",
         "after_fix",
     ),
     "synced_device": (
         "conflict",
         "여러 기기로 동기화되는 패스키는 받지 않도록 정해져 있습니다.",
         "보안 키처럼 동기화되지 않는 기기로 등록하세요.",
+        "after_fix",
+    ),
+    "synced_device_in_recovery": (
+        "conflict",
+        "여러 기기로 동기화되는 패스키는 받지 않도록 정해져 있습니다.",
+        "보안 키처럼 동기화되지 않는 기기로 등록하세요. 그런 기기가 없으면 서버 PC에서 "
+        "`automaticdb setup-code --recover --allow-synced`로 코드를 새로 내세요.",
         "after_fix",
     ),
     "too_many_devices": (

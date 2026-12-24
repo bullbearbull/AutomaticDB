@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import urllib.request
 from typing import Any
 
 import pytest
@@ -193,6 +194,30 @@ def test_other_websites_cannot_call(server: Server, headers: dict[str, str]) -> 
     status, answer = server.call("/v1/tables", headers=headers)
     assert (status, answer["ok"]) == (403, False)
     assert "data" not in answer
+
+
+def test_the_screen_is_closed_to_other_sites(server: Server) -> None:
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    for path in ("/", "/screen/app.js", "/screen/style.css"):
+        with opener.open(f"{server.origin}{path}", timeout=20) as answer:
+            headers = answer.headers
+        rules = dict(
+            rule.strip().split(" ", 1) for rule in headers["Content-Security-Policy"].split(";")
+        )
+        assert rules == {
+            "default-src": "'none'",
+            "script-src": "'self'",
+            "style-src": "'self'",
+            "connect-src": "'self'",
+            "img-src": "data:",
+            "base-uri": "'none'",
+            "form-action": "'none'",
+            "frame-ancestors": "'none'",
+        }
+        assert headers["Cross-Origin-Opener-Policy"] == "same-origin"
+        assert headers["Cross-Origin-Resource-Policy"] == "same-origin"
+        assert headers["Referrer-Policy"] == "no-referrer"
+        assert headers["X-Content-Type-Options"] == "nosniff"
 
 
 def test_the_same_address_can_call(server: Server) -> None:

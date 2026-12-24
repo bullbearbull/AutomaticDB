@@ -12,6 +12,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from automaticdb.access import limits
 from automaticdb.access.permission import ROLES
 from automaticdb.access.secret import digest
+from automaticdb.web.catalog import TABLE_NAME
 from automaticdb.web.envelope import ApiError
 from automaticdb.web.services import services
 
@@ -191,7 +192,8 @@ async def check_table(conn: psycopg.AsyncConnection, token: Token, name: str, wh
         SELECT 1 FROM access.api_token_table s JOIN catalog.table_entry t USING (table_id)
         WHERE s.token_id = %s AND t.name = %s
         """,
-        [token.token_id, name],
+        # 표의 이름이 될 수 없는 것은 없는 표로 본다.
+        [token.token_id, name if TABLE_NAME.fullmatch(name) else None],
     )
     if await cursor.fetchone() is None:
         raise out_of_scope(

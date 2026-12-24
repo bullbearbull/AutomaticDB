@@ -6,8 +6,10 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-Id = Annotated[str, Field(min_length=1, max_length=1400)]
-Encoded = Annotated[str, Field(min_length=1, max_length=8192)]
+from automaticdb.access.change import NO_NUL
+
+Id = Annotated[str, Field(min_length=1, max_length=1400, pattern=NO_NUL)]
+Encoded = Annotated[str, Field(min_length=1, max_length=8192, pattern=NO_NUL)]
 
 
 class _Part(BaseModel):
@@ -16,15 +18,17 @@ class _Part(BaseModel):
 
 class Attestation(_Part):
     clientDataJSON: Encoded
-    attestationObject: Annotated[str, Field(min_length=1, max_length=65536)]
-    transports: Annotated[list[Annotated[str, Field(max_length=20)]], Field(max_length=10)] = []
+    attestationObject: Annotated[str, Field(min_length=1, max_length=65536, pattern=NO_NUL)]
+    transports: Annotated[
+        list[Annotated[str, Field(max_length=20, pattern=NO_NUL)]], Field(max_length=10)
+    ] = []
 
 
 class Assertion(_Part):
     clientDataJSON: Encoded
     authenticatorData: Encoded
     signature: Encoded
-    userHandle: Annotated[str, Field(max_length=100)] | None = None
+    userHandle: Annotated[str, Field(max_length=100, pattern=NO_NUL)] | None = None
 
 
 class NewCredential(_Part):

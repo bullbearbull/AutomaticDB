@@ -66,6 +66,11 @@ def _parser() -> argparse.ArgumentParser:
     code.add_argument(
         "--recover", action="store_true", help="기기를 모두 잃은 관리자를 되살릴 코드를 낸다"
     )
+    code.add_argument(
+        "--allow-synced",
+        action="store_true",
+        help="동기화되는 패스키를 막아 두었어도 받는다. --recover와 함께 적는다",
+    )
     commands.add_parser("setup-accounts", help="전용 운영체제 계정을 만든다(리눅스, 관리자 권한)")
     return parser
 
@@ -137,11 +142,14 @@ def _setup_code(options: argparse.Namespace) -> int:
     from automaticdb.layout import find_layout
     from automaticdb.supervisor import run_as, running
 
+    if options.allow_synced and not options.recover:
+        raise SetupError("--allow-synced는 --recover와 함께 적으세요.")
     layout = find_layout(options.home)
     record = running(layout)
     if record is None:
         raise SetupError("돌고 있지 않습니다. `automaticdb start`로 먼저 켜세요.")
-    ended = run_as(layout.keeper_account, setup_code.command(layout, recover=options.recover))
+    command = setup_code.command(layout, recover=options.recover, allow_synced=options.allow_synced)
+    ended = run_as(layout.keeper_account, command)
     if ended == 0:
         print(f"이 PC의 브라우저에서 http://localhost:{record['port']} 을 열고 코드를 넣으세요.")
     return ended

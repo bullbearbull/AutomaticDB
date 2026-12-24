@@ -16,6 +16,7 @@ from psycopg_pool import PoolClosed, PoolTimeout
 from starlette.exceptions import HTTPException
 
 from automaticdb import __version__
+from automaticdb.access.change import UNUSABLE_NAME
 from automaticdb.access.passkey import local_site
 from automaticdb.access.permission import DATA_READ
 from automaticdb.web import admin, catalog, login, query, screen
@@ -122,8 +123,11 @@ def create_app() -> FastAPI:
     @app.exception_handler(RequestValidationError)
     async def on_invalid(request: Request, error: RequestValidationError) -> JSONResponse:
         # 기본 처리는 받은 본문을 그대로 돌려준다. 어디가 틀렸는지만 알린다.
-        first = error.errors()[0]["loc"]
-        return failure(request.state.request_id, _unreadable_request(_where(first)))
+        first = error.errors()[0]
+        where = _where(first["loc"])
+        if first["type"] == UNUSABLE_NAME:
+            return failure(request.state.request_id, _unusable_name(where))
+        return failure(request.state.request_id, _unreadable_request(where))
 
     @app.exception_handler(HTTPException)
     async def on_http_error(request: Request, error: HTTPException) -> JSONResponse:
@@ -240,6 +244,16 @@ def _unreadable_request(where: str | None) -> ApiError:
         "요청의 모양이 맞지 않습니다.",
         where=where,
         what_to_do="GET /v1/openapi.json 에서 요청의 모양을 확인하세요.",
+        retry="after_fix",
+    )
+
+
+def _unusable_name(where: str | None) -> ApiError:
+    return ApiError(
+        "invalid_request",
+        "쓸 수 없는 이름입니다.",
+        where=where,
+        what_to_do="한 글자 이상 적고, 이어 붙인 이모지, 줄바꿈, 보통이 아닌 빈칸은 빼세요.",
         retry="after_fix",
     )
 

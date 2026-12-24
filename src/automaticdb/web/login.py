@@ -34,11 +34,12 @@ class SetupCode(_Strict):
     code: Annotated[str, Field(min_length=1, max_length=100)]
     #: 화면에 보일 이름. 되살리는 코드이면 예전 이름을 그대로 쓴다.
     name: Label | None = None
+    #: 등록할 기기의 이름.
+    label: Label
 
 
 class FirstDevice(_Strict):
     credential: NewCredential
-    label: Label
 
 
 class Answer(_Strict):
@@ -56,7 +57,9 @@ async def begin_registration(request: Request, body: SetupCode) -> JSONResponse:
             what_to_do=f"서버 PC에서 {services(request).site.origin} 을 여세요.",
             retry="no",
         )
-    job = BeginRegistration(code_hash=setup_code_digest(body.code).hex(), name=body.name)
+    job = BeginRegistration(
+        code_hash=setup_code_digest(body.code).hex(), name=body.name, label=body.label
+    )
     return success(request.state.request_id, await hand_over(services(request).state, job))
 
 
@@ -68,7 +71,6 @@ async def finish_registration(
         registration_id=registration_id,
         account_id=None,
         credential=body.credential.model_dump(),
-        label=body.label,
     )
     made = await hand_over(services(request).state, job)
     return await _log_in(request, made["account_id"], made["device_id"])

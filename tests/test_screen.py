@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -52,6 +53,24 @@ class Screen:
         """이 기기가 물음에 답하게 하거나, 답하지 않게 한다."""
         self.devices.send(
             "WebAuthn.setAutomaticPresenceSimulation", {"authenticatorId": device, "enabled": yes}
+        )
+
+    def kept(self, device: str) -> int:
+        """이 기기에 든 패스키의 수."""
+        found = self.devices.send("WebAuthn.getCredentials", {"authenticatorId": device})
+        return len(found["credentials"])
+
+    def fail_once(self, path: str) -> None:
+        """이 주소를 다음에 한 번 부르면 서버가 답하지 못한 것으로 한다."""
+        error = {
+            "code": "unavailable",
+            "message": "답하지 않습니다.",
+            "what_to_do": "잠시 뒤에 하세요.",
+        }
+        self.page.route(
+            f"{self.server.origin}{path}",
+            lambda route: route.fulfill(status=503, json={"ok": False, "error": error}),
+            times=1,
         )
 
     def button(self, name: str) -> None:
@@ -99,7 +118,13 @@ def test_the_whole_way_through_the_screen(screen: Screen) -> None:
     page.get_by_label("설정 코드").fill(server.setup_code())
     page.get_by_label("이름", exact=True).fill("김관리")
     # 받은 글자를 HTML로 읽지 않아야 한다.
-    page.get_by_label("기기의 이름").fill("<img src=x onerror=alert(1)>")
+    label = page.get_by_label("기기의 이름")
+    # 쓸 수 없는 이름은 기기에 묻기 전에 알린다. 기기에 쓰지 못할 패스키가 남지 않는다.
+    label.fill("회사 맥북 👩\u200d💻")
+    screen.button("기기 등록")
+    expect(page.get_by_role("status")).to_contain_text("쓸 수 없는 이름입니다")
+    assert screen.kept(laptop) == 0
+    label.fill("<img src=x onerror=alert(1)>")
     screen.picture("1-등록")
     screen.button("기기 등록")
 
@@ -127,8 +152,7 @@ def test_the_whole_way_through_the_screen(screen: Screen) -> None:
     expect(page.get_by_role("status")).to_contain_text("이미 등록한 기기입니다")
     screen.button("기기")
     expect(page.get_by_role("row", name="보안 키 또")).to_have_count(0)
-    kept = screen.devices.send("WebAuthn.getCredentials", {"authenticatorId": key})
-    assert len(kept["credentials"]) == 1
+    assert screen.kept(key) == 1
 
     screen.button("표")
     screen.title("표")
@@ -144,15 +168,21 @@ def test_the_whole_way_through_the_screen(screen: Screen) -> None:
     screen.button("발급")
     expect(page.get_by_role("status")).to_contain_text("표를 하나 이상 고르거나")
     page.get_by_label("거래처(예시) (sample_supplier)").check()
+    # 발급한 뒤에 목록을 받지 못해도 토큰은 보여 준다. 다시 받을 수 없기 때문이다.
+    screen.fail_once("/v1/tables")
     screen.button("발급")
+    expect(page.get_by_role("status")).to_contain_text("잠시 뒤에")
     token = page.locator("#token")
     expect(token).to_contain_text("adb_")
     text = token.inner_text()
     screen.picture("4-토큰")
     headers = {"Authorization": f"Bearer {text}"}
     assert server.send("/v1/tables", headers=headers)[0] == 200
-    # 다시 열면 토큰이 보이지 않는다. 로그인은 그대로다.
+    # 서버가 답하지 않을 때 열었으면 다시 해 볼 수 있다. 다시 열면 토큰은 보이지 않는다.
+    screen.fail_once("/v1/health")
     page.reload()
+    screen.title("열지 못했습니다")
+    screen.button("다시 시도")
     screen.title("표")
     screen.button("토큰")
     expect(page.get_by_role("row", name="보고서")).to_contain_text("sample_supplier")
@@ -212,5 +242,6 @@ def test_the_whole_way_through_the_screen(screen: Screen) -> None:
         f"127.0.0.1:{server.port}",
         f"localhost:{server.port}",
     }
-    # 마지막의 거절(401) 하나 말고는 알린 잘못이 없어야 한다. 내용 보안 정책을 어긴 것도 여기 뜬다.
-    assert ["401" in problem for problem in screen.problems] == [True], screen.problems
+    # 위에서 일부러 낸 것 말고는 알린 잘못이 없어야 한다. 내용 보안 정책을 어긴 것도 여기 뜬다.
+    seen = [re.findall(r"status of (\d+)", problem) for problem in screen.problems]
+    assert seen == [["400"], ["503"], ["503"], ["401"]], screen.problems

@@ -12,7 +12,7 @@ from psycopg.rows import dict_row
 from pydantic import BaseModel, ConfigDict, Field
 
 from automaticdb.access import limits
-from automaticdb.access.change import Change, Label
+from automaticdb.access.change import Change
 from automaticdb.access.credential import NewCredential, SignedCredential
 from automaticdb.access.job import ConfirmChange, FinishRegistration, ProposeChange
 from automaticdb.access.permission import SETTINGS_MANAGE
@@ -41,7 +41,6 @@ class AddedDevice(_Strict):
     # JSON에서는 글자로 온다.
     registration_id: Annotated[uuid.UUID, Field(strict=False)]
     credential: NewCredential
-    label: Label
 
 
 async def _rows(request: Request, statement: str, values: dict[str, Any]) -> list[dict[str, Any]]:
@@ -79,7 +78,6 @@ async def add_device(request: Request, person: LoggedIn, body: AddedDevice) -> J
         registration_id=body.registration_id,
         account_id=person.account_id,
         credential=body.credential.model_dump(),
-        label=body.label,
     )
     made = await hand_over(services(request).state, job)
     return success(

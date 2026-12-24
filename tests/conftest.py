@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import pwd
+import re
 import shutil
 import signal
 import socket
@@ -25,7 +26,8 @@ from typing import Any
 
 import pytest
 
-from automaticdb.layout import KEEPER_ACCOUNT, WEB_ACCOUNT, current_account
+from automaticdb.layout import DB_ACCOUNT, KEEPER_ACCOUNT, WEB_ACCOUNT, current_account
+from automaticdb.postgres import find_binaries
 from tests.device import Device
 
 START_LIMIT_S = 60
@@ -68,13 +70,14 @@ class Server:
             check=False,
         )
 
-    def launch(self) -> None:
+    def launch(self, screen: int | None = None) -> None:
+        """켠다. `screen`은 알리는 글을 받을 곳이고, 적지 않으면 파일에 남긴다."""
         with self.output.open("ab") as output:
             place = ["--home", str(self.home), "--port", str(self.port)]
             self.process = subprocess.Popen(
                 [sys.executable, "-m", "automaticdb", "start", *place],
-                stdout=output,
-                stderr=output,
+                stdout=screen or output,
+                stderr=screen or output,
             )
 
     def start(self) -> None:
@@ -133,10 +136,13 @@ class Server:
         """설정 코드로 등록하고 그 사람으로 로그인해 둔다."""
         device = device or Device(self.origin)
         self.login = {}
-        asked = self.ask("/v1/registrations", {"code": self.setup_code(*words), "name": "김관리"})
+        asked = self.ask(
+            "/v1/registrations",
+            {"code": self.setup_code(*words), "name": "김관리", "label": "첫 기기"},
+        )
         self._enter(
             f"/v1/registrations/{asked['registration_id']}",
-            {"credential": device.register(asked["options"]), "label": "첫 기기"},
+            {"credential": device.register(asked["options"])},
         )
         return device
 
@@ -164,14 +170,13 @@ class Server:
         )
 
     def add_device(self, device: Device, new: Device) -> tuple[int, dict[str, Any]]:
-        status, asked = self.change(device, action="device.add")
+        status, asked = self.change(device, action="device.add", label="둘째 기기")
         assert status == 200, asked
         return self.call(
             "/v1/admin/devices",
             {
                 "registration_id": asked["data"]["registration_id"],
                 "credential": new.register(asked["data"]["options"]),
-                "label": "둘째 기기",
             },
         )
 
@@ -214,6 +219,29 @@ def as_account(
 ) -> subprocess.CompletedProcess[str]:
     """그 운영체제 계정으로 DB에 바로 붙어 본다."""
     return run_python(account, _RUN, str(server.home / "run"), "automaticdb", role, *statements)
+
+
+def read_stopped(server: Server, statement: str) -> list[str]:
+    """꺼 둔 서버의 DB를 단독 모드로 열어 한 컬럼을 읽는다."""
+    answer = subprocess.run(
+        [
+            str(find_binaries() / "postgres"),
+            "--single",
+            "-D",
+            str(server.home / "postgres" / "data"),
+            "automaticdb",
+        ],
+        input=f"{statement}\n",
+        capture_output=True,
+        text=True,
+        cwd="/",
+        check=True,
+        user=DB_ACCOUNT if DEDICATED else None,
+        group=pwd.getpwnam(DB_ACCOUNT).pw_gid if DEDICATED else None,
+        extra_groups=[] if DEDICATED else None,
+    )
+    # 한 칸이 `\t 1: 이름 = "값"\t(typeid = ...)`으로 나온다.
+    return re.findall(r'^\t 1: \w+ = "(.*)"\t', answer.stdout, re.MULTILINE)
 
 
 @pytest.fixture(scope="session")

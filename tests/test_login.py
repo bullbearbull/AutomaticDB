@@ -125,11 +125,18 @@ def test_a_wrong_answer_does_not_log_in(new_server: Callable[[], Server]) -> Non
     server.log_in(device)
 
 
-def test_a_login_answer_works_once(desk: tuple[Server, Device]) -> None:
+def test_a_login_answer_works_once_and_soon(desk: tuple[Server, Device]) -> None:
     server, device = desk
     asked = server.ask("/v1/login", {})
     body = {"credential": device.sign(asked["options"])}
     assert server.send(f"/v1/login/{asked['login_id']}", body)[0] == 200
+    assert server.send(f"/v1/login/{asked['login_id']}", body)[0] == 401
+    asked = server.ask("/v1/login", {})
+    late = as_account(
+        server, WEB, STATE_ROLE, "UPDATE access.login_challenge SET expires_at = now()"
+    )
+    assert late.returncode == 0, late.stderr
+    body = {"credential": device.sign(asked["options"])}
     assert server.send(f"/v1/login/{asked['login_id']}", body)[0] == 401
 
 
@@ -152,7 +159,8 @@ def test_setup_codes(new_server: Callable[[], Server]) -> None:
     assert server.command("setup-code", "--recover").returncode == 1
 
     def begin(code: str, name: str | None = "김관리", **headers: str) -> tuple[int, Any]:
-        status, answer, _ = server.send("/v1/registrations", {"code": code, "name": name}, headers)
+        body = {"code": code, "name": name, "label": "기기"}
+        status, answer, _ = server.send("/v1/registrations", body, headers)
         return status, answer
 
     old = server.setup_code()
@@ -162,18 +170,17 @@ def test_setup_codes(new_server: Callable[[], Server]) -> None:
         assert begin(wrong)[0] in (400, 401), wrong
     assert begin(code, None)[1]["error"]["code"] == "invalid_request"
     assert begin(code, "두\n줄")[1]["error"]["code"] == "invalid_request"
-    forwarded = {"X-Forwarded-For": "10.0.0.1"}
-    assert server.send("/v1/registrations", {"code": code, "name": "김"}, forwarded)[0] == 403
+    assert begin(code, **{"X-Forwarded-For": "10.0.0.1"})[0] == 403
 
     # 기기의 답이 틀리면 코드는 남는다. 같은 코드로 다시 할 수 있다.
     device = Device(server.origin, verifies=False)
     status, asked = begin(code)
     assert status == 200
     path = f"/v1/registrations/{asked['data']['registration_id']}"
-    body = {"credential": device.register(asked["data"]["options"]), "label": "기기"}
+    body = {"credential": device.register(asked["data"]["options"])}
     assert server.send(path, body)[1]["error"]["code"] == "not_confirmed"
     device.verifies = True
-    body = {"credential": device.register(asked["data"]["options"]), "label": "기기"}
+    body = {"credential": device.register(asked["data"]["options"])}
     assert server.send(path, body)[1]["error"]["code"] == "conflict"
 
     # 소문자와 빈칸으로 옮겨 적어도 되고, 두 번 시작해도 등록은 한 번만 된다.
@@ -182,13 +189,101 @@ def test_setup_codes(new_server: Callable[[], Server]) -> None:
     for asked, expected in ((first, 200), (second, 401)):
         path = f"/v1/registrations/{asked['data']['registration_id']}"
         new = Device(server.origin)
-        body = {"credential": new.register(asked["data"]["options"]), "label": "기기"}
+        body = {"credential": new.register(asked["data"]["options"])}
         # 앞의 등록이 코드를 쓰면 그 코드로 시작한 다른 등록도 사라진다.
         assert server.send(path, body)[0] in (expected, 409)
     assert begin(code)[0] == 401
     again = server.command("setup-code")
     assert again.returncode == 1
     assert "이미 등록한 사람이" in again.stderr
+
+
+#: 설정 코드의 기한만 지나게 한다. 그 코드로 하던 등록은 그대로 둔다.
+_EXPIRE_CODE = """
+DO $$
+DECLARE old access.registration;
+BEGIN
+    SELECT * INTO old FROM access.registration ORDER BY expires_at DESC LIMIT 1;
+    WITH gone AS (DELETE FROM access.invitation RETURNING *)
+    INSERT INTO access.invitation (code_hash, recovers, allows_synced, expires_at)
+    SELECT code_hash, recovers, allows_synced, now() FROM gone;
+    IF old.registration_id IS NOT NULL THEN
+        INSERT INTO access.registration SELECT old.*;
+    END IF;
+END
+$$
+"""
+
+
+def _as_keeper(server: Server, *statements: str) -> str:
+    done = as_account(server, KEEPER, ACCESS_ROLE, *statements)
+    assert done.returncode == 0, done.stderr
+    return done.stdout.strip()
+
+
+def test_setup_codes_and_registrations_end(new_server: Callable[[], Server]) -> None:
+    server = new_server()
+    server.start()
+
+    def begin(code: str) -> tuple[int, Any]:
+        body = {"code": code, "name": "김관리", "label": "기기"}
+        status, answer, _ = server.send("/v1/registrations", body)
+        return status, answer
+
+    def finish(asked: dict[str, Any]) -> tuple[int, str]:
+        body = {"credential": Device(server.origin).register(asked["data"]["options"])}
+        path = f"/v1/registrations/{asked['data']['registration_id']}"
+        status, answer, _ = server.send(path, body)
+        return status, answer["error"]["code"]
+
+    # 시작하고 5분이 지나면 마칠 수 없다. 코드는 남아 다시 시작할 수 있다.
+    code = server.setup_code()
+    _, asked = begin(code)
+    _as_keeper(
+        server,
+        "WITH old AS (DELETE FROM access.registration RETURNING *)"
+        " INSERT INTO access.registration SELECT registration_id, code_hash, account_id, handle,"
+        " name, label, challenge, now() FROM old",
+    )
+    assert finish(asked) == (409, "conflict")
+    # 코드의 기한이 지나면 시작할 수도, 이미 시작한 것을 마칠 수도 없다.
+    status, asked = begin(code)
+    assert status == 200
+    _as_keeper(server, _EXPIRE_CODE)
+    assert _as_keeper(server, "SELECT count(*) FROM access.registration") == "1"
+    assert finish(asked) == (401, "not_authenticated")
+    assert begin(code)[0] == 401
+    server.register()
+
+
+@pytest.mark.parametrize("name", ["", "  ", "두\n줄", "내\u00a0맥북", "내\u3000맥북", "👩\u200d💻"])
+def test_an_unusable_name_is_refused_before_asking_the_device(
+    desk: tuple[Server, Device], name: str
+) -> None:
+    server, device = desk
+    body = {"code": "아무 코드", "name": "김관리", "label": name}
+    status, answer, _ = server.send("/v1/registrations", body)
+    assert (status, answer["error"]["message"]) == (400, "쓸 수 없는 이름입니다.")
+    assert answer["error"]["where"] == "label"
+    status, answer = server.change(device, action="device.add", label=name)
+    assert (status, answer["error"]["message"]) == (400, "쓸 수 없는 이름입니다.")
+
+
+def test_letters_the_db_cannot_hold(desk: tuple[Server, Device]) -> None:
+    server, device = desk
+    asked = server.ask("/v1/login", {})
+    signed = device.sign(asked["options"])
+    signed["response"]["signature"] = "x\x00"
+    assert server.send(f"/v1/login/{asked['login_id']}", {"credential": signed})[0] == 400
+    made = Device(server.origin).register({"user": {"id": "AAAA"}, "challenge": "AAAA"})
+    path = "/v1/registrations/00000000-0000-0000-0000-000000000000"
+    for broken in (
+        {**made, "id": "x\x00"},
+        {**made, "response": {**made["response"], "transports": ["\x00"]}},
+        {**made, "response": {**made["response"], "attestationObject": "\x00"}},
+    ):
+        status, answer, _ = server.send(path, {"credential": broken})
+        assert (status, answer["error"]["code"]) == (400, "invalid_request")
 
 
 def test_recovery_cuts_everything_old(new_server: Callable[[], Server]) -> None:
@@ -203,8 +298,17 @@ def test_recovery_cuts_everything_old(new_server: Callable[[], Server]) -> None:
     token = {"Authorization": f"Bearer {issued['data']['token']}"}
     assert server.send("/v1/tables", headers=token)[0] == 200
     old_login = server.login
+    # 잃은 기기로 하던 등록과 변경도 남지 않는다.
+    _ask_to_add(server, lost)
+    _propose(server)
+    waiting = (
+        "SELECT (SELECT count(*) FROM access.registration)"
+        " || ' ' || (SELECT count(*) FROM access.confirmation)"
+    )
+    assert _as_keeper(server, waiting) == "1 1"
 
     server.register(None, "--recover")
+    assert _as_keeper(server, waiting) == "0 0"
     # 이름은 예전 것을 그대로 쓴다.
     assert server.ask("/v1/session")["name"] == "김관리"
     assert len(server.ask("/v1/admin/devices")["devices"]) == 1
@@ -285,6 +389,20 @@ def test_every_refusal_is_explained() -> None:
     assert set(REASONS) == set(get_args(Reason))
 
 
+def test_a_change_is_checked_again_when_confirmed(new_server: Callable[[], Server]) -> None:
+    server = new_server()
+    server.start()
+    first, second = server.register(), Device(server.origin)
+    assert server.add_device(first, second)[0] == 200
+    path, options = _propose(server)
+    ids = [d["device_id"] for d in server.ask("/v1/admin/devices")["devices"]]
+    assert server.change(first, action="device.remove", device_id=ids[1])[0] == 200
+    # 적어 둘 때는 기기가 둘이었지만 지금은 하나다.
+    status, answer = server.call(path, {"credential": first.sign(options)})
+    assert (status, answer["error"]["code"]) == (409, "conflict")
+    assert server.ask("/v1/admin/tokens")["tokens"] == []
+
+
 def test_a_login_signature_is_not_a_confirmation(pair: tuple[Server, Device, Device]) -> None:
     server, device, _ = pair
     path, _ = _propose(server)
@@ -292,7 +410,7 @@ def test_a_login_signature_is_not_a_confirmation(pair: tuple[Server, Device, Dev
     assert server.call(path, {"credential": device.sign(login["options"])})[0] == 403
 
 
-@pytest.mark.parametrize("how", ["stranger", "unverified", "late"])
+@pytest.mark.parametrize("how", ["stranger", "unverified", "copied", "late"])
 def test_a_confirmation_needs_a_registered_device_now(
     pair: tuple[Server, Device, Device], how: str
 ) -> None:
@@ -302,6 +420,9 @@ def test_a_confirmation_needs_a_registered_device_now(
         credential = Device(server.origin).sign(options)
     elif how == "unverified":
         credential = _copy(device, verifies=False, counter=device.counter + 100).sign(options)
+    elif how == "copied":
+        # 앞서 쓴 횟수로 답하면 베낀 기기로 본다.
+        credential = _copy(device, counter=0).sign(options)
     else:
         credential = device.sign(options)
         late = as_account(
@@ -326,21 +447,20 @@ def test_a_device_cannot_be_added_without_the_confirmation(
     body = {
         "registration_id": "00000000-0000-0000-0000-000000000000",
         "credential": Device(server.origin).register(fake),
-        "label": "x",
     }
     assert server.call("/v1/admin/devices", body)[1]["error"]["code"] == "conflict"
     # 기기를 더하는 등록을 설정 코드의 주소로 마칠 수 없다. 거기서는 로그인까지 된다.
-    status, asked = server.change(device, action="device.add")
+    status, asked = server.change(device, action="device.add", label="x")
     assert status == 200
     path = f"/v1/registrations/{asked['data']['registration_id']}"
     new = Device(server.origin)
-    body = {"credential": new.register(asked["data"]["options"]), "label": "x"}
+    body = {"credential": new.register(asked["data"]["options"])}
     assert server.send(path, body)[0] == 409
 
 
 def _ask_to_add(server: Server, device: Device) -> dict[str, Any]:
     """기기를 더하겠다고 하고, 브라우저에 넘길 물음을 받는다."""
-    status, asked = server.change(device, action="device.add")
+    status, asked = server.change(device, action="device.add", label="x")
     assert status == 200, asked
     options: dict[str, Any] = asked["data"]["options"]
     return options
@@ -365,6 +485,15 @@ def test_removing_a_device_ends_its_login(new_server: Callable[[], Server]) -> N
     assert server.ask("/v1/session")["device_id"] == ids[1]
 
 
+def _recover(server: Server, device: Device, *words: str) -> tuple[int, dict[str, Any]]:
+    """되살려 본다. 되면 그 기기로 로그인해 둔다."""
+    code = server.setup_code("--recover", *words)
+    asked = server.ask("/v1/registrations", {"code": code, "name": None, "label": "새 기기"})
+    body = {"credential": device.register(asked["options"])}
+    status, answer, _ = server.send(f"/v1/registrations/{asked['registration_id']}", body)
+    return status, answer
+
+
 def test_synced_passkeys_can_be_refused(new_server: Callable[[], Server]) -> None:
     server = new_server()
     server.start()
@@ -372,47 +501,93 @@ def test_synced_passkeys_can_be_refused(new_server: Callable[[], Server]) -> Non
     server.register(synced)
     assert server.add_device(synced, also_synced)[0] == 200
     refuse = {"action": "login_policy.set", "synced_devices": "restricted"}
-    # 막는 사람이 스스로 못 들어오게 되지 않아야 한다.
-    status, answer = server.change(synced, **refuse)
-    assert (status, answer["error"]["code"]) == (409, "conflict")
-
-    key = Device(server.origin)
-    assert server.add_device(synced, key)[0] == 200
+    allow = {"action": "login_policy.set", "synced_devices": "allowed"}
+    # 막은 뒤에도 기기가 둘 남아야 설정을 다시 바꿀 수 있다. 하나로는 막을 수 없다.
+    key, other_key = Device(server.origin), Device(server.origin)
+    for new in (key, other_key):
+        status, answer = server.change(synced, **refuse)
+        assert (status, answer["error"]["code"]) == (409, "conflict")
+        assert "둘 이상" in answer["error"]["message"]
+        assert server.add_device(synced, new)[0] == 200
     assert server.change(synced, **refuse)[0] == 200
     assert server.ask("/v1/admin/settings")["login_policy"]["synced_devices"] == "restricted"
     status, answer = server.add_device(key, Device(server.origin, synced=True))
     assert status == 409
     assert "동기화" in answer["error"]["message"]
-    # 되살리는 길로도 받지 않고, 거절했으면 예전 기기를 그대로 둔다.
-    new = Device(server.origin, synced=True)
-    begin = {"code": server.setup_code("--recover"), "name": "김관리"}
-    asked = server.ask("/v1/registrations", begin)
-    body = {"credential": new.register(asked["options"]), "label": "x"}
-    assert server.call(f"/v1/registrations/{asked['registration_id']}", body)[0] == 409
     devices = server.ask("/v1/admin/devices")["devices"]
-    assert [d["usable_until"] is not None for d in devices] == [True, True, False]
-    # 남은 하나가 곧 못 쓰게 될 기기라면 지울 수 없다.
-    key_id = devices[2]["device_id"]
-    assert server.change(key, action="device.remove", device_id=key_id)[0] == 409
+    assert [d["usable_until"] is not None for d in devices] == [True, True, False, False]
 
     # 14일 동안은 예전 것으로도 들어오고, 그 뒤에는 못 들어온다. 언제 등록했든 막은 때부터 센다.
-    assert _try_login(server, also_synced)[0] == 200
-    later = as_account(
-        server,
-        KEEPER,
-        ACCESS_ROLE,
-        "UPDATE access.login_policy SET changed_at = changed_at - interval '15 days'",
+    server.log_in(also_synced)
+    old_login = server.login
+    assert server.send("/v1/session", headers=old_login)[0] == 200
+    _as_keeper(
+        server, "UPDATE access.login_policy SET changed_at = changed_at - interval '15 days'"
     )
-    assert later.returncode == 0, later.stderr
+    # 켜 둔 로그인도 함께 끊긴다.
+    assert server.send("/v1/session", headers=old_login)[0] == 401
     assert _try_login(server, also_synced)[0] == 401
     assert _try_login(server, synced)[0] == 401
     server.log_in(key)
     usable = [d["usable"] for d in server.ask("/v1/admin/devices")["devices"]]
-    assert usable == [False, False, True]
+    assert usable == [False, False, True, True]
 
     # 다시 허용하면 쓸 수 있게 되므로, 못 쓰는 동안에도 또 등록하지 못하게 알린다.
-    asked = _ask_to_add(server, key)
-    assert _excluded(asked) == {synced.credential_id, also_synced.credential_id, key.credential_id}
+    every = {d.credential_id for d in (synced, also_synced, key, other_key)}
+    assert _excluded(_ask_to_add(server, key)) == every
+    # 막은 지 14일이 지나도 스스로 되돌릴 수 있다.
+    assert server.change(key, **allow)[0] == 200
+    assert _try_login(server, also_synced)[0] == 200
+
+
+def test_the_last_lasting_device_stays(new_server: Callable[[], Server]) -> None:
+    server = new_server()
+    server.start()
+    key, other_key = server.register(), Device(server.origin)
+    synced = Device(server.origin, synced=True)
+    for new in (other_key, synced):
+        assert server.add_device(key, new)[0] == 200
+    refuse = {"action": "login_policy.set", "synced_devices": "restricted"}
+    assert server.change(key, **refuse)[0] == 200
+    ids = [d["device_id"] for d in server.ask("/v1/admin/devices")["devices"]]
+    assert server.change(key, action="device.remove", device_id=ids[1])[0] == 200
+    # 남은 하나가 곧 못 쓰게 될 기기라면 지울 수 없다.
+    status, answer = server.change(key, action="device.remove", device_id=ids[0])
+    assert (status, answer["error"]["code"]) == (409, "conflict")
+
+
+def test_recovery_while_synced_passkeys_are_refused(new_server: Callable[[], Server]) -> None:
+    server = new_server()
+    server.start()
+    key = server.register()
+    assert server.add_device(key, Device(server.origin))[0] == 200
+    refuse = {"action": "login_policy.set", "synced_devices": "restricted"}
+    assert server.change(key, **refuse)[0] == 200
+    alone = server.command("setup-code", "--allow-synced")
+    assert alone.returncode == 1
+    assert "--recover" in alone.stderr
+
+    # 따로 허락하지 않으면 거절하고, 예전 기기와 설정은 그대로다. 할 수 있는 일을 알려 준다.
+    phone = Device(server.origin, synced=True)
+    told = server.command("setup-code", "--recover").stdout
+    assert "--allow-synced" in told
+    status, answer = _recover(server, phone)
+    assert (status, answer["error"]["code"]) == (409, "conflict")
+    assert "--allow-synced" in answer["error"]["what_to_do"]
+    server.log_in(key)
+
+    # 허락한 코드라도 동기화되지 않는 기기로 되살리면 설정은 그대로다.
+    new_key = Device(server.origin)
+    assert _recover(server, new_key, "--allow-synced")[0] == 200
+    server.log_in(new_key)
+    assert server.ask("/v1/admin/settings")["login_policy"]["synced_devices"] == "restricted"
+    # 동기화되는 패스키로 되살리면 설정도 풀려, 그 기기를 14일 뒤에도 쓸 수 있다.
+    assert _recover(server, phone, "--allow-synced")[0] == 200
+    server.log_in(phone)
+    assert server.ask("/v1/admin/settings")["login_policy"]["synced_devices"] == "allowed"
+    [device] = server.ask("/v1/admin/devices")["devices"]
+    assert (device["usable"], device["usable_until"]) == (True, None)
+    assert _try_login(server, new_key)[0] == 401
 
 
 def test_the_browser_learns_what_is_registered(new_server: Callable[[], Server]) -> None:
@@ -428,6 +603,7 @@ def test_the_browser_learns_what_is_registered(new_server: Callable[[], Server])
 
     # 되살릴 때는 예전 기기가 모두 지워지므로, 손에 있는 기기를 다시 등록할 수 있어야 한다.
     code = server.setup_code("--recover")
-    asked = server.ask("/v1/registrations", {"code": code, "name": "김관리"})["options"]
+    body = {"code": code, "name": "김관리", "label": "x"}
+    asked = server.ask("/v1/registrations", body)["options"]
     assert _excluded(asked) == set()
     assert asked["user"]["id"] == bytes_to_base64url(first.handle)

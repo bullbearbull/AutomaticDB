@@ -22,8 +22,9 @@ Reason = Literal[
     "device_not_verified",
     "not_allowed",
     "second_device_needed",
-    "fixed_device_needed",
+    "fixed_devices_needed",
     "synced_device",
+    "synced_device_in_recovery",
     "too_many_devices",
     "already_registered",
     "no_such_device",
@@ -46,6 +47,7 @@ class BeginRegistration(_Job):
     kind: Literal["registration.begin"] = "registration.begin"
     code_hash: Bytes32
     name: Label | None
+    label: Label
 
 
 class FinishRegistration(_Job):
@@ -55,7 +57,6 @@ class FinishRegistration(_Job):
     registration_id: UUID
     account_id: int | None
     credential: dict[str, Any]
-    label: Label
 
 
 class ProposeChange(_Job):

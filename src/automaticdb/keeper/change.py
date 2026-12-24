@@ -26,7 +26,11 @@ from automaticdb.access.job import ConfirmChange, ProposeChange
 from automaticdb.access.passkey import InvalidPasskey, Site
 from automaticdb.access.permission import ROLES, SETTINGS_MANAGE, TOKEN_ISSUE
 from automaticdb.keeper.database import Refusal, fetch_one, record
-from automaticdb.keeper.registration import open_registration, usable_devices
+from automaticdb.keeper.registration import (
+    open_registration,
+    set_synced_devices,
+    usable_devices,
+)
 
 #: 변경마다 있어야 하는 권한. 자기 기기는 누구나 다룬다.
 _NEEDS = {IssueToken: TOKEN_ISSUE, SetLoginPolicy: SETTINGS_MANAGE}
@@ -118,7 +122,7 @@ def _check(conn: psycopg.Connection, account_id: int, change: Change) -> None:
     elif isinstance(change, IssueToken):
         _find_tables(conn, change)
     elif isinstance(change, SetLoginPolicy) and change.synced_devices == "restricted":
-        _check_fixed_device(conn, account_id)
+        _check_fixed_devices(conn, account_id)
 
 
 def _check_removal(conn: psycopg.Connection, account_id: int, device_id: int) -> None:
@@ -137,13 +141,15 @@ def _check_removal(conn: psycopg.Connection, account_id: int, device_id: int) ->
         raise Refusal("last_device")
 
 
-def _check_fixed_device(conn: psycopg.Connection, account_id: int) -> None:
-    """막는 사람이 스스로 못 들어오게 되지 않도록, 동기화되지 않는 기기가 있어야 한다."""
-    found = conn.execute(
-        "SELECT 1 FROM access.device WHERE account_id = %s AND NOT synced LIMIT 1", [account_id]
-    ).fetchone()
-    if found is None:
-        raise Refusal("fixed_device_needed")
+def _check_fixed_devices(conn: psycopg.Connection, account_id: int) -> None:
+    """막고 14일이 지나도 기기가 둘 이상 남아야 한다. 그래야 이 설정을 다시 바꿀 수 있다."""
+    (count,) = fetch_one(
+        conn,
+        "SELECT count(*) FROM access.device WHERE account_id = %s AND NOT synced",
+        [account_id],
+    )
+    if count < limits.DEVICES_FOR_CHANGE:
+        raise Refusal("fixed_devices_needed")
 
 
 def _find_tables(conn: psycopg.Connection, change: IssueToken) -> list[int]:
@@ -163,13 +169,20 @@ def _apply(
             conn, "SELECT handle, name FROM access.account WHERE account_id = %s", [job.account_id]
         )
         return open_registration(
-            conn, site, code_hash=None, account_id=job.account_id, handle=handle, name=name
+            conn,
+            site,
+            code_hash=None,
+            account_id=job.account_id,
+            handle=handle,
+            name=name,
+            label=change.label,
         )
     if isinstance(change, RemoveDevice):
         return _remove_device(conn, job.account_id, change)
     if isinstance(change, IssueToken):
         return _issue_token(conn, job, change)
-    return _set_login_policy(conn, job.account_id, change)
+    set_synced_devices(conn, job.account_id, change.synced_devices)
+    return {"synced_devices": change.synced_devices}
 
 
 def _remove_device(
@@ -226,23 +239,3 @@ def _issue_token(
         f"토큰을 발급했습니다: {change.label}",
     )
     return {"token_id": token_id, "expires_at": expires_at.isoformat()}
-
-
-def _set_login_policy(
-    conn: psycopg.Connection, account_id: int, change: SetLoginPolicy
-) -> dict[str, Any]:
-    # 이미 그 값이면 바꾼 때를 새로 적지 않는다. 적으면 남은 날이 다시 늘어난다.
-    conn.execute(
-        "UPDATE access.login_policy SET synced_devices = %s, changed_at = now()"
-        " WHERE synced_devices <> %s",
-        [change.synced_devices, change.synced_devices],
-    )
-    told = "받습니다" if change.synced_devices == "allowed" else "받지 않습니다"
-    record(
-        conn,
-        account_id,
-        "login_policy.set",
-        {"synced_devices": change.synced_devices},
-        f"여러 기기로 동기화되는 패스키를 {told}.",
-    )
-    return {"synced_devices": change.synced_devices}

@@ -28,7 +28,7 @@ from automaticdb.postgres import (
     server_command,
     web_connections,
 )
-from automaticdb.process import say
+from automaticdb.process import open_local, say
 
 _READY_LIMIT_S = 60.0
 _STOP_LIMIT_S = 20.0
@@ -207,14 +207,8 @@ def running(layout: Layout) -> dict[str, int] | None:
 
 
 def _check_port(port: int) -> None:
-    with socket.socket() as probe:
-        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        try:
-            probe.bind(("127.0.0.1", port))
-        except OSError as error:
-            raise SetupError(
-                f"{port}번 포트를 쓸 수 없습니다({error.strerror}). --port로 다른 번호를 고르세요."
-            ) from error
+    for one in open_local(port):
+        one.close()
 
 
 def _stop_leftover(layout: Layout, binaries: Path) -> None:

@@ -248,9 +248,10 @@ function showSetup(someone) {
   const name = make("input", { required: !someone, maxLength: 60, autocomplete: "name" });
   const label = make("input", { required: true, maxLength: 60, value: "내 기기" });
   const send = action(async () => {
-    const asked = (await call("/v1/registrations", { code: code.value, name: name.value.trim() || null })).data;
+    const wanted = { code: code.value, name: name.value.trim() || null, label: label.value };
+    const asked = (await call("/v1/registrations", wanted)).data;
     const credential = await register(asked.options);
-    remember(await call(`/v1/registrations/${asked.registration_id}`, { credential, label: label.value }));
+    remember(await call(`/v1/registrations/${asked.registration_id}`, { credential }));
     await open();
   });
   show(
@@ -350,7 +351,7 @@ async function showDevices() {
   const { devices } = (await call("/v1/admin/devices")).data;
   const label = make("input", { required: true, maxLength: 60, placeholder: "예: 보안 키" });
   const add = action(async () => {
-    const asked = await change({ action: "device.add" });
+    const asked = await change({ action: "device.add", label: label.value });
     showNewDevice(asked, label.value);
   });
   const remove = (device) =>
@@ -406,11 +407,7 @@ async function showDevices() {
 function showNewDevice(asked, label) {
   const finish = action(async () => {
     const credential = await register(asked.options);
-    await call("/v1/admin/devices", {
-      registration_id: asked.registration_id,
-      credential,
-      label,
-    });
+    await call("/v1/admin/devices", { registration_id: asked.registration_id, credential });
     await showDevices();
     tell("기기를 등록했습니다.");
   });
@@ -423,6 +420,15 @@ function showNewDevice(asked, label) {
 }
 
 const STATUS = { active: "쓸 수 있음", stopped: "멈춤", expired: "기한이 지남", idle: "오래 쓰지 않아 멈춤" };
+
+function issuedToken(text) {
+  return make(
+    "div",
+    { className: "notice" },
+    "토큰을 지금 옮겨 적으세요. 다시 보여 주지 않습니다.",
+    make("code", { className: "secret", id: "token" }, text),
+  );
+}
 
 async function showTokens(issued = null) {
   const { tokens } = (await call("/v1/admin/tokens")).data;
@@ -447,6 +453,8 @@ async function showTokens(issued = null) {
       all_tables: all.checked,
       days: Number(days.value),
     });
+    // 다시 받을 수 없으므로, 목록을 받지 못해도 남도록 먼저 보여 준다.
+    frame(showTokens, make("h1", {}, "토큰"), issuedToken(done.token));
     await showTokens(done.token);
   });
   const stop = (path) =>
@@ -464,14 +472,7 @@ async function showTokens(issued = null) {
       "프로그램이나 AI 에이전트가 쓰는 열쇠입니다. 내보내기로 정한 컬럼만 볼 수 있는데, " +
         "컬럼마다 내보내기를 정하는 기능이 아직 없어서 지금은 볼 수 있는 표가 없습니다.",
     ),
-    issued
-      ? make(
-          "div",
-          { className: "notice" },
-          "토큰을 지금 옮겨 적으세요. 다시 보여 주지 않습니다.",
-          make("code", { className: "secret", id: "token" }, issued),
-        )
-      : null,
+    issued ? issuedToken(issued) : null,
     tokens.length
       ? grid(
           ["이름", "표", "기한", "마지막으로 쓴 때", "상태", ""],
@@ -525,7 +526,8 @@ async function showSettings() {
       "p",
       { className: "quiet" },
       "iCloud 키체인이나 구글 계정에 저장되는 패스키입니다. 편하지만 그 계정이 새면 함께 샙니다. " +
-        "막으면 이미 등록한 것은 14일 동안만 더 쓸 수 있습니다.",
+        "막으면 이미 등록한 것은 14일 동안만 더 쓸 수 있습니다. " +
+        "막으려면 동기화되지 않는 기기(보안 키 등)가 둘 이상 있어야 합니다.",
     ),
     make("button", { type: "button", onclick: turn }, allowed ? "막기" : "다시 받기"),
   );
@@ -560,4 +562,13 @@ async function begin() {
   }
 }
 
-begin().catch(report);
+begin().catch((error) => {
+  report(error);
+  // 아직 아무 화면도 띄우지 못했으면 다시 해 볼 단추를 둔다.
+  if (!main.querySelector("h1")) {
+    show(
+      make("h1", {}, "열지 못했습니다"),
+      make("p", {}, make("button", { type: "button", className: "main", onclick: action(begin) }, "다시 시도")),
+    );
+  }
+});

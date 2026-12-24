@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 
 from automaticdb.postgres import ACCESS_ROLE, STATE_ROLE
-from tests.conftest import KEEPER, WEB, Server, as_account
+from tests.conftest import KEEPER, WEB, Server, as_account, read_stopped
 from tests.device import Device
 
 ORDERS = "sample_purchase_order"
@@ -55,7 +55,7 @@ def test_calls_outside_the_scope_are_refused(desk: Desk) -> None:
         ("/v1/tables/nope", None),
         ("/v1/admin/tokens", None),
         ("/v1/admin/tokens/stop-all", {}),
-        ("/v1/admin/confirmations", {"change": {"action": "device.add"}}),
+        ("/v1/admin/confirmations", {"change": {"action": "device.add", "label": "x"}}),
         ("/v1/session", None),
         ("/v1/logout", {}),
     ):
@@ -134,6 +134,40 @@ def test_an_unused_token_stops_by_itself(desk: Desk) -> None:
     assert listed[token_id] == "idle"
 
 
+def test_a_token_ends_on_its_day(desk: Desk) -> None:
+    token_id, token = desk.token(all_tables=True)
+    # 같은 토큰을 기한만 지난 것으로 바꿔 넣을 수 없어, 값을 아는 토큰을 기한만 다르게 둘 넣는다.
+    copy = (
+        "INSERT INTO access.api_token (token_hash, account_id, label, abilities, all_tables,"
+        " max_rows, calls_per_minute, calls_per_day, expires_at)"
+        " SELECT sha256('{0}'), account_id, '{0}', abilities, all_tables, max_rows,"
+        " calls_per_minute, calls_per_day, now() + interval '{1}'"
+        f" FROM access.api_token WHERE token_id = {token_id}"
+    )
+    made = as_account(
+        desk.server,
+        KEEPER,
+        ACCESS_ROLE,
+        copy.format("before", "1 day"),
+        copy.format("after", "-1 second"),
+    )
+    assert made.returncode == 0, made.stderr
+    assert desk.send(token, "/v1/tables")[0] == 200
+    assert desk.send({"Authorization": "Bearer before"}, "/v1/tables")[0] == 200
+    assert desk.send({"Authorization": "Bearer after"}, "/v1/tables")[0] == 401
+    listed = {t["label"]: t["status"] for t in desk.server.ask("/v1/admin/tokens")["tokens"]}
+    assert (listed["before"], listed["after"]) == ("active", "expired")
+
+
+def test_a_name_that_cannot_be_a_table(desk: Desk) -> None:
+    status, answer = desk.issue(tables=["x\x00"])
+    assert (status, answer["error"]["code"]) == (400, "invalid_request")
+    _, token = desk.token(tables=[ORDERS])
+    for path, body in (("/v1/tables/%00", None), ("/v1/query", {"table": "x\x00"})):
+        status, answer = desk.send(token, path, body)
+        assert (status, answer["error"]["code"]) == (403, "out_of_scope")
+
+
 def test_calls_are_counted(desk: Desk) -> None:
     _, token = desk.token(all_tables=True, calls_per_minute=2)
     # 분이 바뀌는 때에 걸려도 다섯 번 가운데 세 번은 같은 1분에 든다.
@@ -178,8 +212,14 @@ def test_secrets_are_kept_only_as_hashes(desk: Desk) -> None:
         assert not any(secret in text for text in texts)
 
 
-def test_every_grant_is_written_down(desk: Desk) -> None:
-    desk.token(all_tables=True)
-    log = desk.server.output.read_text()
-    for told in ("첫 관리자를 등록했습니다", "기기를 등록했습니다", "토큰을 발급했습니다: 시험"):
-        assert told in log
+def test_every_grant_is_written_down(new_server: Callable[[], Server]) -> None:
+    desk = Desk(new_server())
+    token_id, _ = desk.token(all_tables=True)
+    desk.server.ask(f"/v1/admin/tokens/{token_id}/stop", {})
+    told = desk.server.output.read_text()
+    for line in ("첫 관리자를 등록했습니다", "기기를 등록했습니다", "토큰을 발급했습니다: 시험"):
+        assert line in told
+    # 기록은 웹도 집행도 읽지 못한다. 끄고 나서 DB의 단독 모드로 본다.
+    desk.server.stop()
+    written = read_stopped(desk.server, "SELECT what FROM access.grant_history ORDER BY history_id")
+    assert written == ["account.create", "device.add", "device.add", "token.issue", "token.stop"]

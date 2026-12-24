@@ -99,9 +99,11 @@ CREATE TABLE access.login_failure (
 
 -- 서버 PC에서 낸 설정 코드. 해시만 둔다. 되살리는 코드이면 누구의 것인지도 적는다.
 CREATE TABLE access.invitation (
-    code_hash  bytea PRIMARY KEY,
-    recovers   bigint REFERENCES access.account ON DELETE CASCADE,
-    expires_at timestamptz NOT NULL
+    code_hash     bytea PRIMARY KEY,
+    recovers      bigint REFERENCES access.account ON DELETE CASCADE,
+    -- 동기화되는 패스키를 막아 두었어도 이 코드로는 받는가.
+    allows_synced boolean NOT NULL,
+    expires_at    timestamptz NOT NULL
 );
 
 -- 등록하는 중인 기기. 코드로 시작했거나, 이미 등록한 기기로 확인하고 시작했다.
@@ -111,6 +113,8 @@ CREATE TABLE access.registration (
     account_id      bigint REFERENCES access.account ON DELETE CASCADE,
     handle          bytea NOT NULL,
     name            text NOT NULL,
+    -- 새 기기의 이름.
+    label           text NOT NULL,
     challenge       bytea NOT NULL,
     expires_at      timestamptz NOT NULL,
     CHECK (code_hash IS NOT NULL OR account_id IS NOT NULL)
