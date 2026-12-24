@@ -1,0 +1,132 @@
+"""폴더와 운영체제 계정의 자리.
+
+두 가지 방식으로 돈다.
+
+- **전용 계정**: 관리자 권한으로 켠다. DB, 웹, 집행이 서로 다른 운영체제 계정으로 돌고,
+  데이터 폴더는 DB 계정만 읽는다. 같은 PC의 다른 프로그램은 DB에 붙을 수 없다.
+- **사용자 계정**: 보통 사용자가 켠다. 모두 그 사용자의 계정으로 돈다. 그 사용자가 켠 다른
+  프로그램도 데이터 폴더를 읽을 수 있으므로 화면에 알린다.
+"""
+
+from __future__ import annotations
+
+import os
+import pwd
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+from automaticdb.errors import SetupError
+
+DATABASE = "automaticdb"
+
+DB_ACCOUNT = "automaticdb-db"
+WEB_ACCOUNT = "automaticdb-web"
+KEEPER_ACCOUNT = "automaticdb-keeper"
+
+#: 소켓 파일 경로의 한도. macOS가 104바이트로 가장 짧다(끝의 0 포함).
+_MAX_SOCKET_PATH = 103
+
+
+@dataclass(frozen=True)
+class Layout:
+    home: Path
+    db_account: str
+    web_account: str
+    keeper_account: str
+
+    @property
+    def dedicated(self) -> bool:
+        """DB와 웹이 서로 다른 운영체제 계정으로 도는가."""
+        return self.db_account != self.web_account
+
+    @property
+    def private(self) -> Path:
+        """DB 계정만 들어가는 폴더."""
+        return self.home / "postgres"
+
+    @property
+    def data(self) -> Path:
+        return self.private / "data"
+
+    @property
+    def admin_socket(self) -> Path:
+        """설치와 판 올리기 때만 쓰는 소켓의 폴더."""
+        return self.private / "admin"
+
+    @property
+    def log(self) -> Path:
+        """PostgreSQL의 기록."""
+        return self.private / "log"
+
+    @property
+    def setup_record(self) -> Path:
+        return self.private / "setup.json"
+
+    @property
+    def socket(self) -> Path:
+        """미들웨어가 DB에 붙는 소켓의 폴더."""
+        return self.home / "run"
+
+    @property
+    def lock(self) -> Path:
+        return self.home / "supervisor.json"
+
+    def check(self) -> None:
+        for folder in (self.socket, self.admin_socket):
+            path = folder / ".s.PGSQL.5432"
+            if len(os.fsencode(path)) > _MAX_SOCKET_PATH:
+                raise SetupError(
+                    f"폴더의 경로가 너무 깁니다: {self.home}\n--home으로 더 짧은 폴더를 고르세요."
+                )
+
+
+def current_account() -> str:
+    return pwd.getpwuid(os.geteuid()).pw_name
+
+
+def account_exists(name: str) -> bool:
+    try:
+        pwd.getpwnam(name)
+    except KeyError:
+        return False
+    return True
+
+
+def default_home(*, dedicated: bool) -> Path:
+    if sys.platform == "darwin":
+        base = Path("/Library") if dedicated else Path.home() / "Library"
+        return base / "Application Support" / "AutomaticDB"
+    if dedicated:
+        return Path("/var/lib/automaticdb")
+    data_home = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
+    return Path(data_home) / "automaticdb"
+
+
+def find_layout(home: Path | None) -> Layout:
+    """지금 계정에 맞는 자리를 고른다. 관리자이면 전용 계정으로, 아니면 사용자 계정으로 돈다."""
+    if os.geteuid() == 0:
+        missing = [n for n in (DB_ACCOUNT, WEB_ACCOUNT, KEEPER_ACCOUNT) if not account_exists(n)]
+        if missing and sys.platform == "darwin":
+            raise SetupError("macOS에서는 아직 관리자 권한으로 돌지 않습니다. sudo 없이 켜세요.")
+        if missing:
+            raise SetupError(
+                "이 프로그램의 전용 계정이 없습니다: " + ", ".join(missing) + "\n"
+                "먼저 `automaticdb setup-accounts`를 실행하세요."
+            )
+        layout = Layout(
+            home=(home or default_home(dedicated=True)).resolve(),
+            db_account=DB_ACCOUNT,
+            web_account=WEB_ACCOUNT,
+            keeper_account=KEEPER_ACCOUNT,
+        )
+    else:
+        me = current_account()
+        layout = Layout(
+            home=(home or default_home(dedicated=False)).resolve(),
+            db_account=me,
+            web_account=me,
+            keeper_account=me,
+        )
+    layout.check()
+    return layout
