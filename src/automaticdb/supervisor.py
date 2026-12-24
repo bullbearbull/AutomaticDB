@@ -1,4 +1,4 @@
-"""PostgreSQL과 웹을 켜고, 죽으면 다시 켜고, 함께 끈다."""
+"""PostgreSQL과 웹과 집행을 켜고, 죽으면 다시 켜고, 함께 끈다."""
 
 from __future__ import annotations
 
@@ -21,7 +21,14 @@ from typing import IO, Any
 from automaticdb import dbsetup
 from automaticdb.errors import SetupError
 from automaticdb.layout import Layout
-from automaticdb.postgres import child_environment, find_binaries, is_ready, server_command
+from automaticdb.postgres import (
+    child_environment,
+    find_binaries,
+    is_ready,
+    server_command,
+    web_connections,
+)
+from automaticdb.process import say
 
 _READY_LIMIT_S = 60.0
 _STOP_LIMIT_S = 20.0
@@ -82,7 +89,7 @@ class _Child:
                 self.command,
                 env=child_environment(**self.environment),
                 cwd="/",
-                # 이쪽이 갑자기 죽으면 이 통로가 닫힌다. 웹은 그것을 보고 스스로 끝난다.
+                # 이쪽이 갑자기 죽으면 이 통로가 닫힌다. 웹과 집행은 그것을 보고 스스로 끝난다.
                 stdin=subprocess.PIPE,
                 # Ctrl+C가 자식에게 바로 가지 않게 한다. 끄는 차례를 이쪽이 정한다.
                 start_new_session=True,
@@ -105,7 +112,7 @@ class _Child:
                 1.0 if steady or not self.wait_s else min(self.wait_s * 2, _LONGEST_WAIT_S)
             )
             self.retry_at = now + self.wait_s
-            _say(
+            say(
                 f"{self.name}이(가) 멈췄습니다(끝난 값 {code}). "
                 f"{self.wait_s:.0f}초 뒤에 다시 켭니다."
             )
@@ -120,7 +127,7 @@ class _Child:
         try:
             self.process.wait(_STOP_LIMIT_S)
         except subprocess.TimeoutExpired:
-            _say(f"{self.name}이(가) 제때 끝나지 않아 강제로 끝냅니다.")
+            say(f"{self.name}이(가) 제때 끝나지 않아 강제로 끝냅니다.")
             self.process.kill()
             self.process.wait()
         self._forget()
@@ -134,10 +141,6 @@ class _Child:
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(self.process.pid, signal.SIGKILL)
         self.process = None
-
-
-def _say(text: str) -> None:
-    print(f"[automaticdb] {text}", file=sys.stderr, flush=True)
 
 
 def _make_folders(layout: Layout) -> None:
@@ -267,7 +270,7 @@ def serve(layout: Layout, port: int, workers: int) -> None:
 def _look_after_all(layout: Layout, binaries: Path, port: int, workers: int, stop: _Stop) -> None:
     database = _Child(
         name="PostgreSQL",
-        command=server_command(binaries, layout),
+        command=server_command(binaries, layout, connections=web_connections(workers) + 10),
         account=layout.db_account,
         # 붙어 있는 것을 끊고 바로 끝낸다. 끝내지 못한 일은 되돌려진다.
         stop_signal=signal.SIGINT,
@@ -283,6 +286,12 @@ def _look_after_all(layout: Layout, binaries: Path, port: int, workers: int, sto
             "AUTOMATICDB_DEDICATED": "1" if layout.dedicated else "0",
         },
     )
+    keeper = _Child(
+        name="집행",
+        command=[sys.executable, "-m", "automaticdb.keeper", str(layout.socket), str(port)],
+        account=layout.keeper_account,
+        stop_signal=signal.SIGTERM,
+    )
     try:
         server = database.start()
         deadline = time.monotonic() + _READY_LIMIT_S
@@ -293,21 +302,23 @@ def _look_after_all(layout: Layout, binaries: Path, port: int, workers: int, sto
         if not stop.asked:
             web.start()
             _announce(layout, port)
+            keeper.start()
         while not stop.asked:
             database.look_after()
             web.look_after()
+            keeper.look_after()
             time.sleep(0.2)
     finally:
-        _say("끄는 중입니다.")
+        say("끄는 중입니다.")
         web.stop()
+        keeper.stop()
         database.stop()
 
 
 def _announce(layout: Layout, port: int) -> None:
-    _say(f"http://localhost:{port} 에서 받습니다. 이 PC에서만 열립니다.")
-    _say("아직 로그인이 없습니다. 실제 자료를 넣지 마세요.")
+    say(f"http://localhost:{port} 에서 받습니다. 이 PC에서만 열립니다.")
     if not layout.dedicated:
-        _say(
+        say(
             "사용자 계정으로 돌고 있습니다. "
             "이 계정으로 켠 다른 프로그램도 데이터를 읽고 바꿀 수 있습니다."
         )

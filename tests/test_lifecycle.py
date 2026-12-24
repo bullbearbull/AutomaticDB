@@ -17,17 +17,15 @@ def _postgres_pid(server: Server) -> int:
     return int(lines[0])
 
 
-def _web_pids(server: Server) -> list[int]:
-    """웹의 어미와 그 자식들."""
+def _pids(server: Server, module: str) -> list[int]:
+    """관리 프로세스가 켠 자식과, 그 자식이 켠 것들."""
     assert server.process is not None
     found = subprocess.run(
         ["ps", "-Ao", "pid=,pgid=,ppid=,args="], capture_output=True, text=True, check=True
     )
     rows = [line.split(None, 3) for line in found.stdout.splitlines()]
     leader = next(
-        pid
-        for pid, _, ppid, args in rows
-        if ppid == str(server.process.pid) and "automaticdb.web" in args
+        pid for pid, _, ppid, args in rows if ppid == str(server.process.pid) and module in args
     )
     return [int(leader)] + [int(p) for p, group, _, _ in rows if group == leader and p != leader]
 
@@ -44,14 +42,17 @@ def test_commands_before_the_first_start(new_server: Callable[[], Server]) -> No
     server = new_server()
     assert server.command("status").returncode == 1
     assert "돌고 있지 않습니다" in server.command("stop").stdout
-    answer = server.command("sample")
-    assert answer.returncode == 1
-    assert "Traceback" not in answer.stderr
+    for command in ("sample", "setup-code"):
+        answer = server.command(command)
+        assert answer.returncode == 1
+        assert "automaticdb start" in answer.stderr
+        assert "Traceback" not in answer.stderr
 
 
 def test_data_survives_restarts_and_crashes(new_server: Callable[[], Server]) -> None:
     server = new_server()
     server.start()
+    server.register()
     assert "넣었습니다" in server.command("sample").stdout
     assert "이미 있습니다" in server.command("sample").stdout
 
@@ -65,7 +66,7 @@ def test_data_survives_restarts_and_crashes(new_server: Callable[[], Server]) ->
     assert "이미 실행 중" in again.stderr
 
     # 끄고 켠다.
-    old = _web_pids(server)
+    old = _pids(server, "automaticdb.web")
     assert "껐습니다" in server.command("stop").stdout
     assert server.process is not None and server.process.wait(10) == 0
     assert not any(_alive(pid) for pid in old)
@@ -84,19 +85,27 @@ def test_data_survives_restarts_and_crashes(new_server: Callable[[], Server]) ->
     assert count() == 40
 
     # 웹의 어미만 죽는다. 남은 워커가 포트를 잡고 있지 않아야 한다.
-    old = _web_pids(server)
+    old = _pids(server, "automaticdb.web")
     assert len(old) > 2
     os.kill(old[0], signal.SIGKILL)
     wait_for(lambda: not any(_alive(pid) for pid in old), "남은 워커 치우기")
     wait_for(server.healthy, "웹 다시 켜기")
     assert count() == 40
 
-    # 관리 프로세스가 갑자기 죽는다. 웹은 스스로 끝나고, 다시 켜면 남은 PostgreSQL을 치운다.
-    old = _web_pids(server)
+    # 집행이 죽어도 조회는 되고, 곧 다시 이어진다.
+    [keeper] = _pids(server, "automaticdb.keeper")
+    os.kill(keeper, signal.SIGKILL)
+    assert count() == 40
+    wait_for(lambda: "집행이(가) 멈췄습니다" in server.output.read_text(), "집행 다시 켜기")
+    proposal = {"change": {"action": "device.add"}}
+    wait_for(lambda: server.call("/v1/admin/confirmations", proposal)[0] == 200, "집행이 일하기")
+
+    # 관리 프로세스가 갑자기 죽는다. 웹과 집행은 스스로 끝나고, 다시 켜면 남은 PostgreSQL을 치운다.
+    old = _pids(server, "automaticdb.web") + _pids(server, "automaticdb.keeper")
     before = _postgres_pid(server)
     server.process.kill()
     server.process.wait()
-    wait_for(lambda: not any(_alive(pid) for pid in old), "홀로 남은 웹이 끝나기")
+    wait_for(lambda: not any(_alive(pid) for pid in old), "홀로 남은 것들이 끝나기")
     assert _alive(before)
     server.start()
     assert not _alive(before)

@@ -11,12 +11,12 @@ from tests.conftest import Server
 ORDERS = "sample_purchase_order"
 
 
-def test_health_warns_that_there_is_no_login(server: Server) -> None:
-    status, answer = server.call("/v1/health")
+def test_health_answers_without_a_login(server: Server) -> None:
+    status, answer, _ = server.send("/v1/health")
     assert status == 200
     assert answer["ok"] is True
     assert answer["request_id"].startswith("req_")
-    assert "no_login" in [item["code"] for item in answer["notes"]]
+    assert "no_person" not in [item["code"] for item in answer["notes"]]
 
 
 def test_tables_and_columns_carry_their_meaning(server: Server) -> None:

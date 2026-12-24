@@ -32,6 +32,7 @@ def main(arguments: list[str] | None = None) -> int:
             "stop": _stop,
             "status": _status,
             "sample": _sample,
+            "setup-code": _setup_code,
             "setup-accounts": _setup_accounts,
         }[options.command]
         return handler(options)
@@ -59,6 +60,12 @@ def _parser() -> argparse.ArgumentParser:
     commands.add_parser("stop", parents=[home], help="끈다")
     commands.add_parser("status", parents=[home], help="돌고 있는지 본다")
     commands.add_parser("sample", parents=[home], help="지어낸 자료를 넣는다")
+    code = commands.add_parser(
+        "setup-code", parents=[home], help="첫 관리자를 등록할 설정 코드를 낸다"
+    )
+    code.add_argument(
+        "--recover", action="store_true", help="기기를 모두 잃은 관리자를 되살릴 코드를 낸다"
+    )
     commands.add_parser("setup-accounts", help="전용 운영체제 계정을 만든다(리눅스, 관리자 권한)")
     return parser
 
@@ -123,6 +130,21 @@ def _sample(options: argparse.Namespace) -> int:
 
     layout = find_layout(options.home)
     return run_as(layout.keeper_account, sample.command(layout))
+
+
+def _setup_code(options: argparse.Namespace) -> int:
+    from automaticdb.keeper import setup_code
+    from automaticdb.layout import find_layout
+    from automaticdb.supervisor import run_as, running
+
+    layout = find_layout(options.home)
+    record = running(layout)
+    if record is None:
+        raise SetupError("돌고 있지 않습니다. `automaticdb start`로 먼저 켜세요.")
+    ended = run_as(layout.keeper_account, setup_code.command(layout, recover=options.recover))
+    if ended == 0:
+        print(f"이 PC의 브라우저에서 http://localhost:{record['port']} 을 열고 코드를 넣으세요.")
+    return ended
 
 
 def _setup_accounts(_options: argparse.Namespace) -> int:

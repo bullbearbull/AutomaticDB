@@ -69,7 +69,10 @@ jobs:
         if: runner.os == 'macOS' && steps.postgres.outputs.cache-hit != 'true'
         run: uv run --frozen python tools/fetch_postgres.py
 
+      # 화면은 러너에 설치된 크롬으로 시험한다.
       - name: 시험
+        env:
+          AUTOMATICDB_TEST_BROWSER: chrome
         run: uv run --frozen pytest
 
       - name: README의 "켜 보기"
@@ -83,18 +86,10 @@ jobs:
           done
           uv run --frozen automaticdb status
           uv run --frozen automaticdb sample
-          curl -fsS localhost:8710/v1/tables
-          curl -fsS localhost:8710/v1/query -H 'Content-Type: application/json' -d '{
-            "table": "sample_purchase_order",
-            "select": ["order_no", "ordered_on", "amount_krw"],
-            "where": [{"column": "is_canceled", "op": "eq", "value": false}],
-            "order_by": [{"column": "amount_krw", "dir": "desc"}],
-            "limit": 5
-          }' | tee "$RUNNER_TEMP/answer.json"
-          uv run --frozen python -c '
-          import json, sys
-          assert len(json.load(open(sys.argv[1]))["data"]["rows"]) == 5
-          ' "$RUNNER_TEMP/answer.json"
+          uv run --frozen automaticdb setup-code | grep '설정 코드: '
+          curl -fsS localhost:8710/ | grep '<title>AutomaticDB</title>'
+          # 로그인하지 않으면 표를 볼 수 없다.
+          test "$(curl -s -o /dev/null -w '%{http_code}' localhost:8710/v1/tables)" = 401
           uv run --frozen automaticdb stop
           wait
 

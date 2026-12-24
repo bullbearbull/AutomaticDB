@@ -3,22 +3,15 @@
 from __future__ import annotations
 
 import os
-import signal
 import sys
-import threading
 
 import uvicorn
 
-
-def _stop_when_abandoned() -> None:
-    """관리 프로세스가 갑자기 죽으면 표준 입력이 닫힌다. 그때 홀로 남지 않고 끝난다."""
-    while os.read(sys.stdin.fileno(), 1):
-        pass
-    os.kill(os.getpid(), signal.SIGTERM)
+from automaticdb.process import stop_when_abandoned
 
 
 def main() -> None:
-    threading.Thread(target=_stop_when_abandoned, daemon=True).start()
+    stop_when_abandoned()
     uvicorn.run(
         "automaticdb.web.app:create_app",
         factory=True,

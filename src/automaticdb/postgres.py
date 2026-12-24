@@ -17,6 +17,13 @@ ADMIN_ROLE = "automaticdb_admin"
 READER_ROLE = "internal_reader"
 #: 집행이 표를 만들고 바꾸는 DB 계정.
 WRITER_ROLE = "schema_writer"
+#: 웹이 로그인 상태를 적는 DB 계정.
+STATE_ROLE = "web_state"
+#: 집행이 사람, 기기, 토큰을 바꾸는 DB 계정.
+ACCESS_ROLE = "access_writer"
+
+#: 웹 워커 하나가 DB 계정마다 여는 접속의 한도.
+WEB_POOL_SIZE = 5
 
 _BUNDLED = Path(__file__).parent / "_postgres" / "bin"
 _SYSTEM = (Path(f"/usr/lib/postgresql/{MAJOR}/bin"), Path(f"/usr/pgsql-{MAJOR}/bin"))
@@ -55,7 +62,14 @@ def child_environment(**extra: str) -> dict[str, str]:
     return {"PATH": os.environ.get("PATH", os.defpath), "LC_ALL": "C", "PYTHONUTF8": "1", **extra}
 
 
-def server_command(binaries: Path, layout: Layout, *, admin: bool = False) -> list[str]:
+def web_connections(workers: int) -> int:
+    """웹이 가장 많이 열 때의 접속 수."""
+    return workers * WEB_POOL_SIZE * 2
+
+
+def server_command(
+    binaries: Path, layout: Layout, *, admin: bool = False, connections: int = 0
+) -> list[str]:
     """PostgreSQL을 켜는 명령.
 
     설정을 파일에 두지 않고 모두 여기에서 넘긴다. 데이터 폴더의 설정 파일보다 이쪽이 앞선다.
@@ -71,7 +85,7 @@ def server_command(binaries: Path, layout: Layout, *, admin: bool = False) -> li
         "ident_file": str(layout.private / "ident.conf"),
         "cluster_name": "automaticdb",
         "datestyle": "ISO, YMD",
-        "max_connections": "50",
+        "max_connections": str(max(50, connections)),
         # 오류 문구와 문장에는 데이터의 값이 섞인다. 서버의 로그에 남기지 않는다.
         "log_min_messages": "log",
         "log_min_error_statement": "panic",
@@ -101,8 +115,10 @@ def write_access_rules(layout: Layout) -> None:
     _write(
         layout.private / "hba.conf",
         [
-            f"local {DATABASE} {READER_ROLE} peer map=automaticdb",
-            f"local {DATABASE} {WRITER_ROLE} peer map=automaticdb",
+            *(
+                f"local {DATABASE} {role} peer map=automaticdb"
+                for role in (READER_ROLE, STATE_ROLE, WRITER_ROLE, ACCESS_ROLE)
+            ),
             "local all all reject",
         ],
     )
@@ -114,7 +130,9 @@ def write_access_rules(layout: Layout) -> None:
         layout.private / "ident.conf",
         [
             f"automaticdb {_quote(layout.web_account)} {READER_ROLE}",
+            f"automaticdb {_quote(layout.web_account)} {STATE_ROLE}",
             f"automaticdb {_quote(layout.keeper_account)} {WRITER_ROLE}",
+            f"automaticdb {_quote(layout.keeper_account)} {ACCESS_ROLE}",
             f"automaticdb_admin {_quote(layout.db_account)} {ADMIN_ROLE}",
         ],
     )

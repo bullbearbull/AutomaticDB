@@ -19,12 +19,14 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterator
+from email.message import Message
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from automaticdb.layout import KEEPER_ACCOUNT, WEB_ACCOUNT, current_account
+from tests.device import Device
 
 START_LIMIT_S = 60
 
@@ -50,6 +52,12 @@ class Server:
             probe.bind(("127.0.0.1", 0))
             self.port: int = probe.getsockname()[1]
         self.process: subprocess.Popen[bytes] | None = None
+        #: 로그인한 사람의 쿠키와 화면의 값. 부를 때마다 싣는다.
+        self.login: dict[str, str] = {}
+
+    @property
+    def origin(self) -> str:
+        return f"http://localhost:{self.port}"
 
     def command(self, *words: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
@@ -86,9 +94,10 @@ class Server:
         except OSError:
             return False
 
-    def call(
+    def send(
         self, path: str, body: Any = None, headers: dict[str, str] | None = None
-    ) -> tuple[int, dict[str, Any]]:
+    ) -> tuple[int, dict[str, Any], Message]:
+        """로그인을 싣지 않고 적은 대로만 보낸다."""
         data = body if body is None or isinstance(body, bytes) else json.dumps(body).encode()
         request = urllib.request.Request(
             f"http://127.0.0.1:{self.port}{path}",
@@ -98,9 +107,73 @@ class Server:
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         try:
             with opener.open(request, timeout=20) as answer:
-                return answer.status, json.load(answer)
+                return answer.status, json.load(answer), answer.headers
         except urllib.error.HTTPError as error:
-            return error.code, json.load(error)
+            return error.code, json.load(error), error.headers
+
+    def call(
+        self, path: str, body: Any = None, headers: dict[str, str] | None = None
+    ) -> tuple[int, dict[str, Any]]:
+        status, answer, _ = self.send(path, body, {**self.login, **(headers or {})})
+        return status, answer
+
+    def ask(self, path: str, body: Any = None) -> dict[str, Any]:
+        """되어야 하는 요청의 답."""
+        status, answer = self.call(path, body)
+        assert status == 200, answer
+        data: dict[str, Any] = answer["data"]
+        return data
+
+    def setup_code(self, *words: str) -> str:
+        answer = self.command("setup-code", *words)
+        assert answer.returncode == 0, answer.stderr
+        return answer.stdout.split("설정 코드: ")[1].split()[0]
+
+    def register(self, device: Device | None = None, *words: str) -> Device:
+        """설정 코드로 등록하고 그 사람으로 로그인해 둔다."""
+        device = device or Device(self.origin)
+        self.login = {}
+        asked = self.ask("/v1/registrations", {"code": self.setup_code(*words), "name": "김관리"})
+        self._enter(
+            f"/v1/registrations/{asked['registration_id']}",
+            {"credential": device.register(asked["options"]), "label": "첫 기기"},
+        )
+        return device
+
+    def log_in(self, device: Device) -> None:
+        asked = self.ask("/v1/login", {})
+        credential = device.sign(asked["options"])
+        self._enter(f"/v1/login/{asked['login_id']}", {"credential": credential})
+
+    def _enter(self, path: str, body: Any) -> None:
+        status, answer, headers = self.send(path, body)
+        assert status == 200, answer
+        self.login = {
+            "Cookie": headers["Set-Cookie"].split(";")[0],
+            "X-AutomaticDB-Page": answer["data"]["page_key"],
+        }
+
+    def change(self, device: Device, **change: Any) -> tuple[int, dict[str, Any]]:
+        """바꿀 것을 적고 기기로 확인한다. 적을 때 거절하면 그 답을 돌려준다."""
+        status, asked = self.call("/v1/admin/confirmations", {"change": change})
+        if status != 200:
+            return status, asked
+        return self.call(
+            f"/v1/admin/confirmations/{asked['data']['confirmation_id']}",
+            {"credential": device.sign(asked["data"]["options"])},
+        )
+
+    def add_device(self, device: Device, new: Device) -> tuple[int, dict[str, Any]]:
+        status, asked = self.change(device, action="device.add")
+        assert status == 200, asked
+        return self.call(
+            "/v1/admin/devices",
+            {
+                "registration_id": asked["data"]["registration_id"],
+                "credential": new.register(asked["data"]["options"]),
+                "label": "둘째 기기",
+            },
+        )
 
     def query(self, **body: Any) -> tuple[int, dict[str, Any]]:
         return self.call("/v1/query", body)
@@ -166,9 +239,10 @@ def new_server() -> Iterator[Callable[[], Server]]:
 
 @pytest.fixture(scope="session")
 def server(new_server: Callable[[], Server]) -> Server:
-    """지어낸 자료를 넣어 둔 것. 여러 시험이 함께 쓰므로 끄거나 바꾸지 않는다."""
+    """지어낸 자료를 넣고 로그인해 둔 것. 여러 시험이 함께 쓰므로 끄거나 바꾸지 않는다."""
     one = new_server()
     one.start()
+    one.register()
     added = one.command("sample")
     assert added.returncode == 0, added.stderr
     return one
