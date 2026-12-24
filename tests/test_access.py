@@ -8,7 +8,13 @@ from pathlib import Path
 import pytest
 
 from automaticdb.layout import DB_ACCOUNT, KEEPER_ACCOUNT, WEB_ACCOUNT, current_account
-from automaticdb.postgres import ADMIN_ROLE, READER_ROLE, WRITER_ROLE
+from automaticdb.postgres import (
+    ACCESS_ROLE,
+    ADMIN_ROLE,
+    READER_ROLE,
+    STATE_ROLE,
+    WRITER_ROLE,
+)
 from tests.conftest import DEDICATED, KEEPER, WEB, Server, as_account, run_python
 
 
@@ -38,11 +44,13 @@ for database in databases.split(","):
 )
 def test_only_the_middleware_can_connect(server: Server, account: str) -> None:
     databases = "automaticdb,postgres,template1"
-    roles = ",".join([READER_ROLE, WRITER_ROLE, ADMIN_ROLE, "postgres", "root"])
+    ours = [READER_ROLE, STATE_ROLE, WRITER_ROLE, ACCESS_ROLE]
+    roles = ",".join([*ours, ADMIN_ROLE, "postgres", "root"])
     answer = run_python(account, _TRY_ALL, str(server.home / "run"), databases, roles)
     assert answer.returncode == 0, answer.stderr
-    allowed = {(WEB, f"automaticdb {READER_ROLE}"), (KEEPER, f"automaticdb {WRITER_ROLE}")}
-    assert set(answer.stdout.splitlines()) == {what for who, what in allowed if who == account}
+    allowed = zip((WEB, WEB, KEEPER, KEEPER), ours, strict=True)
+    expected = {f"automaticdb {role}" for who, role in allowed if who == account}
+    assert set(answer.stdout.splitlines()) == expected
 
 
 @pytest.mark.parametrize(
@@ -64,6 +72,8 @@ def test_only_the_middleware_can_connect(server: Server, account: str) -> None:
         "SELECT rolpassword FROM pg_authid",
         "COPY (SELECT 1) TO PROGRAM 'true'",
         "COPY business.sample_supplier TO '/tmp/adb-copy'",
+        "SELECT * FROM access.account",
+        "SELECT access.stop_tokens('{1}', NULL)",
     ],
 )
 def test_the_web_can_only_read(server: Server, statement: str) -> None:
@@ -86,10 +96,69 @@ def test_the_web_can_only_read(server: Server, statement: str) -> None:
         "COPY (SELECT 1) TO PROGRAM 'true'",
         "CREATE SCHEMA x",
         "CREATE FUNCTION business.f() RETURNS int LANGUAGE c AS 'x', 'y'",
+        "SELECT * FROM access.account",
+        "INSERT INTO access.invitation VALUES ('x', NULL, now())",
     ],
 )
 def test_the_keeper_is_not_an_administrator(server: Server, statement: str) -> None:
     answer = as_account(server, KEEPER, WRITER_ROLE, statement)
+    assert answer.returncode != 0
+    assert "InsufficientPrivilege" in answer.stderr, answer.stderr
+
+
+_NEW_TOKEN = (
+    "(token_hash, account_id, label, abilities, all_tables, max_rows, calls_per_minute,"
+    " calls_per_day, expires_at) VALUES ('x', 1, 'x', '{data:read}', true, 1, 1, 1, now())"
+)
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "INSERT INTO access.account (handle, name, role) VALUES ('x', 'x', 'admin')",
+        "UPDATE access.account SET role = 'admin'",
+        "UPDATE access.device SET public_key = 'x'",
+        "UPDATE access.device SET synced = false",
+        "DELETE FROM access.device",
+        f"INSERT INTO access.api_token {_NEW_TOKEN}",
+        "UPDATE access.api_token SET stopped_at = NULL",
+        "UPDATE access.api_token SET expires_at = now() + interval '1 year'",
+        "INSERT INTO access.api_token_table VALUES (1, 1)",
+        "UPDATE access.login_policy SET synced_devices = 'allowed'",
+        # 코드와, 기기에 묻고 답을 기다리는 것은 볼 수도 없다.
+        "SELECT * FROM access.invitation",
+        "SELECT * FROM access.registration",
+        "SELECT * FROM access.confirmation",
+        "SELECT * FROM access.grant_history",
+        # 집행이 한 답을 꾸며 낼 수 없다.
+        "UPDATE access.job SET result = '{}'",
+        "INSERT INTO access.job (job_id, kind, body, created_at)"
+        " VALUES (gen_random_uuid(), 'x', '{}', now() + interval '1 day')",
+        "SELECT * FROM business.sample_supplier",
+        "SELECT label FROM catalog.table_entry",
+        "SET ROLE access_writer",
+    ],
+)
+def test_the_web_cannot_change_people_or_tokens(server: Server, statement: str) -> None:
+    answer = as_account(server, WEB, STATE_ROLE, statement)
+    assert answer.returncode != 0
+    assert "InsufficientPrivilege" in answer.stderr, answer.stderr
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "SELECT * FROM business.sample_supplier",
+        "UPDATE catalog.table_entry SET name = 'x'",
+        "UPDATE access.account SET role = 'admin'",
+        "DELETE FROM access.grant_history",
+        "UPDATE access.grant_history SET what = 'x'",
+        "UPDATE access.api_token SET stopped_at = NULL",
+        "SET ROLE automaticdb_admin",
+    ],
+)
+def test_the_keeper_of_people_does_only_that(server: Server, statement: str) -> None:
+    answer = as_account(server, KEEPER, ACCESS_ROLE, statement)
     assert answer.returncode != 0
     assert "InsufficientPrivilege" in answer.stderr, answer.stderr
 

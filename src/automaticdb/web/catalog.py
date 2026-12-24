@@ -14,7 +14,7 @@ from automaticdb.web.envelope import ApiError
 EGRESS_SETTING = "block"
 
 #: 표의 이름으로 쓰는 글자. 마이그레이션의 규칙과 같다.
-_NAME = re.compile("[a-z][a-z0-9_]*")
+TABLE_NAME = re.compile("[a-z][a-z0-9_]*")
 
 
 @dataclass(frozen=True)
@@ -91,7 +91,7 @@ async def read_table(conn: psycopg.AsyncConnection, name: str, where: str) -> Ta
         what_to_do="GET /v1/tables 로 쓸 수 있는 표를 확인하세요.",
         retry="after_fix",
     )
-    if not _NAME.fullmatch(name):
+    if not TABLE_NAME.fullmatch(name):
         raise missing
     # 타입과 빈 값을 허락하는지는 사전에 따로 적지 않고 실제 표에서 읽는다.
     cursor = await conn.execute(

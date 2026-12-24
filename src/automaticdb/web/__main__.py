@@ -3,27 +3,20 @@
 from __future__ import annotations
 
 import os
-import signal
 import sys
-import threading
 
 import uvicorn
+from uvicorn.supervisors import Multiprocess
 
-
-def _stop_when_abandoned() -> None:
-    """관리 프로세스가 갑자기 죽으면 표준 입력이 닫힌다. 그때 홀로 남지 않고 끝난다."""
-    while os.read(sys.stdin.fileno(), 1):
-        pass
-    os.kill(os.getpid(), signal.SIGTERM)
+from automaticdb.errors import SetupError
+from automaticdb.process import open_local, stop_when_abandoned
 
 
 def main() -> None:
-    threading.Thread(target=_stop_when_abandoned, daemon=True).start()
-    uvicorn.run(
+    stop_when_abandoned()
+    config = uvicorn.Config(
         "automaticdb.web.app:create_app",
         factory=True,
-        host="127.0.0.1",
-        port=int(os.environ["AUTOMATICDB_PORT"]),
         workers=int(sys.argv[1]),
         # 앞에 프록시가 없다. 부른 쪽이 스스로 적은 주소를 믿지 않는다.
         proxy_headers=False,
@@ -31,6 +24,14 @@ def main() -> None:
         log_level="warning",
         timeout_graceful_shutdown=10,
     )
+    try:
+        sockets = open_local(int(os.environ["AUTOMATICDB_PORT"]))
+    except SetupError as error:
+        raise SystemExit(str(error)) from error
+    if config.workers > 1:
+        Multiprocess(config, sockets=sockets).run()
+    else:
+        uvicorn.Server(config).run(sockets=sockets)
 
 
 if __name__ == "__main__":

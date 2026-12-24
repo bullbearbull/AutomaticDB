@@ -32,6 +32,7 @@ ALTER TABLE business.kinds DROP COLUMN gone;
 def kinds(new_server: Callable[[], Server]) -> Server:
     server = new_server()
     server.start()
+    server.register()
     added = as_account(server, KEEPER, WRITER_ROLE, _SETUP)
     assert added.returncode == 0, added.stderr
     return server

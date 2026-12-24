@@ -7,16 +7,18 @@ license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.115",
-    "psycopg[binary]>=3.2",
+    "psycopg[binary]>=3.2.10",
     "psycopg-pool>=3.2",
     "pydantic>=2.7",
-    "uvicorn>=0.30",
+    "uvicorn>=0.58",
+    "webauthn>=3.1",
 ]
 dynamic = ["version"]
 
 [dependency-groups]
 dev = [
     "mypy>=1.13",
+    "playwright>=1.60",
     "pytest>=8.3",
     "ruff>=0.8",
 ]

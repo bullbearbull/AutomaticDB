@@ -6,19 +6,23 @@ import logging
 import os
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from typing import NoReturn
 
 import psycopg
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, Response
-from psycopg_pool import AsyncConnectionPool, PoolClosed, PoolTimeout
+from fastapi.responses import JSONResponse, RedirectResponse, Response
+from psycopg_pool import PoolClosed, PoolTimeout
 from starlette.exceptions import HTTPException
 
 from automaticdb import __version__
-from automaticdb.layout import DATABASE
-from automaticdb.postgres import READER_ROLE
-from automaticdb.web import catalog, query
+from automaticdb.access.change import UNUSABLE_NAME
+from automaticdb.access.passkey import local_site
+from automaticdb.access.permission import DATA_READ
+from automaticdb.web import admin, catalog, login, query, screen
+from automaticdb.web.caller import AnyCaller, Token, check_table
 from automaticdb.web.envelope import ApiError, failure, new_request_id, note, success
+from automaticdb.web.services import make_services
 
 _log = logging.getLogger("uvicorn.error")
 
@@ -30,32 +34,27 @@ _UNAVAILABLE = ApiError(
     retry="later",
 )
 
+_NOTHING_DESIGNATED = note(
+    "nothing_designated",
+    "내보내기로 정한 컬럼이 없어 토큰으로 볼 수 있는 표가 없습니다. "
+    "컬럼마다 내보내기를 정하는 기능은 아직 없습니다.",
+)
+
 
 def create_app() -> FastAPI:
     port = os.environ["AUTOMATICDB_PORT"]
     dedicated = os.environ["AUTOMATICDB_DEDICATED"] == "1"
     hosts = {f"localhost:{port}", f"127.0.0.1:{port}"}
-    pool = AsyncConnectionPool(
-        kwargs={
-            "host": os.environ["AUTOMATICDB_SOCKET"],
-            "port": 5432,
-            "dbname": DATABASE,
-            "user": READER_ROLE,
-            "autocommit": True,
-        },
-        min_size=1,
-        max_size=5,
-        timeout=5,
-        check=AsyncConnectionPool.check_connection,
-        open=False,
-    )
+    tools = make_services(os.environ["AUTOMATICDB_SOCKET"], port, local_site(port))
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         # DB를 기다리지 않는다. DB가 늦게 켜져도 웹은 "답하지 않습니다"라고 답할 수 있다.
-        await pool.open(wait=False)
+        await tools.reader.open(wait=False)
+        await tools.state.open(wait=False)
         yield
-        await pool.close()
+        await tools.reader.close()
+        await tools.state.close()
 
     app = FastAPI(
         title="AutomaticDB",
@@ -67,6 +66,10 @@ def create_app() -> FastAPI:
         openapi_url="/v1/openapi.json",
         responses={"4XX": {"description": "ok가 false이고 error에 까닭과 할 일이 있다."}},
     )
+    app.state.services = tools
+    app.include_router(login.router)
+    app.include_router(admin.router)
+    app.include_router(screen.router)
 
     @app.middleware("http")
     async def guard(
@@ -88,6 +91,9 @@ def create_app() -> FastAPI:
                 ),
                 status=403,
             )
+        # 기기는 localhost라는 이름에 묶어 등록한다. 숫자 주소로 열면 쓸 수 없다.
+        if request.method == "GET" and request.url.path == "/" and host.startswith("127."):
+            return RedirectResponse(f"{tools.site.origin}/", status_code=307)
         try:
             return await call_next(request)
         except Exception as error:
@@ -117,8 +123,11 @@ def create_app() -> FastAPI:
     @app.exception_handler(RequestValidationError)
     async def on_invalid(request: Request, error: RequestValidationError) -> JSONResponse:
         # 기본 처리는 받은 본문을 그대로 돌려준다. 어디가 틀렸는지만 알린다.
-        first = error.errors()[0]["loc"]
-        return failure(request.state.request_id, _unreadable_request(_where(first)))
+        first = error.errors()[0]
+        where = _where(first["loc"])
+        if first["type"] == UNUSABLE_NAME:
+            return failure(request.state.request_id, _unusable_name(where))
+        return failure(request.state.request_id, _unreadable_request(where))
 
     @app.exception_handler(HTTPException)
     async def on_http_error(request: Request, error: HTTPException) -> JSONResponse:
@@ -138,9 +147,17 @@ def create_app() -> FastAPI:
 
     @app.get("/v1/health")
     async def health(request: Request) -> JSONResponse:
-        async with pool.connection() as conn:
-            await conn.execute("SELECT 1")
-        notes = [note("no_login", "아직 로그인이 없습니다. 실제 자료를 넣지 마세요.")]
+        async with tools.state.connection() as conn:
+            someone = await conn.execute("SELECT 1 FROM access.account LIMIT 1")
+            registered = await someone.fetchone() is not None
+        notes = []
+        if not registered:
+            notes.append(
+                note(
+                    "no_person",
+                    "아직 등록한 사람이 없습니다. `automaticdb setup-code`를 실행하세요.",
+                )
+            )
         if not dedicated:
             notes.append(
                 note(
@@ -155,14 +172,20 @@ def create_app() -> FastAPI:
             notes,
         )
 
-    @app.get("/v1/tables")
-    async def tables(request: Request) -> JSONResponse:
-        async with pool.connection() as conn:
+    @app.get("/v1/tables", summary="쓸 수 있는 표")
+    async def tables(request: Request, caller: AnyCaller) -> JSONResponse:
+        caller.require(DATA_READ)
+        if isinstance(caller, Token):
+            return success(request.state.request_id, {"tables": []}, [_NOTHING_DESIGNATED])
+        async with tools.reader.connection() as conn:
             return success(request.state.request_id, {"tables": await catalog.list_tables(conn)})
 
-    @app.get("/v1/tables/{name}")
-    async def table(request: Request, name: str) -> JSONResponse:
-        async with pool.connection() as conn:
+    @app.get("/v1/tables/{name}", summary="표와 컬럼의 뜻")
+    async def table(request: Request, caller: AnyCaller, name: str) -> JSONResponse:
+        caller.require(DATA_READ)
+        if isinstance(caller, Token):
+            await refuse_token(caller, name, "name")
+        async with tools.reader.connection() as conn:
             found = await catalog.read_table(conn, name, "name")
         return success(
             request.state.request_id,
@@ -175,9 +198,14 @@ def create_app() -> FastAPI:
             },
         )
 
-    @app.post("/v1/query")
-    async def run_query(request: Request, body: query.QueryRequest) -> JSONResponse:
-        async with pool.connection() as conn:
+    @app.post("/v1/query", summary="조회")
+    async def run_query(
+        request: Request, caller: AnyCaller, body: query.QueryRequest
+    ) -> JSONResponse:
+        caller.require(DATA_READ)
+        if isinstance(caller, Token):
+            await refuse_token(caller, body.table, "table")
+        async with tools.reader.connection() as conn:
             found = await catalog.read_table(conn, body.table, "table")
             data, more = await query.run(conn, found, body)
         notes = []
@@ -190,6 +218,18 @@ def create_app() -> FastAPI:
                 )
             )
         return success(request.state.request_id, data, notes)
+
+    async def refuse_token(token: Token, name: str, where: str) -> NoReturn:
+        """토큰의 답은 밖으로 나갈 수 있다. 내보내기로 정한 컬럼이 아직 없어 줄 것이 없다."""
+        async with tools.state.connection() as conn:
+            await check_table(conn, token, name, where)
+        raise ApiError(
+            "table_not_available",
+            "내보내기로 정한 컬럼이 없는 표입니다.",
+            where=where,
+            what_to_do="GET /v1/tables 로 이 토큰이 쓸 수 있는 표를 확인하세요.",
+            retry="no",
+        )
 
     return app
 
@@ -204,6 +244,16 @@ def _unreadable_request(where: str | None) -> ApiError:
         "요청의 모양이 맞지 않습니다.",
         where=where,
         what_to_do="GET /v1/openapi.json 에서 요청의 모양을 확인하세요.",
+        retry="after_fix",
+    )
+
+
+def _unusable_name(where: str | None) -> ApiError:
+    return ApiError(
+        "invalid_request",
+        "쓸 수 없는 이름입니다.",
+        where=where,
+        what_to_do="한 글자 이상 적고, 이어 붙인 이모지, 줄바꿈, 보통이 아닌 빈칸은 빼세요.",
         retry="after_fix",
     )
 

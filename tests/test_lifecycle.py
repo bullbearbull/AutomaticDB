@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import os
 import signal
+import socket
 import subprocess
 from collections.abc import Callable
 
 import pytest
 
-from tests.conftest import Server, wait_for
+from automaticdb.postgres import ACCESS_ROLE
+from tests.conftest import KEEPER, Server, as_account, wait_for
+from tests.device import Device
 
 
 def _postgres_pid(server: Server) -> int:
@@ -17,17 +20,15 @@ def _postgres_pid(server: Server) -> int:
     return int(lines[0])
 
 
-def _web_pids(server: Server) -> list[int]:
-    """웹의 어미와 그 자식들."""
+def _pids(server: Server, module: str) -> list[int]:
+    """관리 프로세스가 켠 자식과, 그 자식이 켠 것들."""
     assert server.process is not None
     found = subprocess.run(
         ["ps", "-Ao", "pid=,pgid=,ppid=,args="], capture_output=True, text=True, check=True
     )
     rows = [line.split(None, 3) for line in found.stdout.splitlines()]
     leader = next(
-        pid
-        for pid, _, ppid, args in rows
-        if ppid == str(server.process.pid) and "automaticdb.web" in args
+        pid for pid, _, ppid, args in rows if ppid == str(server.process.pid) and module in args
     )
     return [int(leader)] + [int(p) for p, group, _, _ in rows if group == leader and p != leader]
 
@@ -44,14 +45,17 @@ def test_commands_before_the_first_start(new_server: Callable[[], Server]) -> No
     server = new_server()
     assert server.command("status").returncode == 1
     assert "돌고 있지 않습니다" in server.command("stop").stdout
-    answer = server.command("sample")
-    assert answer.returncode == 1
-    assert "Traceback" not in answer.stderr
+    for command in ("sample", "setup-code"):
+        answer = server.command(command)
+        assert answer.returncode == 1
+        assert "automaticdb start" in answer.stderr
+        assert "Traceback" not in answer.stderr
 
 
 def test_data_survives_restarts_and_crashes(new_server: Callable[[], Server]) -> None:
     server = new_server()
     server.start()
+    server.register()
     assert "넣었습니다" in server.command("sample").stdout
     assert "이미 있습니다" in server.command("sample").stdout
 
@@ -65,7 +69,7 @@ def test_data_survives_restarts_and_crashes(new_server: Callable[[], Server]) ->
     assert "이미 실행 중" in again.stderr
 
     # 끄고 켠다.
-    old = _web_pids(server)
+    old = _pids(server, "automaticdb.web")
     assert "껐습니다" in server.command("stop").stdout
     assert server.process is not None and server.process.wait(10) == 0
     assert not any(_alive(pid) for pid in old)
@@ -84,19 +88,27 @@ def test_data_survives_restarts_and_crashes(new_server: Callable[[], Server]) ->
     assert count() == 40
 
     # 웹의 어미만 죽는다. 남은 워커가 포트를 잡고 있지 않아야 한다.
-    old = _web_pids(server)
+    old = _pids(server, "automaticdb.web")
     assert len(old) > 2
     os.kill(old[0], signal.SIGKILL)
     wait_for(lambda: not any(_alive(pid) for pid in old), "남은 워커 치우기")
     wait_for(server.healthy, "웹 다시 켜기")
     assert count() == 40
 
-    # 관리 프로세스가 갑자기 죽는다. 웹은 스스로 끝나고, 다시 켜면 남은 PostgreSQL을 치운다.
-    old = _web_pids(server)
+    # 집행이 죽어도 조회는 되고, 곧 다시 이어진다.
+    [keeper] = _pids(server, "automaticdb.keeper")
+    os.kill(keeper, signal.SIGKILL)
+    assert count() == 40
+    wait_for(lambda: "집행이(가) 멈췄습니다" in server.output.read_text(), "집행 다시 켜기")
+    proposal = {"change": {"action": "device.add", "label": "x"}}
+    wait_for(lambda: server.call("/v1/admin/confirmations", proposal)[0] == 200, "집행이 일하기")
+
+    # 관리 프로세스가 갑자기 죽는다. 웹과 집행은 스스로 끝나고, 다시 켜면 남은 PostgreSQL을 치운다.
+    old = _pids(server, "automaticdb.web") + _pids(server, "automaticdb.keeper")
     before = _postgres_pid(server)
     server.process.kill()
     server.process.wait()
-    wait_for(lambda: not any(_alive(pid) for pid in old), "홀로 남은 웹이 끝나기")
+    wait_for(lambda: not any(_alive(pid) for pid in old), "홀로 남은 것들이 끝나기")
     assert _alive(before)
     server.start()
     assert not _alive(before)
@@ -118,13 +130,85 @@ def test_stopping_during_the_first_setup_leaves_nothing_broken(
     assert server.command("sample").returncode == 0
 
 
-def test_a_used_port_is_reported(new_server: Callable[[], Server], server: Server) -> None:
-    other = new_server()
-    other.port = server.port
-    other.launch()
-    assert other.process is not None
-    assert other.process.wait(30) == 1
-    assert "포트를 쓸 수 없습니다" in other.output.read_text()
+def test_work_given_up_is_not_done_later(new_server: Callable[[], Server]) -> None:
+    server = new_server()
+    server.start()
+    server.register()
+    [keeper] = _pids(server, "automaticdb.keeper")
+
+    def waiting() -> str:
+        answer = as_account(server, KEEPER, ACCESS_ROLE, "SELECT count(*) FROM access.confirmation")
+        assert answer.returncode == 0, answer.stderr
+        return answer.stdout.strip()
+
+    # 집행이 답하지 않으면 웹은 10초 뒤에 포기한다. 집행이 깨어나도 그 일은 하지 않는다.
+    os.kill(keeper, signal.SIGSTOP)
+    try:
+        change = {"change": {"action": "device.add", "label": "늦은 것"}}
+        status, answer = server.call("/v1/admin/confirmations", change)
+        assert (status, answer["error"]["code"]) == (503, "unavailable")
+    finally:
+        os.kill(keeper, signal.SIGCONT)
+    assert server.call("/v1/admin/confirmations", change)[0] == 200
+    assert waiting() == "1"
+
+
+def test_it_works_on_after_the_terminal_is_gone(new_server: Callable[[], Server]) -> None:
+    server = new_server()
+    reader, writer = os.pipe()
+    server.launch(writer)
+    os.close(writer)
+    wait_for(server.healthy, "켜기")
+    os.close(reader)
+    # 바꾼 것을 알릴 곳이 없어도 바꾸는 일은 되고, 끌 때도 차례대로 끈다.
+    device = server.register()
+    assert server.add_device(device, Device(server.origin))[0] == 200
+    postgres = _postgres_pid(server)
+    server.stop()
+    assert not _alive(postgres)
+
+
+def _has_ipv6() -> bool:
+    try:
+        socket.create_server(("::1", 0), family=socket.AF_INET6).close()
+    except OSError:
+        return False
+    return True
+
+
+#: `localhost`가 뜻하는 두 주소.
+_LOCAL = [
+    pytest.param(socket.AF_INET, "127.0.0.1", id="IPv4"),
+    pytest.param(
+        socket.AF_INET6,
+        "::1",
+        id="IPv6",
+        marks=pytest.mark.skipif(not _has_ipv6(), reason="이 PC에 IPv6가 없다"),
+    ),
+]
+
+
+@pytest.mark.parametrize(("family", "address"), _LOCAL)
+def test_both_addresses_of_localhost_answer(
+    server: Server, family: socket.AddressFamily, address: str
+) -> None:
+    with socket.socket(family) as line:
+        line.settimeout(20)
+        line.connect((address, server.port))
+        line.sendall(f"GET /v1/health HTTP/1.1\r\nHost: localhost:{server.port}\r\n\r\n".encode())
+        assert line.recv(100).startswith(b"HTTP/1.1 200")
+
+
+@pytest.mark.parametrize(("family", "address"), _LOCAL)
+def test_a_used_port_is_reported(
+    new_server: Callable[[], Server], family: socket.AddressFamily, address: str
+) -> None:
+    server = new_server()
+    with socket.create_server((address, server.port), family=family):
+        server.launch()
+        assert server.process is not None
+        assert server.process.wait(30) == 1
+    assert "포트를 쓸 수 없습니다" in server.output.read_text()
 
 
 def test_a_changed_migration_is_noticed(new_server: Callable[[], Server]) -> None:

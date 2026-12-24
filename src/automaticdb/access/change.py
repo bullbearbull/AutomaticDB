@@ -1,0 +1,89 @@
+"""기기로 다시 확인하고 나서 하는 변경의 모양.
+
+웹이 받을 때 한 번, 집행이 가져갈 때 한 번 본다.
+"""
+
+from __future__ import annotations
+
+from typing import Annotated, Literal, Self
+
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    TypeAdapter,
+    model_validator,
+)
+from pydantic_core import PydanticCustomError
+
+#: DB에 글자로 적을 수 없는 NUL을 받지 않는다.
+NO_NUL = r"^[^\x00]*$"
+#: 이름에 쓸 수 없는 글자가 있다는 오류.
+UNUSABLE_NAME = "unusable_name"
+
+
+def _plain(text: str) -> str:
+    """화면과 터미널에 그대로 띄울 이름. 줄바꿈과 제어 문자를 받지 않는다."""
+    text = text.strip()
+    if not text or not text.isprintable():
+        raise PydanticCustomError(UNUSABLE_NAME, "쓸 수 없는 이름")
+    return text
+
+
+Label = Annotated[str, Field(max_length=60), AfterValidator(_plain)]
+
+
+class Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class AddDevice(Strict):
+    """기기를 하나 더 등록한다."""
+
+    action: Literal["device.add"]
+    #: 새 기기의 이름.
+    label: Label
+
+
+class RemoveDevice(Strict):
+    """기기를 지운다. 그 기기로 켠 로그인도 끊긴다."""
+
+    action: Literal["device.remove"]
+    device_id: int
+
+
+class IssueToken(Strict):
+    """프로그램이 쓸 토큰을 발급한다."""
+
+    action: Literal["token.issue"]
+    label: Label
+    abilities: Annotated[list[Literal["data:read"]], Field(min_length=1, max_length=1)]
+    #: 표를 하나 이상 적거나 "모든 표"를 직접 고른다. 둘 다 비우거나 둘 다 고를 수 없다.
+    tables: Annotated[
+        list[Annotated[str, Field(max_length=63, pattern=NO_NUL)]], Field(max_length=1000)
+    ] = []
+    all_tables: bool = False
+    days: Literal[1, 7, 30, 90, 365] = 90
+    max_rows: Annotated[int, Field(ge=1, le=1000)] = 1000
+    calls_per_minute: Annotated[int, Field(ge=1, le=600)] = 60
+    calls_per_day: Annotated[int, Field(ge=1, le=1_000_000)] = 10_000
+
+    @model_validator(mode="after")
+    def _chosen(self) -> Self:
+        if self.all_tables == bool(self.tables) or len(set(self.tables)) != len(self.tables):
+            raise ValueError("표를 고르거나 모든 표를 고른다")
+        return self
+
+
+class SetLoginPolicy(Strict):
+    """여러 기기로 동기화되는 패스키를 받을지 정한다."""
+
+    action: Literal["login_policy.set"]
+    synced_devices: Literal["allowed", "restricted"]
+
+
+Change = Annotated[
+    AddDevice | RemoveDevice | IssueToken | SetLoginPolicy, Field(discriminator="action")
+]
+read_change: TypeAdapter[Change] = TypeAdapter(Change)

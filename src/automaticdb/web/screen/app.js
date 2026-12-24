@@ -1,0 +1,574 @@
+"use strict";
+
+// 받은 값은 모두 textContent로만 넣는다. HTML로 읽히는 길을 두지 않는다.
+
+const PAGE_KEY = "automaticdb.page";
+const main = document.getElementById("main");
+const message = document.getElementById("message");
+const who = document.getElementById("who");
+const logoutButton = document.getElementById("logout");
+
+let person = null;
+
+// ---------- 화면을 만드는 도구 ----------
+
+function make(tag, properties = {}, ...children) {
+  const element = document.createElement(tag);
+  for (const [name, value] of Object.entries(properties)) {
+    if (name.startsWith("on")) element.addEventListener(name.slice(2), value);
+    else if (name in element) element[name] = value;
+    else element.setAttribute(name, value);
+  }
+  element.append(...children.filter((child) => child !== null));
+  return element;
+}
+
+function show(...children) {
+  main.replaceChildren(...children.filter((child) => child !== null));
+}
+
+function tell(text, bad = false) {
+  message.textContent = text;
+  message.classList.toggle("bad", bad);
+  message.hidden = !text;
+}
+
+function field(label, control) {
+  return make("label", { className: "field" }, label, control);
+}
+
+function grid(titles, rows) {
+  return make(
+    "div",
+    { className: "scroll" },
+    make(
+      "table",
+      {},
+      make("thead", {}, make("tr", {}, ...titles.map((t) => make("th", { scope: "col" }, t)))),
+      make("tbody", {}, ...rows.map((row) => make("tr", {}, ...row.map(cell)))),
+    ),
+  );
+}
+
+function cell(value) {
+  if (value instanceof Node) return make("td", {}, value);
+  if (value === null || value === undefined) {
+    return make("td", {}, make("span", { className: "empty" }, "빈 값"));
+  }
+  return make("td", {}, typeof value === "boolean" ? (value ? "예" : "아니요") : String(value));
+}
+
+function when(text) {
+  return text ? new Date(text).toLocaleString("ko-KR", { dateStyle: "medium", timeStyle: "short" }) : "-";
+}
+
+// 누르는 동안 두 번 눌리지 않게 하고, 틀리면 알린다.
+function action(work) {
+  return async (event) => {
+    event.preventDefault();
+    const source = event.submitter || event.currentTarget;
+    source.disabled = true;
+    tell("");
+    try {
+      await work();
+    } catch (error) {
+      report(error);
+    } finally {
+      source.disabled = false;
+    }
+  };
+}
+
+function report(error) {
+  if (error instanceof ApiError) {
+    if (error.code === "not_authenticated" && person) {
+      forget();
+      showLogin();
+    }
+    tell(`${error.message} ${error.whatToDo}`, true);
+  } else if (error instanceof DOMException) {
+    const already = error.name === "InvalidStateError";
+    tell(
+      already
+        ? "이미 등록한 기기입니다. 같은 계정으로 동기화되는 기기들은 하나로 셉니다. 보안 키나 다른 기기로 등록하세요."
+        : "기기 확인을 마치지 못했습니다. 다시 해 보세요.",
+      true,
+    );
+  } else {
+    tell("화면을 처리하지 못했습니다. 새로 고쳐 보세요.", true);
+    console.error(error);
+  }
+}
+
+// ---------- API ----------
+
+class ApiError extends Error {
+  constructor(error) {
+    super(error.message);
+    this.code = error.code;
+    this.whatToDo = error.what_to_do;
+  }
+}
+
+async function call(path, body) {
+  const headers = {};
+  const key = localStorage.getItem(PAGE_KEY);
+  if (key) headers["X-AutomaticDB-Page"] = key;
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  let answer;
+  try {
+    const response = await fetch(path, {
+      method: body === undefined ? "GET" : "POST",
+      headers,
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    answer = await response.json();
+  } catch {
+    throw new ApiError({
+      code: "unavailable",
+      message: "서버가 답하지 않습니다.",
+      what_to_do: "프로그램이 켜져 있는지 확인하세요.",
+    });
+  }
+  if (!answer.ok) throw new ApiError(answer.error);
+  return answer;
+}
+
+// ---------- 기기 ----------
+
+function toBytes(text) {
+  const plain = atob(text.replaceAll("-", "+").replaceAll("_", "/"));
+  return Uint8Array.from(plain, (letter) => letter.charCodeAt(0));
+}
+
+function toText(buffer) {
+  const plain = String.fromCharCode(...new Uint8Array(buffer));
+  return btoa(plain).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+}
+
+const readIds = (items) => (items || []).map((item) => ({ ...item, id: toBytes(item.id) }));
+
+async function register(options) {
+  const made = await navigator.credentials.create({
+    publicKey: {
+      ...options,
+      challenge: toBytes(options.challenge),
+      user: { ...options.user, id: toBytes(options.user.id) },
+      excludeCredentials: readIds(options.excludeCredentials),
+    },
+  });
+  const transports = made.response.getTransports ? made.response.getTransports() : [];
+  return {
+    id: made.id,
+    rawId: toText(made.rawId),
+    type: made.type,
+    response: {
+      clientDataJSON: toText(made.response.clientDataJSON),
+      attestationObject: toText(made.response.attestationObject),
+      transports,
+    },
+  };
+}
+
+async function sign(options) {
+  const signed = await navigator.credentials.get({
+    publicKey: {
+      ...options,
+      challenge: toBytes(options.challenge),
+      allowCredentials: readIds(options.allowCredentials),
+    },
+  });
+  const { clientDataJSON, authenticatorData, signature, userHandle } = signed.response;
+  return {
+    id: signed.id,
+    rawId: toText(signed.rawId),
+    type: signed.type,
+    response: {
+      clientDataJSON: toText(clientDataJSON),
+      authenticatorData: toText(authenticatorData),
+      signature: toText(signature),
+      userHandle: userHandle && userHandle.byteLength ? toText(userHandle) : null,
+    },
+  };
+}
+
+// 바꿀 것을 적고, 기기로 확인하고, 바꾼다.
+async function change(what) {
+  const asked = (await call("/v1/admin/confirmations", { change: what })).data;
+  tell("등록한 기기로 확인하세요.");
+  const credential = await sign(asked.options);
+  const done = (await call(`/v1/admin/confirmations/${asked.confirmation_id}`, { credential })).data;
+  tell("");
+  return done;
+}
+
+// ---------- 들어오기 ----------
+
+function remember(answer) {
+  localStorage.setItem(PAGE_KEY, answer.data.page_key);
+}
+
+function forget() {
+  localStorage.removeItem(PAGE_KEY);
+  person = null;
+  who.textContent = "";
+  logoutButton.hidden = true;
+}
+
+function showLogin() {
+  show(
+    make(
+      "section",
+      { className: "narrow" },
+      make("h1", {}, "로그인"),
+      make("p", { className: "quiet" }, "비밀번호가 없습니다. 등록한 기기의 지문, 얼굴, PIN으로 들어옵니다."),
+      make(
+        "p",
+        {},
+        make("button", { type: "button", className: "main", onclick: action(logIn) }, "기기로 로그인"),
+      ),
+      make(
+        "p",
+        {},
+        make("button", { type: "button", onclick: () => showSetup(true) }, "설정 코드가 있습니다"),
+      ),
+    ),
+  );
+}
+
+async function logIn() {
+  const asked = (await call("/v1/login", {})).data;
+  const credential = await sign(asked.options);
+  remember(await call(`/v1/login/${asked.login_id}`, { credential }));
+  await open();
+}
+
+function showSetup(someone) {
+  const code = make("input", { required: true, autocomplete: "off", spellcheck: false, maxLength: 100 });
+  const name = make("input", { required: !someone, maxLength: 60, autocomplete: "name" });
+  const label = make("input", { required: true, maxLength: 60, value: "내 기기" });
+  const send = action(async () => {
+    const wanted = { code: code.value, name: name.value.trim() || null, label: label.value };
+    const asked = (await call("/v1/registrations", wanted)).data;
+    const credential = await register(asked.options);
+    remember(await call(`/v1/registrations/${asked.registration_id}`, { credential }));
+    await open();
+  });
+  show(
+    make(
+      "section",
+      { className: "narrow" },
+      make("h1", {}, someone ? "설정 코드로 되살리기" : "첫 관리자 등록"),
+      make(
+        "p",
+        { className: "quiet" },
+        `서버 PC의 터미널에서 automaticdb setup-code${someone ? " --recover" : ""} 를 실행하면 코드가 나옵니다.`,
+      ),
+      make(
+        "form",
+        { onsubmit: send },
+        field("설정 코드", code),
+        someone ? null : field("이름", name),
+        field("기기의 이름", label),
+        make("button", { type: "submit", className: "main" }, "기기 등록"),
+      ),
+      someone
+        ? make("p", {}, make("button", { type: "button", onclick: showLogin }, "로그인으로 돌아가기"))
+        : null,
+    ),
+  );
+}
+
+// ---------- 들어온 뒤 ----------
+
+const TABS = [
+  ["표", showTables],
+  ["기기", showDevices],
+  ["토큰", showTokens],
+  ["설정", showSettings],
+];
+
+function frame(current, ...children) {
+  const tabs = TABS.filter(([, draw]) => draw !== showSettings || person.role === "admin");
+  show(
+    make(
+      "nav",
+      {},
+      ...tabs.map(([name, draw]) =>
+        make(
+          "button",
+          { type: "button", onclick: action(draw), "aria-current": draw === current ? "page" : "false" },
+          name,
+        ),
+      ),
+    ),
+    ...children,
+  );
+}
+
+async function open() {
+  const answer = await call("/v1/session");
+  person = answer.data;
+  who.textContent = person.name;
+  logoutButton.hidden = false;
+  if (answer.notes.some((note) => note.code === "one_device")) await showDevices();
+  else await showTables();
+}
+
+async function showTables() {
+  const { tables } = (await call("/v1/tables")).data;
+  frame(
+    showTables,
+    make("h1", {}, "표"),
+    tables.length
+      ? grid(
+          ["이름", "한 줄의 뜻", "줄 수(어림)", ""],
+          tables.map((table) => [
+            `${table.label} (${table.name})`,
+            table.row_meaning,
+            table.approx_rows,
+            make("button", { type: "button", onclick: action(() => showRows(table.name)) }, "열기"),
+          ]),
+        )
+      : make("p", { className: "quiet" }, "아직 표가 없습니다."),
+  );
+}
+
+async function showRows(name) {
+  const table = (await call(`/v1/tables/${encodeURIComponent(name)}`)).data;
+  const answer = await call("/v1/query", { table: name, limit: 100 });
+  const titles = answer.data.columns.map((c) => (c.unit ? `${c.label} (${c.unit})` : c.label));
+  frame(
+    null,
+    make("h1", {}, table.label),
+    make("p", { className: "quiet" }, table.description),
+    grid(titles, answer.data.rows),
+    ...answer.notes.map((note) => make("p", { className: "quiet" }, note.message)),
+  );
+}
+
+async function showDevices() {
+  const { devices } = (await call("/v1/admin/devices")).data;
+  const label = make("input", { required: true, maxLength: 60, placeholder: "예: 보안 키" });
+  const add = action(async () => {
+    const asked = await change({ action: "device.add", label: label.value });
+    showNewDevice(asked, label.value);
+  });
+  const remove = (device) =>
+    action(async () => {
+      await change({ action: "device.remove", device_id: device.device_id });
+      if (device.is_current) {
+        forget();
+        showLogin();
+      } else {
+        await showDevices();
+      }
+      tell("기기를 지웠습니다.");
+    });
+  const usable = devices.filter((device) => device.usable).length;
+  frame(
+    showDevices,
+    make("h1", {}, "내 기기"),
+    usable < 2
+      ? make(
+          "p",
+          { className: "notice" },
+          "쓸 수 있는 기기가 하나뿐입니다. 잃어버려도 들어올 수 있도록 하나 더 등록하세요. " +
+            "토큰 발급과 설정 변경은 둘 이상일 때 할 수 있습니다.",
+        )
+      : null,
+    grid(
+      ["이름", "종류", "등록한 때", "마지막으로 쓴 때", "상태", ""],
+      devices.map((device) => [
+        device.label + (device.is_current ? " (지금 쓰는 기기)" : ""),
+        device.synced ? "여러 기기로 동기화됨" : "이 기기에만 있음",
+        when(device.created_at),
+        when(device.last_used_at),
+        !device.usable
+          ? "쓸 수 없음"
+          : device.usable_until
+            ? `${when(device.usable_until)}까지`
+            : "쓸 수 있음",
+        make("button", { type: "button", disabled: devices.length < 2, onclick: remove(device) }, "지우기"),
+      ]),
+    ),
+    make("h2", {}, "기기 더하기"),
+    make("p", { className: "quiet" }, "지금 쓰는 기기로 먼저 확인하고, 이어서 새 기기로 확인합니다."),
+    make(
+      "form",
+      { onsubmit: add },
+      field("새 기기의 이름", label),
+      make("button", { type: "submit", className: "main" }, "더하기"),
+    ),
+  );
+}
+
+// 새 기기를 꽂거나 고를 틈을 준다. 한 번 누른 것으로 두 번 확인하게 하지 않는 브라우저도 있다.
+function showNewDevice(asked, label) {
+  const finish = action(async () => {
+    const credential = await register(asked.options);
+    await call("/v1/admin/devices", { registration_id: asked.registration_id, credential });
+    await showDevices();
+    tell("기기를 등록했습니다.");
+  });
+  frame(
+    showDevices,
+    make("h1", {}, "새 기기 등록"),
+    make("p", {}, `지금 쓰는 기기로 확인했습니다. 이제 새 기기(${label})를 준비하고 5분 안에 누르세요.`),
+    make("button", { type: "button", className: "main", onclick: finish }, "새 기기로 확인"),
+  );
+}
+
+const STATUS = { active: "쓸 수 있음", stopped: "멈춤", expired: "기한이 지남", idle: "오래 쓰지 않아 멈춤" };
+
+function issuedToken(text) {
+  return make(
+    "div",
+    { className: "notice" },
+    "토큰을 지금 옮겨 적으세요. 다시 보여 주지 않습니다.",
+    make("code", { className: "secret", id: "token" }, text),
+  );
+}
+
+async function showTokens(issued = null) {
+  const { tokens } = (await call("/v1/admin/tokens")).data;
+  const { tables } = (await call("/v1/tables")).data;
+  const label = make("input", { required: true, maxLength: 60, placeholder: "예: 보고서 만들기" });
+  const days = make("select", {}, ...[1, 7, 30, 90, 365].map((n) => make("option", { value: n }, `${n}일`)));
+  days.value = "90";
+  const boxes = tables.map((table) => make("input", { type: "checkbox", value: table.name }));
+  const all = make("input", { type: "checkbox" });
+  all.addEventListener("change", () => boxes.forEach((box) => (box.disabled = all.checked)));
+  const issue = action(async () => {
+    const chosen = all.checked ? [] : boxes.filter((box) => box.checked).map((box) => box.value);
+    if (!all.checked && !chosen.length) {
+      tell("표를 하나 이상 고르거나 모든 표를 고르세요.", true);
+      return;
+    }
+    const done = await change({
+      action: "token.issue",
+      label: label.value,
+      abilities: ["data:read"],
+      tables: chosen,
+      all_tables: all.checked,
+      days: Number(days.value),
+    });
+    // 다시 받을 수 없으므로, 목록을 받지 못해도 남도록 먼저 보여 준다.
+    frame(showTokens, make("h1", {}, "토큰"), issuedToken(done.token));
+    await showTokens(done.token);
+  });
+  const stop = (path) =>
+    action(async () => {
+      const { stopped } = (await call(path, {})).data;
+      await showTokens();
+      tell(`토큰 ${stopped}개를 멈췄습니다.`);
+    });
+  frame(
+    showTokens,
+    make("h1", {}, "토큰"),
+    make(
+      "p",
+      { className: "quiet" },
+      "프로그램이나 AI 에이전트가 쓰는 열쇠입니다. 내보내기로 정한 컬럼만 볼 수 있는데, " +
+        "컬럼마다 내보내기를 정하는 기능이 아직 없어서 지금은 볼 수 있는 표가 없습니다.",
+    ),
+    issued ? issuedToken(issued) : null,
+    tokens.length
+      ? grid(
+          ["이름", "표", "기한", "마지막으로 쓴 때", "상태", ""],
+          tokens.map((token) => [
+            token.label,
+            token.all_tables ? "모든 표" : token.tables.join(", "),
+            when(token.expires_at),
+            when(token.last_used_at),
+            STATUS[token.status],
+            token.status === "active"
+              ? make("button", { type: "button", onclick: stop(`/v1/admin/tokens/${token.token_id}/stop`) }, "멈추기")
+              : "",
+          ]),
+        )
+      : make("p", {}, "발급한 토큰이 없습니다."),
+    tokens.some((token) => token.status === "active")
+      ? make("p", {}, make("button", { type: "button", onclick: stop("/v1/admin/tokens/stop-all") }, "모두 멈추기"))
+      : null,
+    make("h2", {}, "토큰 발급"),
+    make(
+      "form",
+      { onsubmit: issue },
+      field("이름", label),
+      field("기한", days),
+      make(
+        "fieldset",
+        {},
+        make("legend", {}, "볼 수 있는 표"),
+        ...tables.map((table, i) => make("label", {}, boxes[i], ` ${table.label} (${table.name})`)),
+        make("label", {}, all, " 모든 표(앞으로 생기는 표도)"),
+      ),
+      make("button", { type: "submit", className: "main" }, "발급"),
+    ),
+  );
+}
+
+async function showSettings() {
+  const policy = (await call("/v1/admin/settings")).data.login_policy;
+  const allowed = policy.synced_devices === "allowed";
+  const turn = action(async () => {
+    await change({ action: "login_policy.set", synced_devices: allowed ? "restricted" : "allowed" });
+    await showSettings();
+    tell("바꿨습니다.");
+  });
+  frame(
+    showSettings,
+    make("h1", {}, "설정"),
+    make("h2", {}, "여러 기기로 동기화되는 패스키"),
+    make("p", {}, allowed ? "지금은 받습니다." : `${when(policy.changed_at)}부터 새로 받지 않습니다.`),
+    make(
+      "p",
+      { className: "quiet" },
+      "iCloud 키체인이나 구글 계정에 저장되는 패스키입니다. 편하지만 그 계정이 새면 함께 샙니다. " +
+        "막으면 이미 등록한 것은 14일 동안만 더 쓸 수 있습니다. " +
+        "막으려면 동기화되지 않는 기기(보안 키 등)가 둘 이상 있어야 합니다.",
+    ),
+    make("button", { type: "button", onclick: turn }, allowed ? "막기" : "다시 받기"),
+  );
+}
+
+// ---------- 시작 ----------
+
+logoutButton.addEventListener(
+  "click",
+  action(async () => {
+    await call("/v1/logout", {});
+    forget();
+    showLogin();
+  }),
+);
+
+async function begin() {
+  const health = await call("/v1/health");
+  if (health.notes.some((note) => note.code === "no_person")) {
+    forget();
+    showSetup(false);
+  } else if (localStorage.getItem(PAGE_KEY)) {
+    try {
+      await open();
+    } catch (error) {
+      if (!(error instanceof ApiError) || error.code !== "not_authenticated") throw error;
+      forget();
+      showLogin();
+    }
+  } else {
+    showLogin();
+  }
+}
+
+begin().catch((error) => {
+  report(error);
+  // 아직 아무 화면도 띄우지 못했으면 다시 해 볼 단추를 둔다.
+  if (!main.querySelector("h1")) {
+    show(
+      make("h1", {}, "열지 못했습니다"),
+      make("p", {}, make("button", { type: "button", className: "main", onclick: action(begin) }, "다시 시도")),
+    );
+  }
+});

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import urllib.request
 from typing import Any
 
 import pytest
@@ -11,12 +12,12 @@ from tests.conftest import Server
 ORDERS = "sample_purchase_order"
 
 
-def test_health_warns_that_there_is_no_login(server: Server) -> None:
-    status, answer = server.call("/v1/health")
+def test_health_answers_without_a_login(server: Server) -> None:
+    status, answer, _ = server.send("/v1/health")
     assert status == 200
     assert answer["ok"] is True
     assert answer["request_id"].startswith("req_")
-    assert "no_login" in [item["code"] for item in answer["notes"]]
+    assert "no_person" not in [item["code"] for item in answer["notes"]]
 
 
 def test_tables_and_columns_carry_their_meaning(server: Server) -> None:
@@ -193,6 +194,30 @@ def test_other_websites_cannot_call(server: Server, headers: dict[str, str]) -> 
     status, answer = server.call("/v1/tables", headers=headers)
     assert (status, answer["ok"]) == (403, False)
     assert "data" not in answer
+
+
+def test_the_screen_is_closed_to_other_sites(server: Server) -> None:
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    for path in ("/", "/screen/app.js", "/screen/style.css"):
+        with opener.open(f"{server.origin}{path}", timeout=20) as answer:
+            headers = answer.headers
+        rules = dict(
+            rule.strip().split(" ", 1) for rule in headers["Content-Security-Policy"].split(";")
+        )
+        assert rules == {
+            "default-src": "'none'",
+            "script-src": "'self'",
+            "style-src": "'self'",
+            "connect-src": "'self'",
+            "img-src": "data:",
+            "base-uri": "'none'",
+            "form-action": "'none'",
+            "frame-ancestors": "'none'",
+        }
+        assert headers["Cross-Origin-Opener-Policy"] == "same-origin"
+        assert headers["Cross-Origin-Resource-Policy"] == "same-origin"
+        assert headers["Referrer-Policy"] == "no-referrer"
+        assert headers["X-Content-Type-Options"] == "nosniff"
 
 
 def test_the_same_address_can_call(server: Server) -> None:
