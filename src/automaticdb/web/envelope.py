@@ -1,0 +1,69 @@
+"""모든 응답이 갖는 겉모양과 오류의 이름."""
+
+from __future__ import annotations
+
+import uuid
+from typing import Any, Literal
+
+from fastapi.responses import JSONResponse
+
+Retry = Literal["no", "later", "after_fix"]
+
+_STATUS = {
+    "invalid_request": 400,
+    "column_not_available": 400,
+    "table_not_available": 404,
+    "not_found": 404,
+    "internal_error": 500,
+    "unavailable": 503,
+}
+
+
+class ApiError(Exception):
+    """부른 쪽에 정해진 모양으로 알려 줄 오류.
+
+    DB의 오류 문구와 받은 값은 싣지 않는다. 거기에 데이터의 값이 섞이기 때문이다.
+    """
+
+    def __init__(
+        self, code: str, message: str, *, where: str | None, what_to_do: str, retry: Retry
+    ) -> None:
+        super().__init__(code)
+        self.code = code
+        self.message = message
+        self.where = where
+        self.what_to_do = what_to_do
+        self.retry = retry
+
+
+def new_request_id() -> str:
+    return f"req_{uuid.uuid4().hex}"
+
+
+def note(code: str, message: str) -> dict[str, str]:
+    return {"code": code, "message": message}
+
+
+def success(request_id: str, data: Any, notes: list[dict[str, str]] | None = None) -> JSONResponse:
+    return JSONResponse(
+        {"request_id": request_id, "ok": True, "data": data, "notes": notes or []},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+def failure(request_id: str, error: ApiError, status: int | None = None) -> JSONResponse:
+    return JSONResponse(
+        {
+            "request_id": request_id,
+            "ok": False,
+            "error": {
+                "code": error.code,
+                "message": error.message,
+                "where": error.where,
+                "what_to_do": error.what_to_do,
+                "retry": error.retry,
+            },
+        },
+        status_code=status or _STATUS[error.code],
+        headers={"Cache-Control": "no-store"},
+    )

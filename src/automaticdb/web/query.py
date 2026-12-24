@@ -1,0 +1,184 @@
+"""조회. SQL을 받지 않고 정해진 칸으로만 받는다."""
+
+from __future__ import annotations
+
+import math
+from typing import Annotated, Any, Literal
+
+import psycopg
+from psycopg import sql
+from pydantic import BaseModel, ConfigDict, Field
+
+from automaticdb.web.catalog import Column, Table
+from automaticdb.web.envelope import ApiError
+
+MAX_ROWS = 1000
+
+Scalar = str | bool | int | float
+Name = Annotated[str, Field(min_length=1, max_length=63)]
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class Condition(_Strict):
+    column: Name
+    op: Literal["eq", "ne", "gt", "lt", "between", "in", "is_null", "starts_with"]
+    value: Scalar | Annotated[list[Scalar], Field(min_length=1, max_length=1000)] | None = None
+
+
+class Order(_Strict):
+    column: Name
+    dir: Literal["asc", "desc"] = "asc"
+
+
+class QueryRequest(_Strict):
+    table: Name
+    select: Annotated[list[Name], Field(min_length=1, max_length=200)] | None = None
+    where: Annotated[list[Condition], Field(max_length=50)] = []
+    order_by: Annotated[list[Order], Field(max_length=20)] = []
+    limit: Annotated[int, Field(ge=1, le=MAX_ROWS)] = 100
+
+
+def _invalid(message: str, where: str, what_to_do: str) -> ApiError:
+    return ApiError(
+        "invalid_request", message, where=where, what_to_do=what_to_do, retry="after_fix"
+    )
+
+
+def _as_text(value: Scalar, where: str) -> str:
+    """DB에는 글자로 넘기고, 타입으로 바꾸는 일은 DB가 한다."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, float) and not math.isfinite(value):
+        raise _invalid("숫자가 아닌 값입니다.", where, "숫자는 글자로 적어 보내세요.")
+    text = str(value)
+    try:
+        encoded = text.encode("utf-8")
+    except UnicodeEncodeError:
+        encoded = b"\x00"
+    if b"\x00" in encoded:
+        raise _invalid("쓸 수 없는 글자가 있습니다.", where, "NUL과 짝이 없는 대용 문자를 빼세요.")
+    return text
+
+
+def _reference(column: Column) -> sql.Identifier:
+    """표의 컬럼. 이름만 적으면 정렬할 때 글자로 바꾼 답의 컬럼을 가리키게 된다."""
+    return sql.Identifier("t", column.name)
+
+
+def _condition(table: Table, item: Condition, where: str) -> tuple[sql.Composable, list[Any]]:
+    column = table.find(item.column, where)
+    name = _reference(column)
+    # 타입의 이름은 부른 쪽이 아니라 DB의 목록에서 온 것이다.
+    cast = sql.SQL("CAST(%s::text AS {})").format(sql.SQL(column.base_type))
+    if item.op == "is_null":
+        if item.value is not None and not isinstance(item.value, bool):
+            raise _invalid("is_null의 값은 true나 false입니다.", where, "값을 빼거나 고치세요.")
+        return sql.SQL("{} IS NOT NULL" if item.value is False else "{} IS NULL").format(name), []
+    if item.op in ("between", "in"):
+        if not isinstance(item.value, list) or (item.op == "between" and len(item.value) != 2):
+            raise _invalid(
+                "값이 목록이어야 합니다. between은 둘입니다.", where, "value를 목록으로 보내세요."
+            )
+        values = [_as_text(v, where) for v in item.value]
+        if item.op == "between":
+            return sql.SQL("{} BETWEEN {} AND {}").format(name, cast, cast), values
+        choices = sql.SQL(", ").join([cast] * len(values))
+        return sql.SQL("{} IN ({})").format(name, choices), values
+    if item.value is None or isinstance(item.value, list):
+        raise _invalid("값이 하나 있어야 합니다.", where, "빈 값을 찾으려면 is_null을 쓰세요.")
+    text = _as_text(item.value, where)
+    if item.op == "starts_with":
+        if column.type != "text" and not column.type.startswith("character varying"):
+            raise _invalid("starts_with는 글자 컬럼에만 씁니다.", where, "between이나 eq를 쓰세요.")
+        return sql.SQL("starts_with({}, %s::text)").format(name), [text]
+    # 빈 값도 "다르다"에 든다. SQL의 <>는 빈 값을 아무 말 없이 뺀다.
+    operator = {"eq": "=", "ne": "IS DISTINCT FROM", "gt": ">", "lt": "<"}[item.op]
+    return sql.SQL("{} " + operator + " {}").format(name, cast), [text]
+
+
+def _value(column: Column) -> sql.Composable:
+    """값은 참과 거짓만 빼고 모두 글자로 준다. 큰 수와 소수가 받는 쪽에서 깎이지 않는다."""
+    name = _reference(column)
+    if column.type == "boolean":
+        return name
+    if column.type.startswith("timestamp"):
+        # ISO 8601 모양. DB의 글자는 날짜와 시각 사이가 빈칸이다.
+        return sql.SQL("regexp_replace({}::text, ' ', 'T')").format(name)
+    return sql.SQL("{}::text").format(name)
+
+
+def build(table: Table, request: QueryRequest) -> tuple[list[Column], sql.Composed, list[Any]]:
+    if request.select is None:
+        columns = list(table.columns)
+    else:
+        if len(set(request.select)) != len(request.select):
+            raise _invalid("같은 컬럼이 두 번 있습니다.", "select", "겹친 이름을 빼세요.")
+        columns = [table.find(name, f"select[{i}]") for i, name in enumerate(request.select)]
+    parts: list[sql.Composable] = [
+        sql.SQL("SELECT {} FROM {} AS t").format(
+            sql.SQL(", ").join(_value(c) for c in columns), sql.Identifier("business", table.name)
+        )
+    ]
+    values: list[Any] = []
+    conditions = []
+    for i, item in enumerate(request.where):
+        text, more = _condition(table, item, f"where[{i}]")
+        conditions.append(text)
+        values += more
+    if conditions:
+        parts.append(sql.SQL("WHERE ") + sql.SQL(" AND ").join(conditions))
+    # 빈 값은 어느 쪽으로 정렬해도 끝에 둔다.
+    order: list[sql.Composable] = [
+        sql.SQL("{} DESC NULLS LAST" if o.dir == "desc" else "{} NULLS LAST").format(
+            _reference(table.find(o.column, f"order_by[{i}]"))
+        )
+        for i, o in enumerate(request.order_by)
+    ]
+    # 같은 요청에 늘 같은 순서로 답하도록 기본 키를 끝에 더한다.
+    named = {o.column for o in request.order_by}
+    order += [_reference(c) for c in table.columns if c.is_key and c.name not in named]
+    if order:
+        parts.append(sql.SQL("ORDER BY ") + sql.SQL(", ").join(order))
+    # 하나 더 읽어서 뒤에 남은 행이 있는지 안다.
+    parts.append(sql.SQL("LIMIT {}").format(sql.Literal(request.limit + 1)))
+    return columns, sql.SQL(" ").join(parts), values
+
+
+async def run(
+    conn: psycopg.AsyncConnection, table: Table, request: QueryRequest
+) -> tuple[dict[str, Any], bool]:
+    """조회의 답과, 뒤에 남은 행이 있는지."""
+    columns, statement, values = build(table, request)
+    try:
+        rows = await (await conn.execute(statement, values)).fetchall()
+    except psycopg.errors.QueryCanceled as error:
+        raise ApiError(
+            "unavailable",
+            "조회가 너무 오래 걸려 끊었습니다.",
+            where=None,
+            what_to_do="조건을 더해 범위를 좁히세요.",
+            retry="after_fix",
+        ) from error
+    except psycopg.errors.UndefinedFunction as error:
+        raise _invalid(
+            "이 타입의 컬럼에는 쓸 수 없는 조건이나 정렬이 있습니다.",
+            "where",
+            "is_null만 쓰거나 다른 컬럼으로 거르세요.",
+        ) from error
+    except psycopg.DataError as error:
+        raise _invalid(
+            "조건의 값이 컬럼의 타입에 맞지 않습니다.",
+            "where",
+            f"GET /v1/tables/{table.name} 로 컬럼의 타입을 확인하세요.",
+        ) from error
+    data = {
+        "table": table.name,
+        "policy": {"destination": {"id": None, "kind": "internal"}, "policy_version": 0},
+        "columns": [{**column.describe(), "delivered": "raw"} for column in columns],
+        "withheld": [],
+        "rows": [list(row) for row in rows[: request.limit]],
+    }
+    return data, len(rows) > request.limit

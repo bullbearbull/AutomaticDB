@@ -1,0 +1,313 @@
+"""PostgreSQL과 웹을 켜고, 죽으면 다시 켜고, 함께 끈다."""
+
+from __future__ import annotations
+
+import contextlib
+import fcntl
+import json
+import os
+import pwd
+import signal
+import socket
+import subprocess
+import sys
+import time
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from pathlib import Path
+from types import FrameType
+from typing import IO, Any
+
+from automaticdb import dbsetup
+from automaticdb.errors import SetupError
+from automaticdb.layout import Layout
+from automaticdb.postgres import child_environment, find_binaries, is_ready, server_command
+
+_READY_LIMIT_S = 60.0
+_STOP_LIMIT_S = 20.0
+#: 이만큼 살아 있었으면 다음에 죽어도 바로 다시 켠다.
+_STEADY_S = 60.0
+_LONGEST_WAIT_S = 30.0
+
+
+def _run_as(account: str) -> dict[str, Any]:
+    """그 운영체제 계정으로 자식을 켜는 인자. 보통 사용자는 자기 계정으로만 켤 수 있다."""
+    if os.geteuid() != 0:
+        return {}
+    entry = pwd.getpwnam(account)
+    return {"user": entry.pw_uid, "group": entry.pw_gid, "extra_groups": []}
+
+
+def run_as(account: str, command: list[str], **environment: str) -> int:
+    """그 계정으로 명령을 끝까지 돌리고 끝난 값을 돌려준다."""
+    try:
+        return subprocess.run(
+            command,
+            env=child_environment(**environment),
+            cwd="/",
+            stdin=subprocess.DEVNULL,
+            check=False,
+            # 도중에 Ctrl+C를 눌러도 하던 일은 마친다. 반쯤 바꾼 채로 남지 않는다.
+            start_new_session=True,
+            **_run_as(account),
+        ).returncode
+    except PermissionError as error:
+        raise SetupError(_unreadable(account)) from error
+
+
+def _unreadable(account: str) -> str:
+    return (
+        f"{account} 계정이 이 프로그램을 읽을 수 없습니다: {sys.executable}\n"
+        "모든 계정이 읽을 수 있는 폴더(예: /opt)에 설치하세요."
+    )
+
+
+@dataclass
+class _Child:
+    """맡아서 돌보는 자식 프로세스 하나."""
+
+    name: str
+    command: list[str]
+    account: str
+    stop_signal: signal.Signals
+    environment: dict[str, str] = field(default_factory=dict)
+    process: subprocess.Popen[bytes] | None = None
+    started_at: float = 0.0
+    wait_s: float = 0.0
+    retry_at: float = 0.0
+
+    def start(self) -> subprocess.Popen[bytes]:
+        try:
+            self.process = subprocess.Popen(
+                self.command,
+                env=child_environment(**self.environment),
+                cwd="/",
+                # 이쪽이 갑자기 죽으면 이 통로가 닫힌다. 웹은 그것을 보고 스스로 끝난다.
+                stdin=subprocess.PIPE,
+                # Ctrl+C가 자식에게 바로 가지 않게 한다. 끄는 차례를 이쪽이 정한다.
+                start_new_session=True,
+                **_run_as(self.account),
+            )
+        except PermissionError as error:
+            raise SetupError(_unreadable(self.account)) from error
+        self.started_at = time.monotonic()
+        return self.process
+
+    def look_after(self) -> None:
+        """죽었으면 다시 켠다. 켜자마자 죽기를 되풀이하면 점점 뜸하게 켠다."""
+        now = time.monotonic()
+        if self.process is not None:
+            code = self.process.poll()
+            if code is None:
+                return
+            steady = now - self.started_at >= _STEADY_S
+            self.wait_s = (
+                1.0 if steady or not self.wait_s else min(self.wait_s * 2, _LONGEST_WAIT_S)
+            )
+            self.retry_at = now + self.wait_s
+            _say(
+                f"{self.name}이(가) 멈췄습니다(끝난 값 {code}). "
+                f"{self.wait_s:.0f}초 뒤에 다시 켭니다."
+            )
+            self._forget()
+        elif now >= self.retry_at:
+            self.start()
+
+    def stop(self) -> None:
+        if self.process is None:
+            return
+        self.process.send_signal(self.stop_signal)
+        try:
+            self.process.wait(_STOP_LIMIT_S)
+        except subprocess.TimeoutExpired:
+            _say(f"{self.name}이(가) 제때 끝나지 않아 강제로 끝냅니다.")
+            self.process.kill()
+            self.process.wait()
+        self._forget()
+
+    def _forget(self) -> None:
+        if self.process is None:
+            return
+        if self.process.stdin is not None:
+            self.process.stdin.close()
+        # 어미만 죽고 남은 웹 워커가 포트를 잡고 있으면 새로 켜지 못한다.
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(self.process.pid, signal.SIGKILL)
+        self.process = None
+
+
+def _say(text: str) -> None:
+    print(f"[automaticdb] {text}", file=sys.stderr, flush=True)
+
+
+def _make_folders(layout: Layout) -> None:
+    layout.home.mkdir(parents=True, exist_ok=True)
+    if os.geteuid() == 0:
+        # 관리자 권한으로 만지는 폴더는 관리자만 바꿀 수 있어야 한다.
+        home = layout.home.stat()
+        if home.st_uid != 0 or home.st_mode & 0o022:
+            raise SetupError(f"관리자만 쓸 수 있는 폴더를 고르세요: {layout.home}")
+    # 사용자 계정으로 돌 때는 다른 사용자가 소켓에도 닿지 못하게 한다. 전용 계정으로 돌 때는
+    # 웹과 집행이 소켓에 닿아야 하고, 누가 붙는지는 PostgreSQL이 운영체제 계정을 보고 가린다.
+    for folder, mode in (
+        (layout.private, 0o700),
+        (layout.socket, 0o755 if layout.dedicated else 0o700),
+    ):
+        folder.mkdir(exist_ok=True)
+        if os.geteuid() == 0:
+            entry = pwd.getpwnam(layout.db_account)
+            os.chown(folder, entry.pw_uid, entry.pw_gid)
+        folder.chmod(mode)
+
+
+@contextlib.contextmanager
+def _only_one(layout: Layout, port: int) -> Iterator[None]:
+    """같은 폴더에서 둘이 돌지 못하게 한다. 누가 도는지도 적어 둔다."""
+    with layout.lock.open("a+", encoding="utf-8") as file:
+        os.fchmod(file.fileno(), 0o600)
+        # `status`가 잠깐 잡고 있을 수 있어 조금 기다려 본다.
+        deadline = time.monotonic() + 1
+        while not _try_lock(file):
+            if time.monotonic() < deadline:
+                time.sleep(0.1)
+                continue
+            raise SetupError("이 폴더에서 이미 실행 중입니다. `automaticdb status`로 확인하세요.")
+        file.truncate(0)
+        json.dump({"pid": os.getpid(), "port": port}, file)
+        file.flush()
+        try:
+            yield
+        finally:
+            file.truncate(0)
+
+
+def _try_lock(file: IO[str]) -> bool:
+    try:
+        fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    return True
+
+
+def running(layout: Layout) -> dict[str, int] | None:
+    """지금 도는 것의 프로세스 번호와 포트. 돌고 있지 않으면 None."""
+    try:
+        with layout.lock.open("r", encoding="utf-8") as file:
+            if _try_lock(file):
+                return None
+            record: dict[str, int] = json.load(file)
+            return record
+    except (FileNotFoundError, ValueError):
+        return None
+    except PermissionError as error:
+        raise SetupError(f"관리자 권한으로 실행하세요. 읽을 수 없는 파일: {layout.lock}") from error
+
+
+def _check_port(port: int) -> None:
+    with socket.socket() as probe:
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            probe.bind(("127.0.0.1", port))
+        except OSError as error:
+            raise SetupError(
+                f"{port}번 포트를 쓸 수 없습니다({error.strerror}). --port로 다른 번호를 고르세요."
+            ) from error
+
+
+def _stop_leftover(layout: Layout, binaries: Path) -> None:
+    """지난번에 이쪽만 갑자기 죽어 홀로 남은 PostgreSQL을 끈다.
+
+    소켓이 답할 때만 끈다. PC가 갑자기 꺼졌다 켜지면 파일에 적힌 번호를 다른 프로그램이 쓰고
+    있을 수 있는데, `pg_ctl`은 그것을 가리지 않고 신호를 보낸다.
+    """
+    if _answers(layout.socket) or _answers(layout.admin_socket):
+        run_as(
+            layout.db_account,
+            [str(binaries / "pg_ctl"), "stop", "-s", "-m", "fast", "-D", str(layout.data)],
+        )
+
+
+def _answers(folder: Path) -> bool:
+    with socket.socket(socket.AF_UNIX) as probe:
+        try:
+            probe.connect(str(folder / ".s.PGSQL.5432"))
+        except OSError:
+            return False
+    return True
+
+
+@dataclass
+class _Stop:
+    """끄라는 신호를 받았는가."""
+
+    asked: bool = False
+
+    def listen(self) -> None:
+        for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            signal.signal(number, self._on_signal)
+
+    def _on_signal(self, _number: int, _frame: FrameType | None) -> None:
+        self.asked = True
+
+
+def serve(layout: Layout, port: int, workers: int) -> None:
+    """끄라는 신호가 올 때까지 돈다."""
+    binaries = find_binaries()
+    _make_folders(layout)
+    stop = _Stop()
+    stop.listen()
+    with _only_one(layout, port):
+        _check_port(port)
+        _stop_leftover(layout, binaries)
+        if run_as(layout.db_account, dbsetup.command(layout, binaries)) != 0:
+            raise SetupError("DB를 준비하지 못했습니다. 위의 기록을 확인하세요.")
+        _look_after_all(layout, binaries, port, workers, stop)
+
+
+def _look_after_all(layout: Layout, binaries: Path, port: int, workers: int, stop: _Stop) -> None:
+    database = _Child(
+        name="PostgreSQL",
+        command=server_command(binaries, layout),
+        account=layout.db_account,
+        # 붙어 있는 것을 끊고 바로 끝낸다. 끝내지 못한 일은 되돌려진다.
+        stop_signal=signal.SIGINT,
+    )
+    web = _Child(
+        name="웹",
+        command=[sys.executable, "-m", "automaticdb.web", str(workers)],
+        account=layout.web_account,
+        stop_signal=signal.SIGTERM,
+        environment={
+            "AUTOMATICDB_SOCKET": str(layout.socket),
+            "AUTOMATICDB_PORT": str(port),
+            "AUTOMATICDB_DEDICATED": "1" if layout.dedicated else "0",
+        },
+    )
+    try:
+        server = database.start()
+        deadline = time.monotonic() + _READY_LIMIT_S
+        while not stop.asked and not is_ready(layout, server):
+            if server.poll() is not None or time.monotonic() > deadline:
+                raise SetupError(f"PostgreSQL이 켜지지 않았습니다. 기록: {layout.log}")
+            time.sleep(0.1)
+        if not stop.asked:
+            web.start()
+            _announce(layout, port)
+        while not stop.asked:
+            database.look_after()
+            web.look_after()
+            time.sleep(0.2)
+    finally:
+        _say("끄는 중입니다.")
+        web.stop()
+        database.stop()
+
+
+def _announce(layout: Layout, port: int) -> None:
+    _say(f"http://localhost:{port} 에서 받습니다. 이 PC에서만 열립니다.")
+    _say("아직 로그인이 없습니다. 실제 자료를 넣지 마세요.")
+    if not layout.dedicated:
+        _say(
+            "사용자 계정으로 돌고 있습니다. "
+            "이 계정으로 켠 다른 프로그램도 데이터를 읽고 바꿀 수 있습니다."
+        )

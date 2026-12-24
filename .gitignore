@@ -1,0 +1,16 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+*.egg-info/
+
+# 내려받은 PostgreSQL (tools/fetch_postgres.py)
+src/automaticdb/_postgres/
+
+# OS
+.DS_Store

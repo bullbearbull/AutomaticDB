@@ -1,0 +1,111 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: 린트와 타입 검사
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: ruff
+        run: |
+          uv run --frozen ruff check .
+          uv run --frozen ruff format --check .
+      - name: mypy
+        run: uv run --frozen mypy
+
+  test:
+    name: 시험 ${{ matrix.os }} py${{ matrix.python }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, python: "3.11" }
+          - { os: macos-latest, python: "3.13" }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: PostgreSQL 설치(리눅스)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-common
+          # 패키지가 스스로 만드는 서버는 쓰지 않는다.
+          echo 'create_main_cluster = false' | sudo tee -a /etc/postgresql-common/createcluster.conf
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y postgresql-18
+
+      # 내려받는 도구나 PostgreSQL의 판이 바뀌면 다시 받는다.
+      - name: 받아 둔 PostgreSQL 찾기(macOS)
+        if: runner.os == 'macOS'
+        id: postgres
+        uses: actions/cache@v6
+        with:
+          path: src/automaticdb/_postgres
+          key: postgres-${{ runner.os }}-${{ hashFiles('tools/fetch_postgres.py') }}
+      - name: PostgreSQL 내려받기(macOS)
+        if: runner.os == 'macOS' && steps.postgres.outputs.cache-hit != 'true'
+        run: uv run --frozen python tools/fetch_postgres.py
+
+      - name: 시험
+        run: uv run --frozen pytest
+
+      - name: README의 "켜 보기"
+        shell: bash
+        run: |
+          uv run --frozen automaticdb start > "$RUNNER_TEMP/start.log" 2>&1 &
+          trap 'cat "$RUNNER_TEMP/start.log"' EXIT
+          for _ in $(seq 60); do
+            curl -fs localhost:8710/v1/health > /dev/null && break
+            sleep 1
+          done
+          uv run --frozen automaticdb status
+          uv run --frozen automaticdb sample
+          curl -fsS localhost:8710/v1/tables
+          curl -fsS localhost:8710/v1/query -H 'Content-Type: application/json' -d '{
+            "table": "sample_purchase_order",
+            "select": ["order_no", "ordered_on", "amount_krw"],
+            "where": [{"column": "is_canceled", "op": "eq", "value": false}],
+            "order_by": [{"column": "amount_krw", "dir": "desc"}],
+            "limit": 5
+          }' | tee "$RUNNER_TEMP/answer.json"
+          uv run --frozen python -c '
+          import json, sys
+          assert len(json.load(open(sys.argv[1]))["data"]["rows"]) == 5
+          ' "$RUNNER_TEMP/answer.json"
+          uv run --frozen automaticdb stop
+          wait
+
+      # 웹과 DB가 다른 계정으로 도므로, 모든 계정이 읽을 수 있는 폴더에 설치해서 돌린다.
+      - name: 전용 계정으로 켜는 방식의 시험(리눅스)
+        if: runner.os == 'Linux'
+        env:
+          UV_PROJECT_ENVIRONMENT: /opt/automaticdb/venv
+          UV_PYTHON_INSTALL_DIR: /opt/automaticdb/python
+        run: |
+          sudo install -d -o "$USER" /opt/automaticdb
+          uv sync --frozen --no-editable
+          sudo /opt/automaticdb/venv/bin/automaticdb setup-accounts
+          sudo AUTOMATICDB_TEST_DEDICATED=1 /opt/automaticdb/venv/bin/python -m pytest
