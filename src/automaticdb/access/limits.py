@@ -30,3 +30,5 @@ DEVICES_FOR_CHANGE = 2
 #: 웹이 집행의 답을 기다리는 시간. 집행은 웹이 이미 포기한 일을 뒤늦게 하지 않는다.
 JOB_WAIT = timedelta(seconds=10)
 JOB_STALE = timedelta(seconds=8)
+#: 표를 만들고 바꾸는 일은 값을 모두 읽느라 더 걸릴 수 있다.
+SCHEMA_WAIT = timedelta(seconds=60)

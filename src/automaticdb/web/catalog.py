@@ -30,6 +30,12 @@ class Column:
     #: 길이와 자릿수를 뺀 타입. 조건의 값을 `varchar(3)`으로 바꾸면 뒤가 잘려 다른 값이 된다.
     base_type: str
     nullable: bool
+    #: 받을 때 가린 번호의 종류. 원래 값은 기기로 확인해야 보인다.
+    replacement: str | None
+    #: 누구의 정보인지 알려 주는 컬럼인가.
+    is_subject: bool
+    #: 이 컬럼이 가리키는 표와 그 키.
+    refers_to: str | None
 
     def describe(self) -> dict[str, Any]:
         return {
@@ -43,6 +49,9 @@ class Column:
             "setting": EGRESS_SETTING,
             "sensitivity": self.sensitivity,
             "sensitivity_status": self.sensitivity_status,
+            "replacement": self.replacement,
+            "is_subject": self.is_subject,
+            "refers_to": self.refers_to,
         }
 
 
@@ -52,6 +61,10 @@ class Table:
     label: str
     row_meaning: str
     description: str
+    #: 누구의 정보인가. 비어 있으면 아직 묻지 않았다.
+    subject: str | None
+    #: 올린 파일로 만든 표인가. 그런 표에만 파일을 더 넣는다.
+    accepts_files: bool
     columns: tuple[Column, ...]
 
     def find(self, name: str, where: str) -> Column:
@@ -71,15 +84,24 @@ async def list_tables(conn: psycopg.AsyncConnection) -> list[dict[str, Any]]:
     # 줄 수는 PostgreSQL이 어림해 둔 것이다. 한 번도 세지 않은 표는 -1이라 빈 값으로 준다.
     cursor = await conn.execute(
         """
-        SELECT t.name, t.label, t.row_meaning, nullif(c.reltuples, -1)::bigint
+        SELECT t.name, t.label, t.row_meaning, nullif(c.reltuples, -1)::bigint,
+               EXISTS (SELECT 1 FROM pg_attribute r
+                       WHERE r.attrelid = c.oid AND r.attname = '_row_ref')
         FROM catalog.table_entry t
         JOIN pg_class c ON c.relname = t.name AND c.relnamespace = 'business'::regnamespace
+        WHERE t.hidden_at IS NULL
         ORDER BY t.name
         """
     )
     return [
-        {"name": name, "label": label, "row_meaning": meaning, "approx_rows": rows}
-        for name, label, meaning, rows in await cursor.fetchall()
+        {
+            "name": name,
+            "label": label,
+            "row_meaning": meaning,
+            "approx_rows": rows,
+            "accepts_files": accepts,
+        }
+        for name, label, meaning, rows, accepts in await cursor.fetchall()
     ]
 
 
@@ -96,15 +118,21 @@ async def read_table(conn: psycopg.AsyncConnection, name: str, where: str) -> Ta
     # 타입과 빈 값을 허락하는지는 사전에 따로 적지 않고 실제 표에서 읽는다.
     cursor = await conn.execute(
         """
-        SELECT t.label, t.row_meaning, t.description,
+        SELECT t.label, t.row_meaning, t.description, t.subject,
+               EXISTS (SELECT 1 FROM pg_attribute r
+                       WHERE r.attrelid = c.oid AND r.attname = '_row_ref'),
                e.name, e.label, e.description, e.unit, e.is_key,
                e.sensitivity, e.sensitivity_status,
-               format_type(a.atttypid, a.atttypmod), format_type(a.atttypid, -1), NOT a.attnotnull
+               format_type(a.atttypid, a.atttypmod), format_type(a.atttypid, -1), NOT a.attnotnull,
+               e.replacement, e.number_system IS NOT NULL, pt.name || '.' || pc.name
         FROM catalog.table_entry t
         JOIN catalog.column_entry e USING (table_id)
         JOIN pg_class c ON c.relname = t.name AND c.relnamespace = 'business'::regnamespace
         JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = e.name AND NOT a.attisdropped
-        WHERE t.name = %s
+        LEFT JOIN catalog.relation r ON r.from_column = e.column_id
+        LEFT JOIN catalog.column_entry pc ON pc.column_id = r.to_column
+        LEFT JOIN catalog.table_entry pt ON pt.table_id = pc.table_id
+        WHERE t.name = %s AND t.hidden_at IS NULL AND e.hidden_at IS NULL
         ORDER BY e.position
         """,
         [name],
@@ -112,5 +140,6 @@ async def read_table(conn: psycopg.AsyncConnection, name: str, where: str) -> Ta
     rows = await cursor.fetchall()
     if not rows:
         raise missing
-    label, row_meaning, description = rows[0][:3]
-    return Table(name, label, row_meaning, description, tuple(Column(*row[3:]) for row in rows))
+    label, row_meaning, description, subject, accepts = rows[0][:5]
+    columns = tuple(Column(*row[5:]) for row in rows)
+    return Table(name, label, row_meaning, description, subject, accepts, columns)

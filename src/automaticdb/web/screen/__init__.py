@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Literal
 
 from fastapi import APIRouter
 from fastapi.responses import Response
@@ -35,9 +36,9 @@ def page() -> Response:
     return _file("index.html", "text/html; charset=utf-8")
 
 
-@router.get("/screen/app.js")
-def script() -> Response:
-    return _file("app.js", "text/javascript; charset=utf-8")
+@router.get("/screen/{name}.js")
+def script(name: Literal["app", "load", "table"]) -> Response:
+    return _file(f"{name}.js", "text/javascript; charset=utf-8")
 
 
 @router.get("/screen/style.css")

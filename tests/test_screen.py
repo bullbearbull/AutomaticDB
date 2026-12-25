@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
-from playwright.sync_api import CDPSession, Page, expect, sync_playwright
+from playwright.sync_api import CDPSession, FilePayload, Page, expect, sync_playwright
 
 from tests.conftest import Server
 
@@ -105,6 +105,184 @@ def screen(new_server: Callable[[], Server]) -> Iterator[Screen]:
         )
         yield one
         browser.close()
+
+
+def start(screen: Screen) -> str:
+    """첫 관리자로 등록하고, 쓴 기기를 돌려준다."""
+    device = screen.plug("internal")
+    screen.page.goto(f"{screen.server.origin}/")
+    screen.page.get_by_label("설정 코드").fill(screen.server.setup_code())
+    screen.page.get_by_label("이름", exact=True).fill("김관리")
+    screen.button("기기 등록")
+    screen.title("내 기기")
+    return device
+
+
+def csv(name: str, text: str) -> FilePayload:
+    return {"name": name, "mimeType": "text/csv", "buffer": text.encode()}
+
+
+def test_a_file_goes_in_through_the_screen(screen: Screen) -> None:
+    page = screen.page
+    start(screen)
+    screen.button("표")
+    expect(page.get_by_role("row", name="발주내역")).to_be_visible()
+
+    # 새 표를 만든다. 번호는 모두 지어낸 것이다.
+    screen.button("넣기")
+    expect(page.get_by_text("아직 넣은 것이 없습니다")).to_be_visible()
+    text = (
+        "사번,이름,주민등록번호,연락처,메모,입사일\n"
+        "1,홍길동,900101-1234567,010-1234-5678,,2020-01-02\n"
+        "2,김철수,851231-2345678,010-2222-3333,예전 번호 851231-2345678,2021-03-04\n"
+        "3,<b>이영희</b>,770707-2111111,010-4444-5555,,2022-05-06\n"
+        "4,박민수,880808-1222222,010-6666-7777,\n"
+    )
+    page.get_by_label("파일").set_input_files(csv("직원 명부.csv", text))
+    screen.picture("7-넣기")
+    screen.button("파일 읽기")
+    screen.title("새 표로 만들기")
+    expect(page.get_by_text("칸 수가 제목과 다른 행이 1개")).to_be_visible()
+    expect(page.get_by_text("900101-1234567")).to_have_count(0)
+    expect(page.get_by_label("사번 키")).to_be_checked()
+    expect(page.get_by_label("주민등록번호 번호")).to_have_value("resident")
+    expect(page.get_by_label("연락처 등급")).to_have_value("L2")
+    expect(page.get_by_label("DB에서 쓸 이름(영어 소문자)")).to_have_value("jikwon_myeongbu")
+    page.get_by_label("한 줄은 무엇인가").fill("직원 한 명")
+    screen.picture("8-넣을 곳")
+    # 답하지 않은 것이 있으면 넘어가지 않는다.
+    screen.button("검사하기")
+    expect(page.get_by_role("status")).to_contain_text("'메모' 열에 번호 모양이 있습니다")
+    page.get_by_label("메모 번호").select_option("글 속의 번호만 가리기")
+    screen.button("검사하기")
+    expect(page.get_by_role("status")).to_contain_text("누구의 정보인지 고르세요")
+    page.get_by_label("누구의 정보인가").select_option("'사번' 열이 누구인지 알려 줌")
+    screen.button("검사하기")
+    screen.title("검사한 결과")
+    # 네 행 가운데 하나가 틀렸으니 알고 넣는지 확인한다.
+    expect(page.get_by_role("button", name="넣기", exact=True).last).to_be_disabled()
+    page.get_by_label("틀린 행이 5%를 넘습니다").check()
+    page.get_by_text("넣지 않는 행의 줄 번호").click()
+    expect(page.get_by_role("row", name="칸 수가 제목과 다른 행")).to_contain_text("5")
+    screen.picture("9-검사한 결과")
+    page.get_by_role("button", name="넣기", exact=True).last.click()
+    screen.title("1번: 직원 명부.csv")
+    screen.picture("10-넣은 뒤")
+
+    # 가린 값만 보이고, 기기로 확인하면 원래 값이 보인다.
+    screen.button("표 보기")
+    screen.title("직원 명부")
+    row = page.get_by_role("row", name="김철수")
+    expect(row).to_contain_text("[주민등록번호]")
+    expect(row).to_contain_text("예전 번호 [주민등록번호]")
+    expect(page.get_by_text("<b>이영희</b>")).to_be_visible()
+    screen.picture("11-가린 표")
+    screen.button("주민등록번호 원래 값 보기")
+    expect(row).to_contain_text("851231-2345678")
+    screen.picture("12-원래 값")
+
+    # 같은 표에 다음 파일을 덮어쓴다. 처음 보는 열은 컬럼으로 더한다.
+    screen.button("이 표에 넣기")
+    expect(page.get_by_text("여는 열쇠를 아직 적어 두지 않았습니다")).to_be_visible()
+    text = "사번,이름,부서\n2,김철수,영업\n5,최새롬,개발\n"
+    page.get_by_label("파일").set_input_files(csv("부서.csv", text))
+    expect(page.get_by_label("넣을 표")).to_have_value("jikwon_myeongbu")
+    screen.button("파일 읽기")
+    screen.title("직원 명부에 넣기")
+    expect(page.get_by_text("처음 보는 열입니다")).to_be_visible()
+    page.get_by_label("부서 넣을 컬럼").select_option("새 컬럼으로 더하기")
+    screen.picture("13-다음 파일")
+    screen.button("검사하기")
+    screen.title("검사한 결과")
+    screen.picture("14-다음 파일의 검사")
+    page.get_by_role("button", name="넣기", exact=True).last.click()
+    screen.title("2번: 부서.csv")
+    screen.button("표 보기")
+    expect(page.get_by_role("row", name="김철수")).to_contain_text("영업")
+    expect(page.get_by_role("row", name="김철수")).to_contain_text("010-2222-3333")
+    expect(page.get_by_role("row", name="최새롬")).to_contain_text("개발")
+
+    # 되돌리면 앞의 것이 나온다.
+    screen.button("넣기")
+    screen.title("넣기")
+    screen.picture("15-넣은 기록")
+    page.get_by_role("row", name="부서.csv").get_by_role("button", name="자세히").click()
+    screen.button("되돌리기")
+    screen.button("정말 되돌리기")
+    expect(page.get_by_role("status")).to_contain_text("되돌렸습니다")
+    expect(page.get_by_text("되돌림")).to_be_visible()
+    screen.button("표")
+    page.get_by_role("row", name="직원 명부").get_by_role("button", name="열기").click()
+    expect(page.get_by_role("row", name="최새롬")).to_have_count(0)
+    expect(page.get_by_role("row", name="김철수")).not_to_contain_text("영업")
+    assert screen.problems == []
+
+
+def test_a_table_is_changed_through_the_screen(screen: Screen) -> None:
+    page = screen.page
+    laptop = start(screen)
+    page.get_by_label("새 기기의 이름").fill("보안 키")
+    screen.button("더하기")
+    screen.title("새 기기 등록")
+    screen.plug("usb")
+    screen.touch(laptop, yes=False)
+    screen.button("새 기기로 확인")
+    screen.title("내 기기")
+    screen.touch(laptop, yes=True)
+
+    screen.button("넣기")
+    text = "번호,거래처,금액\nA-1,가나,1200\nA-2,다라,3400\n"
+    page.get_by_label("파일").set_input_files(csv("발주.csv", text))
+    screen.button("파일 읽기")
+    page.get_by_label("한 줄은 무엇인가").fill("발주 한 건")
+    page.get_by_label("누구의 정보인가").select_option("사람의 정보가 없음")
+    screen.button("검사하기")
+    screen.title("검사한 결과")
+    page.get_by_role("button", name="넣기", exact=True).last.click()
+    screen.button("표 보기")
+
+    screen.button("표 바꾸기")
+    screen.title("발주 바꾸기")
+    page.get_by_label("설명").fill("거래처에 낸 발주")
+    screen.button("뜻 바꾸기")
+    expect(page.get_by_role("status")).to_contain_text("바꿨습니다")
+    screen.picture("16-표 바꾸기")
+    page.get_by_role("row", name="geumaek").get_by_role("button", name="바꾸기").click()
+    screen.title("발주의 금액")
+    page.get_by_label("단위").fill("원")
+    page.get_by_label("등급").select_option("해당 없음")
+    screen.button("뜻 바꾸기")
+    expect(page.get_by_role("status")).to_contain_text("바꿨습니다")
+    page.get_by_label("DB 이름", exact=True).fill("amount")
+    screen.button("DB 이름 바꾸기")
+    expect(page.get_by_role("status")).to_contain_text("바꿨습니다")
+    page.get_by_label("타입").select_option("날짜")
+    screen.button("타입 바꾸기")
+    expect(page.get_by_role("status")).to_contain_text("먼저 바꾼 뒤에")
+    screen.picture("17-컬럼 바꾸기")
+
+    # 숨기고 되살린다.
+    screen.button("숨기기")
+    screen.title("발주 바꾸기")
+    # 바꾼 기록에는 남는다.
+    row = page.get_by_role("row", name="amount")
+    expect(row.get_by_role("button", name="바꾸기")).to_have_count(0)
+    expect(row.first).to_contain_text("숨김")
+    page.get_by_label("컬럼의 이름").fill("메모")
+    page.get_by_label("컬럼의 DB 이름").fill("memo")
+    screen.button("컬럼 더하기")
+    expect(page.get_by_role("row", name="memo").first).to_be_visible()
+    screen.button("표")
+    expect(page.get_by_role("heading", name="숨긴 것")).to_be_visible()
+    screen.picture("18-숨긴 것")
+    expect(page.get_by_role("button", name="아주 지우기")).to_be_disabled()
+    screen.button("되살리기")
+    expect(page.get_by_role("heading", name="숨긴 것")).to_have_count(0)
+    page.get_by_role("row", name="발주 (balju)").get_by_role("button", name="열기").click()
+    expect(page.get_by_role("columnheader", name="금액 (원)")).to_be_visible()
+    expect(page.get_by_text("거래처에 낸 발주")).to_be_visible()
+    seen = [re.findall(r"status of (\d+)", problem) for problem in screen.problems]
+    assert seen == [["400"]], screen.problems
 
 
 def test_the_whole_way_through_the_screen(screen: Screen) -> None:

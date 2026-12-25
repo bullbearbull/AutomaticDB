@@ -2,20 +2,45 @@
 
 from __future__ import annotations
 
+import json
 import math
+import re
+from collections.abc import Callable, Coroutine
+from decimal import Decimal
 from typing import Annotated, Any, Literal
 
 import psycopg
+from fastapi import Request, Response
+from fastapi.routing import APIRoute
 from psycopg import sql
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, WithJsonSchema
 
 from automaticdb.web.catalog import Column, Table
 from automaticdb.web.envelope import ApiError
 
 MAX_ROWS = 1000
 
-Scalar = str | bool | int | float
+Number = Annotated[Decimal, WithJsonSchema({"type": "number"})]
+#: float은 숫자가 아닌 NaN과 Infinity만 온다.
+Scalar = str | bool | int | Number | float
 Name = Annotated[str, Field(min_length=1, max_length=63)]
+
+
+class _ExactRequest(Request):
+    """본문의 소수를 적힌 그대로 읽는다. 파이썬의 float은 열일곱 자리쯤에서 깎는다."""
+
+    async def json(self) -> Any:
+        return json.loads(await self.body(), parse_float=Decimal)
+
+
+class ExactRoute(APIRoute):
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        handle = super().get_route_handler()
+
+        async def read_exactly(request: Request) -> Response:
+            return await handle(_ExactRequest(request.scope, request.receive))
+
+        return read_exactly
 
 
 class _Strict(BaseModel):
@@ -68,9 +93,25 @@ def _reference(column: Column) -> sql.Identifier:
     return sql.Identifier("t", column.name)
 
 
+_ZONED = re.compile(r"[0-9](Z|[+-][0-9]{2}(:?[0-9]{2})?)$", re.IGNORECASE)
+
+
+def _check_zone(column: Column, value: Any, where: str) -> None:
+    """시간대가 없는 시각을 서버의 시간대로 짐작하지 않는다."""
+    if column.type != "timestamp with time zone" or value is None or isinstance(value, bool):
+        return
+    for one in value if isinstance(value, list) else [value]:
+        # 날짜만 적은 `2026-12-24`의 끝도 `-24`여서, 시각이 있는지를 함께 본다.
+        if ":" not in str(one) or not _ZONED.search(str(one).strip()):
+            raise _invalid(
+                "시각에 시간대가 없습니다.", where, "2026-12-24T09:00:00+09:00처럼 적으세요."
+            )
+
+
 def _condition(table: Table, item: Condition, where: str) -> tuple[sql.Composable, list[Any]]:
     column = table.find(item.column, where)
     name = _reference(column)
+    _check_zone(column, item.value, where)
     # 타입의 이름은 부른 쪽이 아니라 DB의 목록에서 온 것이다.
     cast = sql.SQL("CAST(%s::text AS {})").format(sql.SQL(column.base_type))
     if item.op == "is_null":
@@ -106,7 +147,11 @@ def _value(column: Column) -> sql.Composable:
         return name
     if column.type.startswith("timestamp"):
         # ISO 8601 모양. DB의 글자는 날짜와 시각 사이가 빈칸이다.
-        return sql.SQL("regexp_replace({}::text, ' ', 'T')").format(name)
+        text = sql.SQL("regexp_replace({}::text, ' ', 'T')").format(name)
+        if column.type.endswith("with time zone"):
+            # DB는 `+09`까지만 적는다. 분까지 있어야 읽는 프로그램이 많다.
+            text = sql.SQL("regexp_replace({}, '([+-][0-9]{{2}})$', '\\1:00')").format(text)
+        return text
     return sql.SQL("{}::text").format(name)
 
 

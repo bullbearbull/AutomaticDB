@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import uuid
+from base64 import b64decode
 from typing import Annotated, Any
 
 import psycopg
@@ -17,6 +19,7 @@ from automaticdb.access.credential import NewCredential, SignedCredential
 from automaticdb.access.job import ConfirmChange, FinishRegistration, ProposeChange
 from automaticdb.access.permission import SETTINGS_MANAGE
 from automaticdb.access.secret import digest, new_token
+from automaticdb.loading.sealing import new_private_key, open_answer, public_part
 from automaticdb.web.caller import LoggedIn
 from automaticdb.web.envelope import success
 from automaticdb.web.jobs import hand_over
@@ -155,13 +158,18 @@ async def confirm(
 ) -> JSONResponse:
     # 토큰은 여기서 만들어 바로 돌려준다. 집행과 DB에는 해시만 넘긴다.
     token = new_token()
+    # 연 번호는 이 요청만 여는 열쇠로 잠가서 받는다. DB에는 잠근 채로만 지나간다.
+    answer_key = new_private_key()
     job = ConfirmChange(
         account_id=person.account_id,
         confirmation_id=confirmation_id,
         credential=body.credential.model_dump(),
         token_hash=digest(token).hex(),
+        answer_key=public_part(answer_key).hex(),
     )
     done = await hand_over(services(request).state, job)
     if done["action"] == "token.issue":
         done["token"] = token
+    elif done["action"] == "number.reveal":
+        done["values"] = json.loads(open_answer(b64decode(done.pop("sealed")), answer_key))
     return success(request.state.request_id, done)

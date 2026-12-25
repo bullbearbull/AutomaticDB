@@ -70,18 +70,18 @@ class Server:
             check=False,
         )
 
-    def launch(self, screen: int | None = None) -> None:
+    def launch(self, *words: str, screen: int | None = None) -> None:
         """켠다. `screen`은 알리는 글을 받을 곳이고, 적지 않으면 파일에 남긴다."""
         with self.output.open("ab") as output:
-            place = ["--home", str(self.home), "--port", str(self.port)]
+            place = ["--home", str(self.home), "--port", str(self.port), *words]
             self.process = subprocess.Popen(
                 [sys.executable, "-m", "automaticdb", "start", *place],
                 stdout=screen or output,
                 stderr=screen or output,
             )
 
-    def start(self) -> None:
-        self.launch()
+    def start(self, *words: str) -> None:
+        self.launch(*words)
         wait_for(self.healthy, "켜기")
 
     def stop(self) -> None:
@@ -98,7 +98,11 @@ class Server:
             return False
 
     def send(
-        self, path: str, body: Any = None, headers: dict[str, str] | None = None
+        self,
+        path: str,
+        body: Any = None,
+        headers: dict[str, str] | None = None,
+        method: str | None = None,
     ) -> tuple[int, dict[str, Any], Message]:
         """로그인을 싣지 않고 적은 대로만 보낸다."""
         data = body if body is None or isinstance(body, bytes) else json.dumps(body).encode()
@@ -106,6 +110,7 @@ class Server:
             f"http://127.0.0.1:{self.port}{path}",
             data=data,
             headers={"Content-Type": "application/json", **(headers or {})},
+            method=method,
         )
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         try:
@@ -115,14 +120,18 @@ class Server:
             return error.code, json.load(error), error.headers
 
     def call(
-        self, path: str, body: Any = None, headers: dict[str, str] | None = None
+        self,
+        path: str,
+        body: Any = None,
+        headers: dict[str, str] | None = None,
+        method: str | None = None,
     ) -> tuple[int, dict[str, Any]]:
-        status, answer, _ = self.send(path, body, {**self.login, **(headers or {})})
+        status, answer, _ = self.send(path, body, {**self.login, **(headers or {})}, method)
         return status, answer
 
-    def ask(self, path: str, body: Any = None) -> dict[str, Any]:
+    def ask(self, path: str, body: Any = None, method: str | None = None) -> dict[str, Any]:
         """되어야 하는 요청의 답."""
-        status, answer = self.call(path, body)
+        status, answer = self.call(path, body, method=method)
         assert status == 200, answer
         data: dict[str, Any] = answer["data"]
         return data

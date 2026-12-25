@@ -21,6 +21,8 @@ WRITER_ROLE = "schema_writer"
 STATE_ROLE = "web_state"
 #: 집행이 사람, 기기, 토큰을 바꾸는 DB 계정.
 ACCESS_ROLE = "access_writer"
+#: 웹이 받은 행을 넣고 되돌리는 DB 계정.
+LOADER_ROLE = "loader"
 
 #: 웹 워커 하나가 DB 계정마다 여는 접속의 한도.
 WEB_POOL_SIZE = 5
@@ -64,11 +66,16 @@ def child_environment(**extra: str) -> dict[str, str]:
 
 def web_connections(workers: int) -> int:
     """웹이 가장 많이 열 때의 접속 수."""
-    return workers * WEB_POOL_SIZE * 2
+    return workers * WEB_POOL_SIZE * 3
 
 
 def server_command(
-    binaries: Path, layout: Layout, *, admin: bool = False, connections: int = 0
+    binaries: Path,
+    layout: Layout,
+    *,
+    admin: bool = False,
+    connections: int = 0,
+    timezone: str = "UTC",
 ) -> list[str]:
     """PostgreSQL을 켜는 명령.
 
@@ -85,6 +92,8 @@ def server_command(
         "ident_file": str(layout.private / "ident.conf"),
         "cluster_name": "automaticdb",
         "datestyle": "ISO, YMD",
+        # 시각에 붙는 시간대. 저장한 때는 이것과 상관없이 같다.
+        "timezone": timezone,
         "max_connections": str(max(50, connections)),
         # 오류 문구와 문장에는 데이터의 값이 섞인다. 서버의 로그에 남기지 않는다.
         "log_min_messages": "log",
@@ -117,7 +126,7 @@ def write_access_rules(layout: Layout) -> None:
         [
             *(
                 f"local {DATABASE} {role} peer map=automaticdb"
-                for role in (READER_ROLE, STATE_ROLE, WRITER_ROLE, ACCESS_ROLE)
+                for role in (READER_ROLE, STATE_ROLE, LOADER_ROLE, WRITER_ROLE, ACCESS_ROLE)
             ),
             "local all all reject",
         ],
@@ -131,6 +140,7 @@ def write_access_rules(layout: Layout) -> None:
         [
             f"automaticdb {_quote(layout.web_account)} {READER_ROLE}",
             f"automaticdb {_quote(layout.web_account)} {STATE_ROLE}",
+            f"automaticdb {_quote(layout.web_account)} {LOADER_ROLE}",
             f"automaticdb {_quote(layout.keeper_account)} {WRITER_ROLE}",
             f"automaticdb {_quote(layout.keeper_account)} {ACCESS_ROLE}",
             f"automaticdb_admin {_quote(layout.db_account)} {ADMIN_ROLE}",

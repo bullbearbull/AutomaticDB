@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sys
 import time
+from pathlib import Path
 from typing import Any
 
 import psycopg
@@ -14,13 +15,15 @@ from automaticdb.access import limits
 from automaticdb.access.job import (
     CHANNEL,
     BeginRegistration,
+    ChangeSchema,
     ConfirmChange,
+    CreateTable,
     FinishRegistration,
     Job,
     read_job,
 )
 from automaticdb.access.passkey import Site, local_site
-from automaticdb.keeper import change, registration
+from automaticdb.keeper import change, number_key, registration, schema
 from automaticdb.keeper.database import Refusal, connect, has_person
 from automaticdb.process import say, stop_when_abandoned
 
@@ -29,7 +32,7 @@ _RECONNECT_S = 1.0
 
 
 def main() -> None:
-    folder, port = sys.argv[1:]
+    folder, port, keys = sys.argv[1:]
     stop_when_abandoned()
     site = local_site(port)
     told = False
@@ -42,26 +45,27 @@ def main() -> None:
                         "다른 터미널에서 `automaticdb setup-code`를 실행하세요."
                     )
                 told = True
-                _work(conn, site)
+                number_key.prepare(conn, Path(keys))
+                _work(conn, site, Path(keys))
         except psycopg.OperationalError:
             # DB가 멈췄다. 관리 프로세스가 다시 켤 때까지 기다린다.
             time.sleep(_RECONNECT_S)
 
 
-def _work(conn: psycopg.Connection, site: Site) -> None:
+def _work(conn: psycopg.Connection, site: Site, keys: Path) -> None:
     conn.execute(f"LISTEN {CHANNEL}")
     clean_at = 0.0
     while True:
         if time.monotonic() >= clean_at:
             _clean(conn)
             clean_at = time.monotonic() + _CLEAN_EVERY_S
-        while _do_one(conn, site):
+        while _do_one(conn, site, keys):
             pass
         for _ in conn.notifies(timeout=_CLEAN_EVERY_S, stop_after=1):
             pass
 
 
-def _do_one(conn: psycopg.Connection, site: Site) -> bool:
+def _do_one(conn: psycopg.Connection, site: Site, keys: Path) -> bool:
     """일감 하나를 한다. 없으면 False."""
     found = conn.execute(
         "SELECT job_id, kind, body FROM access.job"
@@ -73,7 +77,7 @@ def _do_one(conn: psycopg.Connection, site: Site) -> bool:
     job_id, kind, body = found
     try:
         with conn.transaction():
-            _finish(conn, job_id, _answer(conn, site, kind, body))
+            _finish(conn, job_id, _answer(conn, site, keys, kind, body))
     except psycopg.OperationalError:
         raise
     except Exception as error:
@@ -83,22 +87,28 @@ def _do_one(conn: psycopg.Connection, site: Site) -> bool:
     return True
 
 
-def _answer(conn: psycopg.Connection, site: Site, kind: str, body: Any) -> dict[str, Any]:
+def _answer(
+    conn: psycopg.Connection, site: Site, keys: Path, kind: str, body: Any
+) -> dict[str, Any]:
     try:
-        return _run(conn, site, read_job.validate_python({**body, "kind": kind}))
+        return _run(conn, site, keys, read_job.validate_python({**body, "kind": kind}))
     except ValidationError:
         return {"refused": "not_readable"}
     except Refusal as refusal:
         return {"refused": refusal.reason}
 
 
-def _run(conn: psycopg.Connection, site: Site, job: Job) -> dict[str, Any]:
+def _run(conn: psycopg.Connection, site: Site, keys: Path, job: Job) -> dict[str, Any]:
     if isinstance(job, BeginRegistration):
         return registration.begin(conn, site, job)
     if isinstance(job, FinishRegistration):
         return registration.finish(conn, site, job)
     if isinstance(job, ConfirmChange):
-        return change.confirm(conn, site, job)
+        return change.confirm(conn, site, keys, job)
+    if isinstance(job, CreateTable):
+        return schema.create(conn, job)
+    if isinstance(job, ChangeSchema):
+        return schema.change(conn, job)
     return change.propose(conn, site, job)
 
 
@@ -114,6 +124,11 @@ def _clean(conn: psycopg.Connection) -> None:
     for table in ("login_challenge", "registration", "confirmation", "invitation"):
         conn.execute(f"DELETE FROM access.{table} WHERE expires_at < now()")
     conn.execute("DELETE FROM access.job WHERE created_at < now() - interval '10 minutes'")
+    # 확정만 하거나 검사만 하고 넣지 않은 것. 파일은 사람에게 있다.
+    conn.execute(
+        "DELETE FROM load.batch"
+        " WHERE status IN ('open', 'staged') AND created_at < now() - interval '1 day'"
+    )
     conn.execute(
         "DELETE FROM access.session WHERE last_used_at < now() - %s OR created_at < now() - %s",
         [limits.SESSION_IDLE, limits.SESSION_LONGEST],
