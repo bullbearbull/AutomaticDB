@@ -69,6 +69,11 @@ class Layout:
         return self.home / "run"
 
     @property
+    def keys(self) -> Path:
+        """집행 계정만 들어가는 폴더. 가린 번호를 여는 열쇠를 둔다."""
+        return self.home / "keys"
+
+    @property
     def lock(self) -> Path:
         return self.home / "supervisor.json"
 

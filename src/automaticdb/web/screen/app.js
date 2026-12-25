@@ -58,6 +58,21 @@ function cell(value) {
   return make("td", {}, typeof value === "boolean" ? (value ? "예" : "아니요") : String(value));
 }
 
+// 값과 보일 글자를 짝지은 것에서 하나를 고른다.
+function choice(options, value = "", properties = {}) {
+  const select = make(
+    "select",
+    properties,
+    ...options.map(([key, text]) => make("option", { value: key }, text)),
+  );
+  select.value = value ?? "";
+  return select;
+}
+
+function button(text, work, properties = {}) {
+  return make("button", { type: "button", onclick: action(work), ...properties }, text);
+}
+
 function when(text) {
   return text ? new Date(text).toLocaleString("ko-KR", { dateStyle: "medium", timeStyle: "short" }) : "-";
 }
@@ -110,17 +125,19 @@ class ApiError extends Error {
   }
 }
 
-async function call(path, body) {
+// 파일은 그대로 보내고, 나머지는 JSON으로 보낸다.
+async function call(path, body, method = body === undefined ? "GET" : "POST") {
   const headers = {};
   const key = localStorage.getItem(PAGE_KEY);
   if (key) headers["X-AutomaticDB-Page"] = key;
-  if (body !== undefined) headers["Content-Type"] = "application/json";
+  const isFile = body instanceof Blob;
+  if (body !== undefined) headers["Content-Type"] = isFile ? "text/csv" : "application/json";
   let answer;
   try {
     const response = await fetch(path, {
-      method: body === undefined ? "GET" : "POST",
+      method,
       headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: body === undefined || isFile ? body : JSON.stringify(body),
     });
     answer = await response.json();
   } catch {
@@ -283,13 +300,15 @@ function showSetup(someone) {
 
 const TABS = [
   ["표", showTables],
+  ["넣기", showLoads],
   ["기기", showDevices],
   ["토큰", showTokens],
   ["설정", showSettings],
 ];
 
 function frame(current, ...children) {
-  const tabs = TABS.filter(([, draw]) => draw !== showSettings || person.role === "admin");
+  const hidden = person.role === "admin" ? [] : person.role === "viewer" ? [showSettings, showLoads] : [showSettings];
+  const tabs = TABS.filter(([, draw]) => !hidden.includes(draw));
   show(
     make(
       "nav",
@@ -313,38 +332,6 @@ async function open() {
   logoutButton.hidden = false;
   if (answer.notes.some((note) => note.code === "one_device")) await showDevices();
   else await showTables();
-}
-
-async function showTables() {
-  const { tables } = (await call("/v1/tables")).data;
-  frame(
-    showTables,
-    make("h1", {}, "표"),
-    tables.length
-      ? grid(
-          ["이름", "한 줄의 뜻", "줄 수(어림)", ""],
-          tables.map((table) => [
-            `${table.label} (${table.name})`,
-            table.row_meaning,
-            table.approx_rows,
-            make("button", { type: "button", onclick: action(() => showRows(table.name)) }, "열기"),
-          ]),
-        )
-      : make("p", { className: "quiet" }, "아직 표가 없습니다."),
-  );
-}
-
-async function showRows(name) {
-  const table = (await call(`/v1/tables/${encodeURIComponent(name)}`)).data;
-  const answer = await call("/v1/query", { table: name, limit: 100 });
-  const titles = answer.data.columns.map((c) => (c.unit ? `${c.label} (${c.unit})` : c.label));
-  frame(
-    null,
-    make("h1", {}, table.label),
-    make("p", { className: "quiet" }, table.description),
-    grid(titles, answer.data.rows),
-    ...answer.notes.map((note) => make("p", { className: "quiet" }, note.message)),
-  );
 }
 
 async function showDevices() {

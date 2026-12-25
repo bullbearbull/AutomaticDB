@@ -11,6 +11,7 @@ from automaticdb.layout import DB_ACCOUNT, KEEPER_ACCOUNT, WEB_ACCOUNT, current_
 from automaticdb.postgres import (
     ACCESS_ROLE,
     ADMIN_ROLE,
+    LOADER_ROLE,
     READER_ROLE,
     STATE_ROLE,
     WRITER_ROLE,
@@ -44,11 +45,11 @@ for database in databases.split(","):
 )
 def test_only_the_middleware_can_connect(server: Server, account: str) -> None:
     databases = "automaticdb,postgres,template1"
-    ours = [READER_ROLE, STATE_ROLE, WRITER_ROLE, ACCESS_ROLE]
+    ours = [READER_ROLE, STATE_ROLE, LOADER_ROLE, WRITER_ROLE, ACCESS_ROLE]
     roles = ",".join([*ours, ADMIN_ROLE, "postgres", "root"])
     answer = run_python(account, _TRY_ALL, str(server.home / "run"), databases, roles)
     assert answer.returncode == 0, answer.stderr
-    allowed = zip((WEB, WEB, KEEPER, KEEPER), ours, strict=True)
+    allowed = zip((WEB, WEB, WEB, KEEPER, KEEPER), ours, strict=True)
     expected = {f"automaticdb {role}" for who, role in allowed if who == account}
     assert set(answer.stdout.splitlines()) == expected
 

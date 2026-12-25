@@ -84,3 +84,16 @@ code.secret {
   background: var(--soft);
 }
 #message.bad { border-color: var(--bad); color: var(--bad); }
+.pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 0 16px; }
+.looks > * { display: block; }
+.looks { min-width: 180px; }
+.looks > .quiet { max-width: 260px; overflow-wrap: anywhere; font-size: 13px; }
+.warned { display: block; max-width: 260px; color: var(--warn); font-size: 13px; }
+.block { display: block; margin: 8px 0; }
+td input, td select { padding: 4px 8px; }
+.stack { display: grid; gap: 4px; min-width: 170px; }
+dl { display: grid; grid-template-columns: max-content max-content; gap: 4px 24px; margin: 12px 0; }
+dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+mark { padding: 0 4px; border: 1px solid var(--warn); border-radius: 4px; background: none; color: inherit; }
+summary { cursor: pointer; }
+form { margin: 8px 0; }

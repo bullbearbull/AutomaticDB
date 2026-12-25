@@ -32,6 +32,8 @@ def _plain(text: str) -> str:
 
 
 Label = Annotated[str, Field(max_length=60), AfterValidator(_plain)]
+#: 표와 컬럼의 이름.
+Name = Annotated[str, Field(max_length=63, pattern="^[a-z][a-z0-9_]*$")]
 
 
 class Strict(BaseModel):
@@ -83,7 +85,35 @@ class SetLoginPolicy(Strict):
     synced_devices: Literal["allowed", "restricted"]
 
 
+class HideOrDrop(Strict):
+    """표나 컬럼을 숨기거나, 숨긴 지 오래된 것을 지운다."""
+
+    action: Literal["schema.hide", "schema.drop"]
+    table: Name
+    #: 비어 있으면 표 전체.
+    column: Name | None = None
+
+
+class RevealNumbers(Strict):
+    """가려 둔 번호의 원래 값을 본다."""
+
+    action: Literal["number.reveal"]
+    table: Name
+    column: Name
+    #: 볼 행마다, 줄을 구분하는 값을 키의 차례대로.
+    rows: Annotated[
+        list[
+            Annotated[
+                list[Annotated[str, Field(max_length=1000, pattern=NO_NUL)]],
+                Field(min_length=1, max_length=32),
+            ]
+        ],
+        Field(min_length=1, max_length=100),
+    ]
+
+
 Change = Annotated[
-    AddDevice | RemoveDevice | IssueToken | SetLoginPolicy, Field(discriminator="action")
+    AddDevice | RemoveDevice | IssueToken | SetLoginPolicy | HideOrDrop | RevealNumbers,
+    Field(discriminator="action"),
 ]
 read_change: TypeAdapter[Change] = TypeAdapter(Change)

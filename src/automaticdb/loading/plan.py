@@ -1,0 +1,285 @@
+"""사람이 확정하는 것의 모양. 새 표, 파일의 어느 열을 어디에 넣는가, 표를 바꾸는 일.
+
+웹이 받을 때 한 번, 집행이 가져갈 때 한 번 본다. SQL은 받지 않는다.
+"""
+
+from __future__ import annotations
+
+from typing import Annotated, Literal, Self
+
+from pydantic import AfterValidator, Field, TypeAdapter, model_validator
+from pydantic_core import PydanticCustomError
+
+from automaticdb.access.change import NO_NUL, Label, Name, Strict
+from automaticdb.loading.csv_file import LONGEST_TITLE, MOST_COLUMNS, Delimiter
+from automaticdb.loading.numbers import WHOLE, Replacement, look
+from automaticdb.loading.values import ColumnType
+
+#: 규칙에 맞지 않는 표라는 오류. 문구를 그대로 보여 준다.
+BAD_TABLE = "bad_table"
+
+Sensitivity = Literal["L0", "L1", "L2", "L3"]
+Mode = Literal["append", "upsert", "replace"]
+
+
+def _usable(text: str) -> str:
+    text = text.strip()
+    if any(not char.isprintable() and char != "\n" for char in text):
+        raise PydanticCustomError("unusable_name", "쓸 수 없는 글자")
+    return text
+
+
+Text = Annotated[str, Field(max_length=1000, pattern=NO_NUL), AfterValidator(_usable)]
+Unit = Annotated[str, Field(max_length=30, pattern=NO_NUL), AfterValidator(_usable)]
+SystemId = Annotated[str, Field(pattern="^sk_[0-9a-f]{32}$")]
+
+#: 이만큼부터는 개인정보다.
+PERSONAL = ("L2", "L3")
+
+
+def bad_table(message: str) -> PydanticCustomError:
+    # 문구에 받은 값을 섞지 않는다.
+    return PydanticCustomError(BAD_TABLE, "{message}", {"message": message})
+
+
+class Subject(Strict):
+    """누구의 정보인가."""
+
+    #: 가리키는 컬럼이 있다, 사람의 정보가 없다, 사람의 정보는 있지만 가리키는 컬럼이 없다.
+    answer: Literal["column", "nobody", "no_column"]
+    column: Name | None = None
+    #: 이미 있는 번호의 체계. 없으면 새로 만든다.
+    system_id: SystemId | None = None
+
+    @model_validator(mode="after")
+    def _matches(self) -> Self:
+        if (self.answer == "column") != (self.column is not None):
+            raise bad_table("누구의 정보인지 알려 주는 컬럼을 고르세요.")
+        if self.answer != "column" and self.system_id is not None:
+            raise bad_table("번호의 체계는 컬럼을 골랐을 때만 정합니다.")
+        return self
+
+
+class NewColumn(Strict):
+    name: Name
+    label: Label
+    description: Text = ""
+    unit: Unit | None = None
+    type: ColumnType
+    is_key: bool = False
+    #: 비면 안 되는가. 기본 키는 늘 그렇다.
+    required: bool = False
+    #: 비어 있으면 아직 아무도 보지 않았다.
+    sensitivity: Sensitivity | None = None
+    replacement: Replacement | None = None
+
+    @property
+    def seals(self) -> bool:
+        return self.replacement in WHOLE or self.replacement == "inside"
+
+    @model_validator(mode="after")
+    def _matches(self) -> Self:
+        if self.seals and self.type != "text":
+            raise bad_table("번호를 가리는 컬럼은 글자여야 합니다.")
+        if self.seals and self.is_key:
+            raise bad_table(
+                "가리는 번호는 줄을 구분하는 키로 쓸 수 없습니다. 사번이나 고객 번호를 고르세요."
+            )
+        if self.is_key and self.type == "boolean":
+            raise bad_table("참과 거짓은 줄을 구분하는 키로 쓸 수 없습니다.")
+        return self
+
+    @property
+    def level(self) -> Sensitivity:
+        return "L3" if self.seals else self.sensitivity or "L0"
+
+    @property
+    def status(self) -> str:
+        return "confirmed" if self.seals or self.sensitivity else "unreviewed"
+
+
+#: 기본 키가 없는 표에 붙이는 번호.
+ROW_NUMBER = "row_no"
+
+
+class NewTable(Strict):
+    name: Name
+    label: Label
+    #: 한 줄은 무엇인가.
+    row_meaning: Label
+    description: Text = ""
+    columns: Annotated[list[NewColumn], Field(min_length=1, max_length=MOST_COLUMNS)]
+    subject: Subject | None = None
+
+    @model_validator(mode="after")
+    def _matches(self) -> Self:
+        names = [column.name for column in self.columns]
+        if len(set(names)) != len(names):
+            raise bad_table("이름이 같은 컬럼이 있습니다.")
+        if ROW_NUMBER in names and not any(column.is_key for column in self.columns):
+            raise bad_table(
+                f"{ROW_NUMBER}는 프로그램이 붙이는 번호의 이름입니다. 다른 이름을 쓰세요."
+            )
+        self._check_subject()
+        return self
+
+    def _check_subject(self) -> None:
+        if self.subject is None:
+            if any(c.level in PERSONAL or c.status == "unreviewed" for c in self.columns):
+                raise bad_table("누구의 정보인지 답해야 합니다. 사람의 정보가 없는 것도 답입니다.")
+        elif self.subject.column is not None:
+            chosen = next((c for c in self.columns if c.name == self.subject.column), None)
+            if chosen is None or chosen.seals:
+                raise bad_table("누구의 정보인지 알려 주는 컬럼은 가리지 않는 컬럼이어야 합니다.")
+
+
+class Source(Strict):
+    name: Label
+    sha256: Annotated[str, Field(pattern="^[0-9a-f]{64}$")]
+
+
+class Reading(Strict):
+    """파일을 칸으로 나누는 방법. 사람이 고른다."""
+
+    delimiter: Delimiter
+    #: 끝에 넘친 칸이 비어 있으면 버린다.
+    drop_empty_tail: bool = False
+    #: 모자란 칸은 빈 값으로 본다.
+    fill_short: bool = False
+
+
+def _is_title(text: str) -> str:
+    if look(text) is not None:
+        raise bad_table("제목에 주민등록번호나 카드번호 같은 모양이 있습니다. 첫 줄을 확인하세요.")
+    return text
+
+
+class FileColumn(Strict):
+    """파일의 열 하나를 넣을 곳."""
+
+    index: Annotated[int, Field(ge=0, lt=MOST_COLUMNS)]
+    #: 파일에 적힌 제목. 다음 파일의 열을 이것으로 맞춘다.
+    title: Annotated[
+        str, Field(max_length=LONGEST_TITLE, pattern=NO_NUL), AfterValidator(_is_title)
+    ]
+    #: 비어 있으면 넣지 않는다.
+    column: Name | None
+
+
+class LoadPlan(Strict):
+    source: Source
+    reading: Reading
+    table: Name
+    new_table: NewTable | None = None
+    mode: Mode
+    columns: Annotated[list[FileColumn], Field(min_length=1, max_length=MOST_COLUMNS)]
+
+    @model_validator(mode="after")
+    def _matches(self) -> Self:
+        indexes = [c.index for c in self.columns]
+        names = [c.column for c in self.columns if c.column is not None]
+        if len(set(indexes)) != len(indexes) or len(set(names)) != len(names):
+            raise bad_table("파일의 열이나 넣을 컬럼이 두 번 있습니다.")
+        if not names:
+            raise bad_table("넣을 열을 하나 이상 고르세요.")
+        if self.new_table is not None and (
+            self.new_table.name != self.table
+            or not set(names) <= {c.name for c in self.new_table.columns}
+        ):
+            raise bad_table("새 표의 이름이나 컬럼이 넣을 곳과 맞지 않습니다.")
+        return self
+
+
+class _TableChange(Strict):
+    table: Name
+
+
+class _ColumnChange(_TableChange):
+    column: Name
+
+
+class DescribeTable(_TableChange):
+    action: Literal["table.describe"]
+    label: Label
+    row_meaning: Label
+    description: Text
+
+
+class RenameTable(_TableChange):
+    action: Literal["table.rename"]
+    to: Name
+
+
+class RestoreTable(_TableChange):
+    action: Literal["table.restore"]
+
+
+class SetSubject(_TableChange):
+    action: Literal["table.subject"]
+    subject: Subject
+
+
+class DescribeColumn(_ColumnChange):
+    action: Literal["column.describe"]
+    label: Label
+    description: Text
+    unit: Unit | None
+    sensitivity: Sensitivity
+
+
+class AddColumn(_TableChange):
+    """빈 값을 허락하는 컬럼을 더한다."""
+
+    action: Literal["column.add"]
+    new: NewColumn
+
+    @model_validator(mode="after")
+    def _optional(self) -> Self:
+        if self.new.is_key or self.new.required:
+            raise bad_table("이미 있는 표에는 비어도 되는 컬럼만 더할 수 있습니다.")
+        return self
+
+
+class RenameColumn(_ColumnChange):
+    action: Literal["column.rename"]
+    to: Name
+
+
+class ChangeType(_ColumnChange):
+    action: Literal["column.type"]
+    type: ColumnType
+
+
+class SetReplacement(_ColumnChange):
+    """받을 때 번호를 어떻게 가릴지 정한다."""
+
+    action: Literal["column.replacement"]
+    replacement: Replacement
+
+
+class SetRelation(_ColumnChange):
+    """다른 표의 기본 키를 가리킨다. 비우면 잇지 않는다."""
+
+    action: Literal["column.relation"]
+    to_table: Name | None
+
+
+class RestoreColumn(_ColumnChange):
+    action: Literal["column.restore"]
+
+
+SchemaChange = Annotated[
+    DescribeTable
+    | RenameTable
+    | RestoreTable
+    | SetSubject
+    | DescribeColumn
+    | AddColumn
+    | RenameColumn
+    | ChangeType
+    | SetReplacement
+    | SetRelation
+    | RestoreColumn,
+    Field(discriminator="action"),
+]
+read_schema_change: TypeAdapter[SchemaChange] = TypeAdapter(SchemaChange)

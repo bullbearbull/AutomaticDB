@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import secrets
 import uuid
+from pathlib import Path
 from typing import Any
 
 import psycopg
@@ -17,14 +18,23 @@ from automaticdb.access import limits, passkey
 from automaticdb.access.change import (
     AddDevice,
     Change,
+    HideOrDrop,
     IssueToken,
     RemoveDevice,
+    RevealNumbers,
     SetLoginPolicy,
     read_change,
 )
 from automaticdb.access.job import ConfirmChange, ProposeChange
 from automaticdb.access.passkey import InvalidPasskey, Site
-from automaticdb.access.permission import ROLES, SETTINGS_MANAGE, TOKEN_ISSUE
+from automaticdb.access.permission import (
+    NUMBER_REVEAL,
+    ROLES,
+    SCHEMA_APPROVE,
+    SETTINGS_MANAGE,
+    TOKEN_ISSUE,
+)
+from automaticdb.keeper import reveal, schema
 from automaticdb.keeper.database import Refusal, fetch_one, record
 from automaticdb.keeper.registration import (
     open_registration,
@@ -33,7 +43,14 @@ from automaticdb.keeper.registration import (
 )
 
 #: 변경마다 있어야 하는 권한. 자기 기기는 누구나 다룬다.
-_NEEDS = {IssueToken: TOKEN_ISSUE, SetLoginPolicy: SETTINGS_MANAGE}
+_NEEDS = {
+    IssueToken: TOKEN_ISSUE,
+    SetLoginPolicy: SETTINGS_MANAGE,
+    HideOrDrop: SCHEMA_APPROVE,
+    RevealNumbers: NUMBER_REVEAL,
+}
+#: 기기가 하나뿐이어도 하는 것. 바꾸는 것이 없거나, 기기를 늘리는 일이다.
+_ONE_DEVICE = (AddDevice, RevealNumbers)
 
 
 def propose(conn: psycopg.Connection, site: Site, job: ProposeChange) -> dict[str, Any]:
@@ -61,7 +78,7 @@ def propose(conn: psycopg.Connection, site: Site, job: ProposeChange) -> dict[st
     }
 
 
-def confirm(conn: psycopg.Connection, site: Site, job: ConfirmChange) -> dict[str, Any]:
+def confirm(conn: psycopg.Connection, site: Site, keys: Path, job: ConfirmChange) -> dict[str, Any]:
     # 맞든 틀리든 한 번만 쓴다. 뒤에서 거절해도 이 줄은 되돌리지 않는다.
     found = conn.execute(
         "DELETE FROM access.confirmation"
@@ -75,7 +92,7 @@ def confirm(conn: psycopg.Connection, site: Site, job: ConfirmChange) -> dict[st
     _verify(conn, site, job, challenge)
     with conn.transaction():
         _check(conn, job.account_id, change)
-        return {"action": change.action, **_apply(conn, site, job, change)}
+        return {"action": change.action, **_apply(conn, site, keys, job, change)}
 
 
 def _verify(conn: psycopg.Connection, site: Site, job: ConfirmChange, challenge: bytes) -> None:
@@ -115,12 +132,16 @@ def _check(conn: psycopg.Connection, account_id: int, change: Change) -> None:
     needed = _NEEDS.get(type(change))
     if needed is not None and needed not in ROLES[role]:
         raise Refusal("not_allowed")
-    if not isinstance(change, AddDevice) and devices < limits.DEVICES_FOR_CHANGE:
+    if not isinstance(change, _ONE_DEVICE) and devices < limits.DEVICES_FOR_CHANGE:
         raise Refusal("second_device_needed")
     if isinstance(change, RemoveDevice):
         _check_removal(conn, account_id, change.device_id)
     elif isinstance(change, IssueToken):
         _find_tables(conn, change)
+    elif isinstance(change, HideOrDrop):
+        schema.check_hide_or_drop(conn, change)
+    elif isinstance(change, RevealNumbers):
+        reveal.check(conn, change)
     elif isinstance(change, SetLoginPolicy) and change.synced_devices == "restricted":
         _check_fixed_devices(conn, account_id)
 
@@ -162,7 +183,7 @@ def _find_tables(conn: psycopg.Connection, change: IssueToken) -> list[int]:
 
 
 def _apply(
-    conn: psycopg.Connection, site: Site, job: ConfirmChange, change: Change
+    conn: psycopg.Connection, site: Site, keys: Path, job: ConfirmChange, change: Change
 ) -> dict[str, Any]:
     if isinstance(change, AddDevice):
         handle, name = fetch_one(
@@ -181,6 +202,10 @@ def _apply(
         return _remove_device(conn, job.account_id, change)
     if isinstance(change, IssueToken):
         return _issue_token(conn, job, change)
+    if isinstance(change, HideOrDrop):
+        return schema.hide_or_drop(conn, job.account_id, change)
+    if isinstance(change, RevealNumbers):
+        return reveal.reveal(conn, keys, job.account_id, change, job.answer_key)
     set_synced_devices(conn, job.account_id, change.synced_devices)
     return {"synced_devices": change.synced_devices}
 

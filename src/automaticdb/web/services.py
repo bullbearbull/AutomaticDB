@@ -9,7 +9,7 @@ from psycopg_pool import AsyncConnectionPool
 
 from automaticdb.access.passkey import Site
 from automaticdb.layout import DATABASE
-from automaticdb.postgres import READER_ROLE, STATE_ROLE, WEB_POOL_SIZE
+from automaticdb.postgres import LOADER_ROLE, READER_ROLE, STATE_ROLE, WEB_POOL_SIZE
 
 
 @dataclass(frozen=True)
@@ -18,6 +18,8 @@ class Services:
     reader: AsyncConnectionPool
     #: 로그인 상태와 일감.
     state: AsyncConnectionPool
+    #: 받은 행을 검사하고 넣는다.
+    loader: AsyncConnectionPool
     site: Site
     #: 쿠키는 포트를 가리지 않으므로 이름에 포트를 넣는다.
     cookie: str
@@ -44,6 +46,7 @@ def make_services(folder: str, port: str, site: Site) -> Services:
     return Services(
         reader=_pool(folder, READER_ROLE),
         state=_pool(folder, STATE_ROLE),
+        loader=_pool(folder, LOADER_ROLE),
         site=site,
         cookie=f"automaticdb_{port}",
     )

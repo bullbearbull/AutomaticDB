@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import time
 import uuid
+from datetime import timedelta
 from typing import Any
 
 from psycopg.types.json import Jsonb
@@ -17,7 +18,9 @@ from automaticdb.web.envelope import ApiError, Retry
 _LOOK_EVERY_S = 0.03
 
 
-async def hand_over(state: AsyncConnectionPool, job: Job) -> dict[str, Any]:
+async def hand_over(
+    state: AsyncConnectionPool, job: Job, wait: timedelta = limits.JOB_WAIT
+) -> dict[str, Any]:
     job_id = uuid.uuid4()
     async with state.connection() as conn, conn.transaction():
         await conn.execute(
@@ -25,7 +28,7 @@ async def hand_over(state: AsyncConnectionPool, job: Job) -> dict[str, Any]:
             [job_id, job.kind, Jsonb(job.model_dump(mode="json", exclude={"kind"}))],
         )
         await conn.execute("SELECT pg_notify(%s, '')", [CHANNEL])
-    deadline = time.monotonic() + limits.JOB_WAIT.total_seconds()
+    deadline = time.monotonic() + wait.total_seconds()
     while time.monotonic() < deadline:
         await asyncio.sleep(_LOOK_EVERY_S)
         async with state.connection() as conn:
@@ -152,6 +155,102 @@ REASONS: dict[Reason, tuple[str, str, str, Retry]] = {
         "invalid_request",
         "없는 표를 골랐습니다.",
         "GET /v1/tables 로 표의 이름을 확인하세요.",
+        "after_fix",
+    ),
+    "no_such_column": (
+        "column_not_available",
+        "그 일을 할 수 있는 컬럼이 아닙니다.",
+        "GET /v1/tables/{name} 으로 컬럼을 확인하세요.",
+        "after_fix",
+    ),
+    "table_exists": (
+        "conflict",
+        "같은 이름의 표가 이미 있습니다. 숨긴 표일 수도 있습니다.",
+        "다른 이름을 쓰세요.",
+        "after_fix",
+    ),
+    "column_exists": (
+        "conflict",
+        "같은 이름의 컬럼이 이미 있습니다. 숨긴 컬럼일 수도 있습니다.",
+        "다른 이름을 쓰세요.",
+        "after_fix",
+    ),
+    "table_busy": (
+        "unavailable",
+        "다른 일이 이 표를 쓰고 있습니다.",
+        "잠시 뒤에 다시 하세요.",
+        "later",
+    ),
+    "subject_needed": (
+        "conflict",
+        "개인정보가 있는 표입니다. 누구의 정보인지 먼저 답해야 합니다.",
+        "표의 '누구의 정보인가'에 답한 뒤에 다시 하세요.",
+        "after_fix",
+    ),
+    "subject_not_usable": (
+        "conflict",
+        "그 답은 쓸 수 없습니다.",
+        "가리는 컬럼은 고를 수 없고, 개인정보가 있는 표에는 '사람의 정보가 없다'고 할 수 없습니다.",
+        "after_fix",
+    ),
+    "no_such_number_system": (
+        "invalid_request",
+        "그런 번호 체계가 없습니다.",
+        "GET /v1/number-systems 로 확인하세요.",
+        "after_fix",
+    ),
+    "values_do_not_fit": (
+        "conflict",
+        "바꾸면 달라지거나 들어가지 않는 값이 있습니다.",
+        "앞자리 0이나 숫자가 아닌 글자가 있는지 확인하세요. 그런 값이 있으면 글자로 둡니다.",
+        "after_fix",
+    ),
+    "history_does_not_fit": (
+        "conflict",
+        "지금 값은 들어가지만, 앞의 적재를 되돌릴 때 쓰는 값이 들어가지 않습니다.",
+        "글자로 두거나, 그 타입의 컬럼을 새로 더해 값을 다시 넣으세요.",
+        "after_fix",
+    ),
+    "type_not_changeable": (
+        "invalid_request",
+        "바로 바꿀 수 없는 타입입니다.",
+        "글자로 먼저 바꾼 뒤에 다시 하세요.",
+        "after_fix",
+    ),
+    "column_in_use": (
+        "conflict",
+        "다른 데에 쓰고 있어 바꿀 수 없는 컬럼입니다.",
+        "줄을 구분하는 키, 누구의 정보인지 알려 주는 컬럼, 다른 표와 이은 컬럼인지 확인하세요.",
+        "after_fix",
+    ),
+    "column_has_values": (
+        "conflict",
+        "이미 값이 든 컬럼은 이렇게 바꿀 수 없습니다.",
+        "그 값을 넣은 적재를 되돌리고 바꾼 뒤에 다시 넣으세요.",
+        "after_fix",
+    ),
+    "relation_not_usable": (
+        "conflict",
+        "그 표와는 이을 수 없습니다.",
+        "키가 하나이고 타입이 같은 표를 고르세요.",
+        "after_fix",
+    ),
+    "hidden_too_recently": (
+        "conflict",
+        "숨긴 지 30일이 지나야 지울 수 있습니다.",
+        "급하지 않으면 그때까지 두세요. 그 사이에는 바로 되살릴 수 있습니다.",
+        "later",
+    ),
+    "number_key_missing": (
+        "conflict",
+        "번호를 여는 열쇠가 이 PC에 없습니다.",
+        "서버 PC에서 `automaticdb number-key --restore`로 적어 둔 열쇠를 되살리세요.",
+        "after_fix",
+    ),
+    "no_such_row": (
+        "conflict",
+        "고른 행이 없습니다.",
+        "표를 다시 조회하고 고르세요.",
         "after_fix",
     ),
 }

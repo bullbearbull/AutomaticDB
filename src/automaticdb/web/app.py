@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 from typing import NoReturn
 
 import psycopg
-from fastapi import FastAPI, Request
+from fastapi import APIRouter, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 from psycopg_pool import PoolClosed, PoolTimeout
@@ -19,7 +19,8 @@ from automaticdb import __version__
 from automaticdb.access.change import UNUSABLE_NAME
 from automaticdb.access.passkey import local_site
 from automaticdb.access.permission import DATA_READ
-from automaticdb.web import admin, catalog, login, query, screen
+from automaticdb.loading.plan import BAD_TABLE
+from automaticdb.web import admin, catalog, changes, loads, login, query, screen
 from automaticdb.web.caller import AnyCaller, Token, check_table
 from automaticdb.web.envelope import ApiError, failure, new_request_id, note, success
 from automaticdb.web.services import make_services
@@ -52,9 +53,11 @@ def create_app() -> FastAPI:
         # DB를 기다리지 않는다. DB가 늦게 켜져도 웹은 "답하지 않습니다"라고 답할 수 있다.
         await tools.reader.open(wait=False)
         await tools.state.open(wait=False)
+        await tools.loader.open(wait=False)
         yield
         await tools.reader.close()
         await tools.state.close()
+        await tools.loader.close()
 
     app = FastAPI(
         title="AutomaticDB",
@@ -69,6 +72,8 @@ def create_app() -> FastAPI:
     app.state.services = tools
     app.include_router(login.router)
     app.include_router(admin.router)
+    app.include_router(loads.router)
+    app.include_router(changes.router)
     app.include_router(screen.router)
 
     @app.middleware("http")
@@ -127,6 +132,18 @@ def create_app() -> FastAPI:
         where = _where(first["loc"])
         if first["type"] == UNUSABLE_NAME:
             return failure(request.state.request_id, _unusable_name(where))
+        if first["type"] == BAD_TABLE:
+            # 이쪽이 미리 적어 둔 문구다. 받은 값은 들어 있지 않다.
+            return failure(
+                request.state.request_id,
+                ApiError(
+                    "invalid_request",
+                    first["ctx"]["message"],
+                    where=where,
+                    what_to_do="알려 준 것을 고쳐서 다시 보내세요.",
+                    retry="after_fix",
+                ),
+            )
         return failure(request.state.request_id, _unreadable_request(where))
 
     @app.exception_handler(HTTPException)
@@ -194,11 +211,15 @@ def create_app() -> FastAPI:
                 "label": found.label,
                 "row_meaning": found.row_meaning,
                 "description": found.description,
+                "subject": found.subject,
+                "accepts_files": found.accepts_files,
                 "columns": [column.describe() for column in found.columns],
             },
         )
 
-    @app.post("/v1/query", summary="조회")
+    exact = APIRouter(route_class=query.ExactRoute)
+
+    @exact.post("/v1/query", summary="조회")
     async def run_query(
         request: Request, caller: AnyCaller, body: query.QueryRequest
     ) -> JSONResponse:
@@ -218,6 +239,8 @@ def create_app() -> FastAPI:
                 )
             )
         return success(request.state.request_id, data, notes)
+
+    app.include_router(exact)
 
     async def refuse_token(token: Token, name: str, where: str) -> NoReturn:
         """토큰의 답은 밖으로 나갈 수 있다. 내보내기로 정한 컬럼이 아직 없어 줄 것이 없다."""

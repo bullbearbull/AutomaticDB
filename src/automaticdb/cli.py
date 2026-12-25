@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
 import os
 import shutil
@@ -12,6 +13,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+import zoneinfo
 from pathlib import Path
 
 from automaticdb import __version__
@@ -33,6 +35,7 @@ def main(arguments: list[str] | None = None) -> int:
             "status": _status,
             "sample": _sample,
             "setup-code": _setup_code,
+            "number-key": _number_key,
             "setup-accounts": _setup_accounts,
         }[options.command]
         return handler(options)
@@ -57,6 +60,10 @@ def _parser() -> argparse.ArgumentParser:
     start.add_argument(
         "--workers", type=int, default=DEFAULT_WORKERS, help="웹 워커의 수. 기본값 %(default)s"
     )
+    start.add_argument(
+        "--timezone",
+        help="시각에 붙일 시간대. 예: Asia/Seoul. 적지 않으면 이 PC의 것을 쓴다",
+    )
     commands.add_parser("stop", parents=[home], help="끈다")
     commands.add_parser("status", parents=[home], help="돌고 있는지 본다")
     commands.add_parser("sample", parents=[home], help="지어낸 자료를 넣는다")
@@ -71,6 +78,10 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="동기화되는 패스키를 막아 두었어도 받는다. --recover와 함께 적는다",
     )
+    key = commands.add_parser(
+        "number-key", parents=[home], help="가린 번호를 여는 열쇠를 보여 준다. 따로 적어 둔다"
+    )
+    key.add_argument("--restore", action="store_true", help="적어 둔 열쇠를 되살린다")
     commands.add_parser("setup-accounts", help="전용 운영체제 계정을 만든다(리눅스, 관리자 권한)")
     return parser
 
@@ -81,8 +92,31 @@ def _start(options: argparse.Namespace) -> int:
 
     if not 1 <= options.port <= 65535 or not 1 <= options.workers <= 32:
         raise SetupError("포트는 1부터 65535까지, 워커는 1부터 32까지 고를 수 있습니다.")
-    serve(find_layout(options.home), options.port, options.workers)
+    timezone = options.timezone or _host_timezone()
+    if timezone is None:
+        print(
+            "이 PC의 시간대를 알 수 없어 UTC로 켭니다. --timezone으로 고를 수 있습니다.",
+            file=sys.stderr,
+        )
+        timezone = "UTC"
+    elif not _is_timezone(timezone):
+        raise SetupError(f"모르는 시간대입니다: {timezone}\nAsia/Seoul처럼 적으세요.")
+    serve(find_layout(options.home), options.port, options.workers, timezone)
     return 0
+
+
+def _host_timezone() -> str | None:
+    """이 PC에 정해 둔 시간대의 이름."""
+    chosen = os.environ.get("TZ", "").lstrip(":")
+    # `KST-9`처럼 지역의 이름이 아닌 것은 쓰지 않는다.
+    if _is_timezone(chosen):
+        return chosen
+    _, found, name = os.path.realpath("/etc/localtime").rpartition("/zoneinfo/")
+    return name if found and _is_timezone(name) else None
+
+
+def _is_timezone(name: str) -> bool:
+    return name in zoneinfo.available_timezones()
 
 
 def _stop(options: argparse.Namespace) -> int:
@@ -153,6 +187,23 @@ def _setup_code(options: argparse.Namespace) -> int:
     if ended == 0:
         print(f"이 PC의 브라우저에서 http://localhost:{record['port']} 을 열고 코드를 넣으세요.")
     return ended
+
+
+def _number_key(options: argparse.Namespace) -> int:
+    from automaticdb.keeper import number_key
+    from automaticdb.layout import find_layout
+    from automaticdb.supervisor import run_as, running
+
+    layout = find_layout(options.home)
+    if running(layout) is None:
+        raise SetupError("돌고 있지 않습니다. `automaticdb start`로 먼저 켜세요.")
+    text = ""
+    if options.restore:
+        # 터미널에 남지 않게 받는다.
+        text = getpass.getpass("적어 둔 열쇠: ") if sys.stdin.isatty() else sys.stdin.readline()
+    return run_as(
+        layout.keeper_account, number_key.command(layout, restore=options.restore), text_in=text
+    )
 
 
 def _setup_accounts(_options: argparse.Namespace) -> int:

@@ -8,6 +8,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from automaticdb.access.change import Change, Label
+from automaticdb.loading.plan import NewTable, SchemaChange
 
 #: 웹이 일감을 넣고 집행을 깨우는 통로.
 CHANNEL = "access_job"
@@ -30,6 +31,22 @@ Reason = Literal[
     "no_such_device",
     "last_device",
     "no_such_table",
+    "no_such_column",
+    "table_exists",
+    "column_exists",
+    "table_busy",
+    "subject_needed",
+    "subject_not_usable",
+    "no_such_number_system",
+    "values_do_not_fit",
+    "history_does_not_fit",
+    "type_not_changeable",
+    "column_in_use",
+    "column_has_values",
+    "relation_not_usable",
+    "hidden_too_recently",
+    "number_key_missing",
+    "no_such_row",
 ]
 
 
@@ -68,17 +85,43 @@ class ProposeChange(_Job):
 
 
 class ConfirmChange(_Job):
-    """기기의 답이 맞으면 적어 둔 변경을 한다. 토큰을 발급하는 것이면 그 해시를 쓴다."""
+    """기기의 답이 맞으면 적어 둔 변경을 한다.
+
+    토큰을 발급하는 것이면 그 해시를 쓰고, 가린 번호를 보는 것이면 답을 `answer_key`로 잠근다.
+    """
 
     kind: Literal["change.confirm"] = "change.confirm"
     account_id: int
     confirmation_id: UUID
     credential: dict[str, Any]
     token_hash: Bytes32
+    answer_key: Bytes32
+
+
+class CreateTable(_Job):
+    """사람이 확정한 새 표를 만든다. 같은 묶음이 다시 맡기면 이미 만든 것을 돌려준다."""
+
+    kind: Literal["table.create"] = "table.create"
+    account_id: int
+    batch_id: int
+    table: NewTable
+
+
+class ChangeSchema(_Job):
+    """사람이 확정한 대로 업무 표를 바꾼다."""
+
+    kind: Literal["schema.change"] = "schema.change"
+    account_id: int
+    change: SchemaChange
 
 
 Job = Annotated[
-    BeginRegistration | FinishRegistration | ProposeChange | ConfirmChange,
+    BeginRegistration
+    | FinishRegistration
+    | ProposeChange
+    | ConfirmChange
+    | CreateTable
+    | ChangeSchema,
     Field(discriminator="kind"),
 ]
 read_job: TypeAdapter[Job] = TypeAdapter(Job)

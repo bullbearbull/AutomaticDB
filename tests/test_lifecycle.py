@@ -13,6 +13,7 @@ import pytest
 from automaticdb.postgres import ACCESS_ROLE
 from tests.conftest import KEEPER, Server, as_account, wait_for
 from tests.device import Device
+from tests.loading import Load
 
 
 def _postgres_pid(server: Server) -> int:
@@ -156,7 +157,7 @@ def test_work_given_up_is_not_done_later(new_server: Callable[[], Server]) -> No
 def test_it_works_on_after_the_terminal_is_gone(new_server: Callable[[], Server]) -> None:
     server = new_server()
     reader, writer = os.pipe()
-    server.launch(writer)
+    server.launch(screen=writer)
     os.close(writer)
     wait_for(server.healthy, "켜기")
     os.close(reader)
@@ -186,6 +187,19 @@ _LOCAL = [
         marks=pytest.mark.skipif(not _has_ipv6(), reason="이 PC에 IPv6가 없다"),
     ),
 ]
+
+
+def test_the_time_zone_is_chosen(new_server: Callable[[], Server]) -> None:
+    server = new_server()
+    refused = server.command("start", "--timezone", "Seoul")
+    assert refused.returncode == 1
+    assert "모르는 시간대입니다" in refused.stderr
+    server.start("--timezone", "Asia/Seoul")
+    server.register()
+    text = "번호,때\n1,2026-12-24T00:00:00Z\n"
+    Load(server, text, "moments", new={"beonho": {"is_key": True}}).run()
+    assert server.rows(table="moments") == [["1", "2026-12-24T09:00:00+09:00"]]
+    server.stop()
 
 
 @pytest.mark.parametrize(("family", "address"), _LOCAL)

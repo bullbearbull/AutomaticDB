@@ -29,7 +29,9 @@ def test_every_other_address_needs_a_login(server: Server) -> None:
     seen = {(method, path) for path, item in described["paths"].items() for method in item}
     assert seen > _OPEN
     for method, path in seen - _OPEN:
-        status, answer, headers = server.send(path, {} if method == "post" else None)
+        status, answer, headers = server.send(
+            path, None if method == "get" else {}, method=method.upper()
+        )
         assert (status, answer["error"]["code"]) == (401, "not_authenticated"), path
         assert headers["WWW-Authenticate"] == "Bearer"
 

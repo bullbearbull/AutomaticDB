@@ -18,6 +18,8 @@ _STATUS = {
     "table_not_available": 404,
     "not_found": 404,
     "conflict": 409,
+    "needs_confirmation": 409,
+    "too_large": 413,
     "too_many_requests": 429,
     "internal_error": 500,
     "unavailable": 503,

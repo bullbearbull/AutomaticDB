@@ -45,14 +45,14 @@ def _run_as(account: str) -> dict[str, Any]:
     return {"user": entry.pw_uid, "group": entry.pw_gid, "extra_groups": []}
 
 
-def run_as(account: str, command: list[str], **environment: str) -> int:
-    """그 계정으로 명령을 끝까지 돌리고 끝난 값을 돌려준다."""
+def run_as(account: str, command: list[str], *, text_in: str = "") -> int:
+    """그 계정으로 명령을 끝까지 돌리고 끝난 값을 돌려준다. `text_in`은 표준 입력으로 준다."""
     try:
         return subprocess.run(
             command,
-            env=child_environment(**environment),
+            env=child_environment(),
             cwd="/",
-            stdin=subprocess.DEVNULL,
+            input=text_in.encode(),
             check=False,
             # 도중에 Ctrl+C를 눌러도 하던 일은 마친다. 반쯤 바꾼 채로 남지 않는다.
             start_new_session=True,
@@ -152,13 +152,14 @@ def _make_folders(layout: Layout) -> None:
             raise SetupError(f"관리자만 쓸 수 있는 폴더를 고르세요: {layout.home}")
     # 사용자 계정으로 돌 때는 다른 사용자가 소켓에도 닿지 못하게 한다. 전용 계정으로 돌 때는
     # 웹과 집행이 소켓에 닿아야 하고, 누가 붙는지는 PostgreSQL이 운영체제 계정을 보고 가린다.
-    for folder, mode in (
-        (layout.private, 0o700),
-        (layout.socket, 0o755 if layout.dedicated else 0o700),
+    for folder, account, mode in (
+        (layout.private, layout.db_account, 0o700),
+        (layout.socket, layout.db_account, 0o755 if layout.dedicated else 0o700),
+        (layout.keys, layout.keeper_account, 0o700),
     ):
         folder.mkdir(exist_ok=True)
         if os.geteuid() == 0:
-            entry = pwd.getpwnam(layout.db_account)
+            entry = pwd.getpwnam(account)
             os.chown(folder, entry.pw_uid, entry.pw_gid)
         folder.chmod(mode)
 
@@ -247,7 +248,7 @@ class _Stop:
         self.asked = True
 
 
-def serve(layout: Layout, port: int, workers: int) -> None:
+def serve(layout: Layout, port: int, workers: int, timezone: str) -> None:
     """끄라는 신호가 올 때까지 돈다."""
     binaries = find_binaries()
     _make_folders(layout)
@@ -258,13 +259,17 @@ def serve(layout: Layout, port: int, workers: int) -> None:
         _stop_leftover(layout, binaries)
         if run_as(layout.db_account, dbsetup.command(layout, binaries)) != 0:
             raise SetupError("DB를 준비하지 못했습니다. 위의 기록을 확인하세요.")
-        _look_after_all(layout, binaries, port, workers, stop)
+        _look_after_all(layout, binaries, port, workers, timezone, stop)
 
 
-def _look_after_all(layout: Layout, binaries: Path, port: int, workers: int, stop: _Stop) -> None:
+def _look_after_all(
+    layout: Layout, binaries: Path, port: int, workers: int, timezone: str, stop: _Stop
+) -> None:
     database = _Child(
         name="PostgreSQL",
-        command=server_command(binaries, layout, connections=web_connections(workers) + 10),
+        command=server_command(
+            binaries, layout, connections=web_connections(workers) + 10, timezone=timezone
+        ),
         account=layout.db_account,
         # 붙어 있는 것을 끊고 바로 끝낸다. 끝내지 못한 일은 되돌려진다.
         stop_signal=signal.SIGINT,
@@ -282,7 +287,14 @@ def _look_after_all(layout: Layout, binaries: Path, port: int, workers: int, sto
     )
     keeper = _Child(
         name="집행",
-        command=[sys.executable, "-m", "automaticdb.keeper", str(layout.socket), str(port)],
+        command=[
+            sys.executable,
+            "-m",
+            "automaticdb.keeper",
+            str(layout.socket),
+            str(port),
+            str(layout.keys),
+        ],
         account=layout.keeper_account,
         stop_signal=signal.SIGTERM,
     )

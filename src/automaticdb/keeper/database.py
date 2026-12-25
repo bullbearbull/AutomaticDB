@@ -8,8 +8,9 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 from automaticdb.access.job import Reason
+from automaticdb.access.permission import ROLES
 from automaticdb.layout import DATABASE
-from automaticdb.postgres import ACCESS_ROLE
+from automaticdb.postgres import ACCESS_ROLE, WRITER_ROLE
 from automaticdb.process import say
 
 
@@ -25,6 +26,22 @@ def connect(folder: str) -> psycopg.Connection:
     return psycopg.connect(
         host=folder, port=5432, dbname=DATABASE, user=ACCESS_ROLE, autocommit=True
     )
+
+
+def writer(conn: psycopg.Connection) -> psycopg.Connection:
+    """업무 표를 바꾸는 계정으로 같은 DB에 붙는다."""
+    return psycopg.connect(
+        host=conn.info.host, port=5432, dbname=DATABASE, user=WRITER_ROLE, autocommit=True
+    )
+
+
+def require(conn: psycopg.Connection, account_id: int, permission: str) -> None:
+    """이 사람이 지금 이 권한을 갖고 있는가."""
+    row = conn.execute(
+        "SELECT role FROM access.account WHERE account_id = %s AND active", [account_id]
+    ).fetchone()
+    if row is None or permission not in ROLES[row[0]]:
+        raise Refusal("not_allowed")
 
 
 def fetch_one(

@@ -6,6 +6,7 @@ license = "Apache-2.0"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = [
+    "cryptography>=47",
     "fastapi>=0.115",
     "psycopg[binary]>=3.2.10",
     "psycopg-pool>=3.2",
