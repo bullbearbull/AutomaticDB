@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import io
 import time
+import zipfile
 from typing import Any
 
 import pytest
@@ -111,6 +113,64 @@ def test_what_cannot_be_split_is_refused() -> None:
         look(f"이름,{'가' * 1001}\n가,1\n")
 
 
+def test_a_sep_line_names_the_delimiter() -> None:
+    # 엑셀이 구분 기호를 알리려고 첫 줄에 적는 표시.
+    body = "sep=;\r\n이름;값\r\n가;1\r\n"
+    assert read_text(body.encode()) == (body, "utf-8")
+    found = look(body)
+    assert (found["delimiter"], [c["title"] for c in found["columns"]]) == (";", ["이름", "값"])
+    file = open_csv(body.encode())
+    rows = list(read_rows(file, measure(file), drop_empty_tail=False, fill_short=False))
+    # 줄 번호는 원래 파일의 것이다.
+    assert [(row.line, row.cells) for row in rows] == [(3, ["가", "1"])]
+
+
+def test_a_chosen_delimiter_wins_over_the_sep_line() -> None:
+    file = open_csv("sep=;\r\n이름,값\r\n가,1\r\n".encode(), ",")
+    shape = measure(file)
+    assert (file.delimiter, shape.titles) == (",", ("이름", "값"))
+    rows = list(read_rows(file, shape, drop_empty_tail=False, fill_short=False))
+    assert [(row.line, row.cells) for row in rows] == [(3, ["가", "1"])]
+
+
+def test_a_column_named_sep_is_not_the_marker() -> None:
+    found = look("sep,값\n가,1\n나,2\n")
+    assert [c["title"] for c in found["columns"]] == ["sep", "값"]
+
+
+def test_a_ctrl_z_at_the_end_is_not_a_row() -> None:
+    assert read_text("이름,값\n가,1\n\x1a".encode()) == ("이름,값\n가,1\n", "utf-8")
+    assert read_text("이름,값\n가,1\x1a".encode()) == ("이름,값\n가,1", "utf-8")
+    found = look("이름,값\n가,1\n\x1a")
+    assert (found["rows"], found["misaligned"]["count"]) == (1, 0)
+    # 끝이 아니라 가운데 있는 것은 값의 일부로 남는다.
+    assert "\x1a" in read_text("이름,값\n가,1\x1a\n나,2\n".encode())[0]
+
+
+@pytest.mark.parametrize(
+    ("body", "what"),
+    [
+        (b"%PDF-1.7\n1 0 obj\n", "PDF 문서"),
+        (b"\x89PNG\r\n\x1a\n\x00\x00", "PNG 그림"),
+        (b"\xff\xd8\xff\xe0\x00\x10", "JPG 그림"),
+        (b"PK\x03\x04\x14\x00\x00\x00", "ZIP 압축"),
+        (b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", r"\.xls, 한글 \.hwp"),
+    ],
+)
+def test_a_disguised_file_is_refused_by_what_it_is(body: bytes, what: str) -> None:
+    with pytest.raises(UnusableFile, match=what):
+        open_csv(body)
+
+
+def test_an_excel_file_that_ends_in_csv_is_told() -> None:
+    # .xlsx는 xl/라는 이름이 든 ZIP이다. 풀어 보지 않고 첫 바이트만 본다.
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("xl/workbook.xml", "<workbook/>")
+    with pytest.raises(UnusableFile, match="xlsx"):
+        open_csv(buffer.getvalue())
+
+
 @pytest.mark.parametrize(
     ("kind", "good", "bad"),
     [
@@ -164,6 +224,28 @@ def test_codes_and_marked_numbers_stay_text() -> None:
     found = look('고객번호,우편번호,금액\n12,06234,"1,200원"\n13,12345,"3,000원"\n')
     assert [c["type"] for c in found["columns"]] == ["text", "text", "text"]
     assert found["columns"][2]["money"] == 2
+
+
+def test_money_shapes_that_were_missed_are_counted() -> None:
+    found = look(
+        '되돌림,외화,합계,원화\n"-₩1,234","￦1,234",1234원,"-1234원"\n"₩2,000",$5,456원,1.5원\n'
+    )
+    assert [c["money"] for c in found["columns"]] == [2, 2, 2, 2]
+    # 부호가 통화 기호 뒤에 오는 것도 금액이다.
+    found = look('이름,값\n가,"₩-1,234"\n나,"$ +1,234.50"\n')
+    assert found["columns"][1]["money"] == 2
+    # 연락처로 볼 수 있는 값은 금액으로 세지 않는다.
+    found = look("이름,값\n가,01012345678원\n나,010-1234-5678\n")
+    assert (found["columns"][1]["contacts"], found["columns"][1]["money"]) == (2, 0)
+    found = look("이름,값\n1234,2026-12-01\n010-1234-5678,3원색\n")
+    assert [c["money"] for c in found["columns"]] == [0, 0]
+
+
+def test_camel_case_code_titles_are_seen() -> None:
+    found = look("userId,productCode,orderNo\n123,456,789\n124,457,790\n")
+    assert [c["type"] for c in found["columns"]] == ["text", "text", "text"]
+    found = look("Paid,period,video,Encode\n1,2,3,4\n5,6,7,8\n")
+    assert [c["type"] for c in found["columns"]] == ["bigint", "bigint", "bigint", "bigint"]
 
 
 def test_a_column_without_repeats_is_told() -> None:
