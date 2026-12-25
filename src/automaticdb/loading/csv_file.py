@@ -8,14 +8,42 @@ from __future__ import annotations
 
 import csv
 import io
+import re
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from typing import Literal, NamedTuple
+from typing import Literal, NamedTuple, cast
 
 from automaticdb.loading import numbers
 
 Delimiter = Literal[",", "\t", ";", "|"]
 DELIMITERS: tuple[Delimiter, ...] = (",", "\t", ";", "|")
+
+#: 엑셀이 구분 기호를 알리려고 첫 줄에 적는 표시.
+_SEP_LINE = re.compile(r"sep=([,;\t|])")
+#: 사람이 실제로 올리는 바이너리 파일의 첫 바이트 표식. 내용을 풀어 보지 않고 여기서만 본다.
+_BINARIES: tuple[tuple[bytes, str, str], ...] = (
+    (
+        b"%PDF-",
+        "PDF 문서는 CSV로 읽을 수 없습니다.",
+        "문서 대신 표가 든 CSV 파일을 올리세요.",
+    ),
+    (
+        b"\x89PNG\r\n\x1a\n",
+        "PNG 그림은 CSV로 읽을 수 없습니다.",
+        "그림 대신 표가 든 CSV 파일을 올리세요.",
+    ),
+    (
+        b"\xff\xd8\xff",
+        "JPG 그림은 CSV로 읽을 수 없습니다.",
+        "그림 대신 표가 든 CSV 파일을 올리세요.",
+    ),
+    (
+        # 예전 엑셀, 한글, 워드 파일과 암호를 건 엑셀 파일의 첫 바이트가 모두 같다.
+        b"\xd0\xcf\x11\xe0",
+        "엑셀 .xls, 한글 .hwp, 워드 .doc 같은 문서나 암호를 건 엑셀 파일은 CSV로 읽을 수 없습니다.",
+        "표를 엑셀에서 'CSV UTF-8(쉼표로 분리)'로 저장해서 올리세요.",
+    ),
+)
 
 #: 구분 기호를 고를 때 보는 줄.
 _LOOK_LINES = 50
@@ -67,6 +95,8 @@ class CsvFile:
     text: str
     encoding: str
     delimiter: Delimiter
+    #: 첫 줄이 엑셀의 구분 기호 표시다. 행으로 세지 않는다.
+    sep_line: bool = False
     #: 모두 빈 줄. 읽으면서 센다.
     blank_lines: int = field(default=0, init=False)
 
@@ -76,8 +106,14 @@ class CsvFile:
         )
         self.blank_lines = 0
         line = 1
+        skipped = self.sep_line
         try:
             for cells in reader:
+                if skipped:
+                    # 표시 줄은 건너뛰되 줄 번호는 원래 파일의 것을 유지한다.
+                    skipped = False
+                    line = reader.line_num + 1
+                    continue
                 if any(cell.strip() for cell in cells):
                     yield Record(line, cells)
                 else:
@@ -104,7 +140,8 @@ class Shape:
 
 
 def read_text(body: bytes) -> tuple[str, str]:
-    """글자로 바꾼다. 어느 인코딩인지도 돌려준다."""
+    """글자로 바꾼다. 어느 인코딩인지도 돌려준다. 표가 아니라 그림·문서인 바이너리는 거절한다."""
+    _refuse_binary(body)
     wide = body.startswith((b"\xff\xfe", b"\xfe\xff"))
     choices = ["utf-16"] if wide else ["utf-8-sig", "cp949"]
     for encoding in choices:
@@ -114,6 +151,8 @@ def read_text(body: bytes) -> tuple[str, str]:
             continue
         if "\x00" in text:
             break
+        # 파일 맨 끝의 Ctrl-Z는 도스 시절의 끝 표시다. 마지막 글자로만 남아 있으면 행이 아니다.
+        text = text.removesuffix("\x1a")
         if not text.strip():
             raise UnusableFile("비어 있는 파일입니다.", "제목과 행이 든 파일을 올리세요.")
         return text, "utf-8" if encoding == "utf-8-sig" else encoding
@@ -123,19 +162,73 @@ def read_text(body: bytes) -> tuple[str, str]:
     )
 
 
+def _refuse_binary(body: bytes) -> None:
+    """표가 든 파일이 아닌 바이너리를 첫 바이트 표식으로 거절한다. 내용은 풀어 보지 않는다."""
+    if body.startswith(b"PK\x03\x04"):
+        # .xlsx는 xl/라는 이름이 든 ZIP이다.
+        if b"xl/" in body[:4096]:
+            raise UnusableFile(
+                "엑셀 .xlsx 파일은 CSV로 읽을 수 없습니다.",
+                "엑셀에서 'CSV UTF-8(쉼표로 분리)'로 저장해서 올리세요.",
+            )
+        raise UnusableFile(
+            "ZIP 압축 파일이나 워드 .docx, 한글 .hwpx 같은 문서는 CSV로 읽을 수 없습니다.",
+            "압축을 풀어 그 안의 CSV 파일을 올리거나, 문서의 표를 CSV로 저장해서 올리세요.",
+        )
+    for magic, message, what_to_do in _BINARIES:
+        if body.startswith(magic):
+            raise UnusableFile(message, what_to_do)
+
+
+def _sep_delimiter(text: str) -> Delimiter | None:
+    """첫 줄이 엑셀의 구분 기호 표시면 그 기호를 돌려준다."""
+    first = text.split("\n", 1)[0].rstrip("\r")
+    if (found := _SEP_LINE.fullmatch(first)) is not None:
+        return cast(Delimiter, found.group(1))
+    return None
+
+
+def _quotes_aligned(text: str, delimiter: Delimiter) -> bool:
+    """따옴표가 칸의 처음과 끝에만 있는가. 표본 끝의 열린 따옴표는 둔다."""
+    quoted = False
+    field_start = True
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if quoted:
+            if char == '"':
+                following = text[index + 1 : index + 2]
+                if following == '"':
+                    index += 2
+                    continue
+                if following and following not in (delimiter, "\r", "\n"):
+                    return False
+                quoted = False
+        elif char == '"':
+            if not field_start:
+                return False
+            quoted = True
+            field_start = False
+        else:
+            field_start = char in (delimiter, "\r", "\n")
+        index += 1
+    return True
+
+
 def _guess_delimiter(text: str) -> Delimiter:
-    """앞의 몇 줄에서 칸 수가 가장 고르게 많이 나오는 것을 고른다."""
+    """앞의 몇 줄에서 칸 수가 고르고 따옴표가 맞는 것을 고른다."""
     head = "".join(text.splitlines(keepends=True)[:_LOOK_LINES])
 
-    def score(delimiter: Delimiter) -> tuple[float, int]:
+    def score(delimiter: Delimiter) -> tuple[float, int, int]:
         widths = [
             len(cells)
             for cells in csv.reader(io.StringIO(head, newline=""), delimiter=delimiter)
             if cells
         ]
         if not widths or widths[0] < 2:
-            return 0.0, 0
-        return sum(w == widths[0] for w in widths) / len(widths), widths[0]
+            return 0.0, 0, 0
+        consistent = sum(w == widths[0] for w in widths) / len(widths)
+        return consistent, int(_quotes_aligned(head, delimiter)), widths[0]
 
     try:
         return max(DELIMITERS, key=score)
@@ -146,6 +239,10 @@ def _guess_delimiter(text: str) -> Delimiter:
 
 def open_csv(body: bytes, delimiter: Delimiter | None = None) -> CsvFile:
     text, encoding = read_text(body)
+    marker = _sep_delimiter(text)
+    if marker is not None:
+        # 표시가 알려 준 구분 기호를 쓰되, 부른 쪽이 정해 준 것이 이긴다.
+        return CsvFile(text, encoding, delimiter or marker, sep_line=True)
     return CsvFile(text, encoding, delimiter or _guess_delimiter(text[:1_000_000]))
 
 

@@ -221,9 +221,13 @@ function reading(job, found) {
 }
 
 const CODE = /번호|코드|사번|(^|[^a-z])(no|id|code)([^a-z]|$)/i;
+// userId처럼 대문자로 이어 붙인 Id, Code, No. video처럼 낱말 속에 든 id와 구별하려고
+// 이것만 대소문자를 구별해 따로 본다.
+const CODE_CAMEL = /[a-z](Id|ID|Code|CODE|No|NO)(?![a-z])/;
+const isCode = (title) => CODE.test(title) || CODE_CAMEL.test(title);
 
 function drawNew(job, found, systems) {
-  const key = found.columns.find((c) => c.unique && !c.replacement && CODE.test(c.title));
+  const key = found.columns.find((c) => c.unique && !c.replacement && isCode(c.title));
   const rows = found.columns.map((column) => {
     const asked = column.numbers.whole + column.numbers.inside > 0 && !column.replacement;
     const row = {
