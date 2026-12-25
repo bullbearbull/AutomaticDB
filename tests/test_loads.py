@@ -276,8 +276,9 @@ def test_unusable_files_are_told_why(server: Server, body: bytes, word: str) -> 
     assert word in answer["error"]["message"]
 
 
-def test_too_large_a_file_is_refused(server: Server) -> None:
-    status, answer = server.call("/v1/loads/inspect", b"a,b\n" + b"1,2\n" * 14_000_000)
+@pytest.mark.parametrize("rows", [14_000_000, 24_000_000])
+def test_too_large_a_file_is_refused(server: Server, rows: int) -> None:
+    status, answer = server.call("/v1/loads/inspect", b"a,b\n" + b"1,2\n" * rows)
     assert (status, answer["error"]["code"]) == (413, "too_large")
 
 

@@ -87,10 +87,18 @@ async def _read_body(request: Request) -> bytes:
         retry="after_fix",
     )
     body = bytearray()
+    received = 0
     async for part in request.stream():
-        body += part
-        if len(body) > MOST_BYTES:
+        received += len(part)
+        if received <= MOST_BYTES:
+            body += part
+            continue
+        # 보내는 중에 끊으면 까닭이 전해지지 않는다. 조금 넘은 것은 버리며 끝까지 받는다.
+        body.clear()
+        if received > MOST_BYTES * 2:
             raise too_large
+    if received > MOST_BYTES:
+        raise too_large
     return bytes(body)
 
 

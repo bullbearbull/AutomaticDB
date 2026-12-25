@@ -122,7 +122,7 @@ def csv(name: str, text: str) -> FilePayload:
     return {"name": name, "mimeType": "text/csv", "buffer": text.encode()}
 
 
-def test_a_file_goes_in_through_the_screen(screen: Screen) -> None:
+def test_a_file_goes_in_through_the_screen(screen: Screen, tmp_path: Path) -> None:
     page = screen.page
     start(screen)
     screen.button("표")
@@ -131,6 +131,12 @@ def test_a_file_goes_in_through_the_screen(screen: Screen) -> None:
     # 새 표를 만든다. 번호는 모두 지어낸 것이다.
     screen.button("넣기")
     expect(page.get_by_text("아직 넣은 것이 없습니다")).to_be_visible()
+    # 너무 큰 파일은 보내기 전에 까닭을 알린다.
+    large = tmp_path / "large.csv"
+    large.write_bytes(b"a,b\n" + b"1,2\n" * 14_000_000)
+    page.get_by_label("파일").set_input_files(large)
+    screen.button("파일 읽기")
+    expect(page.get_by_text("파일이 50MB를 넘습니다")).to_be_visible()
     text = (
         "사번,이름,주민등록번호,연락처,메모,입사일\n"
         "1,홍길동,900101-1234567,010-1234-5678,,2020-01-02\n"

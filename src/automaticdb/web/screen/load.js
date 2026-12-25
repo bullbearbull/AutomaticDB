@@ -57,6 +57,8 @@ const STOPS = {
     `파일에 없는 컬럼이 있습니다(${report.missing_columns.join(", ")}). 새로 들어오는 행은 그 칸이 빕니다.`,
 };
 const LOADED = { loaded: "들어 있음", rolled_back: "되돌림" };
+// 서버가 한 번에 받는 크기와 같다. 보내기 전에 알려 준다.
+const MOST_BYTES = 50 * 1024 * 1024;
 
 const count = (number) => Number(number).toLocaleString("ko-KR");
 const seals = (replacement) => Boolean(replacement) && replacement !== "keep";
@@ -88,6 +90,13 @@ async function showLoads(chosen = "") {
   // 맥은 한글 파일 이름을 자모로 풀어서 준다.
   const read = () => {
     const [one] = file.files;
+    if (one.size > MOST_BYTES) {
+      throw new ApiError({
+        code: "too_large",
+        message: "파일이 50MB를 넘습니다.",
+        what_to_do: "파일을 나누어 올리세요. 나눈 파일마다 제목 줄이 있어야 합니다.",
+      });
+    }
     return readFile({ file: one, name: one.name.normalize("NFC"), table: table.value || null, reading: {} });
   };
   frame(
