@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import os
+import random
 import signal
+import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
@@ -128,6 +130,148 @@ def test_undo_goes_from_the_last(server: Server) -> None:
     assert second.undo()[0] == 200
     assert first.undo()[0] == 200
     assert server.rows(table="layered") == []
+
+
+@pytest.mark.parametrize("mode", ["append", "upsert", "replace"])
+def test_undo_waits_for_a_later_file_with_the_same_rows(server: Server, mode: str) -> None:
+    table = f"same_{mode}"
+    first = orders(server, table)
+    first.run()
+    second = Load(server, ORDERS + "A-4,새것,1,2026-12-04\n", table, mode=mode)
+    second.run("too_many_wrong")
+    # 앞의 것만 되돌리면 뒤의 파일에도 있는 행이 사라진다.
+    assert problem(first.undo())[:2] == (409, "conflict")
+    assert len(server.rows(table=table)) == 4
+    assert second.undo()[0] == 200
+    assert first.undo()[0] == 200
+
+
+def test_replace_asks_before_deleting_the_wrong_rows(server: Server) -> None:
+    rows = [f"C-{n},이름{n},{n},2026-12-01\n" for n in range(1, 101)]
+    head = "발주번호,거래처,금액,발주일\n"
+    orders(server, "mostly_right", head + "".join(rows)).run()
+    rows[4] = "C-5,이름5,5,2026-13-01\n"
+    rows[5] = "C-6,이름6,6,2026-12-01,넘침\n"
+    load = Load(server, head + "".join(rows), "mostly_right", mode="replace")
+    assert load.open()[0] == 200
+    report = load.send()[1]["data"]["report"]
+    assert (report["deleted"], report["stops"]) == (2, ["wrong_and_deleted"])
+    assert problem(load.finish())[:2] == (409, "needs_confirmation")
+    assert load.finish("wrong_and_deleted")[0] == 200
+
+
+def test_a_column_may_have_the_name_used_inside(server: Server) -> None:
+    text = "번호,T,S\n1,3.5,가\n2,,나\n"
+    Load(server, text, "short_names", new={"beonho": KEY}).run()
+    before = server.rows(table="short_names")
+    load = Load(server, "번호,T,S\n1,1.5,다\n2,2,라\n", "short_names", mode="upsert")
+    assert load.run()["changed"] == 2
+    assert load.undo()[0] == 200
+    assert server.rows(table="short_names") == before
+
+
+def test_more_rows_than_shown_are_not_deleted(server: Server) -> None:
+    orders(server, "grown").run()
+    load = Load(server, "발주번호,거래처\nA-1,가나\n", "grown", mode="replace")
+    stops = ("too_many_deleted", "missing_columns")
+    assert load.open()[0] == 200
+    assert load.send()[1]["data"]["report"]["deleted"] == 2
+    Load(server, "발주번호,거래처\nB-1,새것\nB-2,새것\n", "grown").run()
+    # 두 행을 지운다고 보고 확인한 것이다.
+    assert problem(load.finish(*stops))[:2] == (409, "conflict")
+    assert len(server.rows(table="grown")) == 5
+    assert load.send()[1]["data"]["report"]["deleted"] == 4
+    assert load.finish(*stops)[0] == 200
+
+
+def test_repeated_titles_go_where_they_went(server: Server) -> None:
+    text = "번호,금액,금액,금액\n1,10,20,30\n"
+    first = Load(server, text, "doubled", new={"beonho": KEY})
+    plan = first.plan()
+    assert [c["label"] for c in plan["new_table"]["columns"]] == [
+        "번호",
+        "금액",
+        "금액 2",
+        "금액 3",
+    ]
+    # 셋째 금액은 넣지 않는다.
+    plan["columns"][3]["column"] = None
+    del plan["new_table"]["columns"][3]
+    first.batch_id = server.ask("/v1/loads", plan)["batch_id"]
+    assert first.send()[0] == 200
+    assert first.finish()[0] == 200
+    later = Load(server, text.replace("1,10", "2,11"), "doubled").inspect()["columns"]
+    assert [c["column"] for c in later] == ["beonho", "geumaek", "geumaek_2", None]
+    assert [c["skipped_before"] for c in later] == [False, False, False, True]
+    # 하나뿐이면 앞의 셋과 같은 열인지 알 수 없다. 이름이 같은 컬럼을 권한다.
+    single = Load(server, "번호,금액\n3,12\n", "doubled").inspect()["columns"]
+    assert [c["column"] for c in single] == ["beonho", "geumaek"]
+
+
+def test_a_long_title_is_cut_for_the_label(server: Server) -> None:
+    title = "지난 한 해 동안 이용한 서비스 가운데 가장 마음에 든 것은 무엇이었는지 " * 3
+    Load(server, f"번호,{title}\n1,가\n", "survey", new={"beonho": KEY}).run()
+    label = server.ask("/v1/tables/survey")["columns"][1]["label"]
+    assert title.startswith(label) and 50 < len(label) <= 60
+
+
+def test_leading_zeros_do_not_overwrite_another_row(server: Server) -> None:
+    Load(server, "순번,값\n7,가\n", "numbered", new={"sunbeon": {**KEY, "type": "bigint"}}).run()
+    load = Load(server, "순번,값\n007,나\n+8,다\n9,라\n", "numbered", mode="upsert")
+    assert load.run("too_many_wrong")["rejected"] == {"cast_error": 2}
+    assert server.rows(table="numbered") == [["7", "가"], ["9", "라"]]
+
+
+def test_the_widest_file_goes_in(server: Server) -> None:
+    head = ",".join(f"c{n}" for n in range(300))
+    load = Load(server, f"{head}\n{','.join(['가나다라마바사'] * 300)}\n", "widest", new={})
+    assert load.run()["added"] == 1
+
+
+def test_a_key_too_long_for_the_index_is_told_before(server: Server) -> None:
+    # 압축되지 않는 글자.
+    chars = random.Random(7).choices([chr(n) for n in range(0xAC00, 0xD7A3)], k=1300)
+    first, second, short = "".join(chars[:400]), "".join(chars[400:810]), "".join(chars[810:1200])
+    text = f"가,나,다\n{first},{second},1\n{first},{short},2\n"
+    load = Load(server, text, "long_key", new={"ga": KEY, "na": KEY})
+    assert load.run("too_many_wrong")["rejected"] == {"cast_error": 1}
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"action": "column.type", "type": "bigint"},
+        {"action": "column.replacement", "replacement": "other"},
+    ],
+)
+def test_a_changed_column_is_checked_again(server: Server, change: dict[str, Any]) -> None:
+    table = change["action"].replace(".", "_")
+    subject = {"answer": "no_column"}
+    Load(server, "번호,비고\n1,\n", table, new={"beonho": KEY}, subject=subject).run()
+    load = Load(server, "번호,비고\n2,007\n", table)
+    assert load.open()[0] == 200
+    assert load.send()[0] == 200
+    server.ask("/v1/changes", {**change, "table": table, "column": "bigo"})
+    assert problem(load.finish())[:2] == (409, "conflict")
+    assert server.rows(table=table) == [["1", None]]
+    # 다시 검사하면 새 설정대로 본다.
+    assert load.send()[0] == 200
+    status, _ = load.finish("too_many_wrong")
+    if "type" in change:
+        assert (status, server.rows(table=table)) == (400, [["1", None]])
+    else:
+        assert (status, server.rows(table=table)[1]) == (200, ["2", "[가림]"])
+
+
+def test_a_column_that_took_another_name_is_checked_again(server: Server) -> None:
+    orders(server, "swapped_names", "발주번호,갑,을\nA-1,가,나\n").run()
+    load = Load(server, "발주번호,갑\nA-2,다\n", "swapped_names")
+    assert load.open()[0] == 200
+    assert load.send()[0] == 200
+    for old, new in (("gap", "rest"), ("eul", "gap")):
+        change = {"action": "column.rename", "table": "swapped_names", "column": old, "to": new}
+        server.ask("/v1/changes", change)
+    assert problem(load.finish())[:2] == (409, "conflict")
 
 
 def test_wrong_rows_are_kept_out_and_told_by_line(server: Server) -> None:
@@ -288,6 +432,19 @@ def test_another_file_cannot_take_the_place(server: Server) -> None:
     load.text = ORDERS.replace("가나", "다른")
     assert problem(load.send())[:2] == (409, "conflict")
     assert problem(load.finish())[:2] == (409, "conflict")
+
+
+def test_checking_does_not_wait_for_another_big_file(server: Server) -> None:
+    load = orders(server, "beside")
+    assert load.open()[0] == 200
+    hold = "LOCK TABLE load.staged_row IN SHARE UPDATE EXCLUSIVE MODE; PERFORM pg_sleep(4)"
+    with ThreadPoolExecutor() as threads:
+        held = threads.submit(as_account, server, WEB, "loader", f"DO $$ BEGIN {hold}; END $$")
+        time.sleep(1.5)
+        started = time.monotonic()
+        assert load.send()[0] == 200
+        assert time.monotonic() - started < 2
+        assert held.result().returncode == 0
 
 
 def test_the_same_file_from_two_places_goes_in_once(server: Server) -> None:

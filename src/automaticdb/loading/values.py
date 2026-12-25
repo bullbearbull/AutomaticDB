@@ -1,7 +1,7 @@
 """글자로 받은 값이 타입에 들어가는가.
 
-PostgreSQL에 맡기지 않고 먼저 본다. PostgreSQL은 소수를 말없이 반올림하고, 날짜에 붙은 시각을
-말없이 버리고, `today`나 `NaN`도 값으로 받는다.
+PostgreSQL에 맡기지 않고 먼저 본다. PostgreSQL은 소수를 말없이 반올림하고, 날짜에 붙은 시각과
+앞자리 0을 말없이 버리고, `today`나 `NaN`도 값으로 받는다.
 """
 
 from __future__ import annotations
@@ -25,9 +25,10 @@ FROM_DATABASE: dict[str, ColumnType] = {
     "boolean": "boolean",
 }
 
-# 숫자는 `[0-9]`로 찾는다. `\d`는 전각 숫자와 다른 문자의 숫자도 받는다.
-_INTEGER = re.compile(r"[+-]?[0-9]{1,30}")
-_NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)")
+# 숫자는 `[0-9]`로 찾는다. `\d`는 전각 숫자와 다른 문자의 숫자도 받는다. 앞의 `+`와 0은 떼면
+# 다른 값이 되므로(전화번호, 우편번호) 숫자로 보지 않는다.
+_INTEGER = re.compile(r"-?(?:0|[1-9][0-9]{0,29})")
+_NUMBER = re.compile(r"-?(?:(?:0|[1-9][0-9]*)(?:\.[0-9]*)?|\.[0-9]+)")
 _DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _TIME = re.compile(
     r"([0-9]{4}-[0-9]{2}-[0-9]{2})[T ]([0-9]{2}:[0-9]{2}(?::[0-9]{2})?)(?:\.[0-9]{1,6})?"
@@ -93,9 +94,6 @@ def tidy(text: str, kind: ColumnType) -> str | None:
     return text or None
 
 
-#: 앞의 0을 떼면 다른 값이 되는 것(우편번호, 전화번호).
-_LEADING_ZERO = re.compile(r"[+-]?0[0-9]+")
-
 #: 넘겨받은 값이 모두 들어가는 것 가운데 앞의 것을 고른다.
 _GUESSES: tuple[ColumnType, ...] = (
     "boolean",
@@ -116,13 +114,7 @@ class Guess:
     def see(self, text: str) -> None:
         if not self._left:
             return
-        text = text.strip()
-        zero = _LEADING_ZERO.match(text) is not None
-        self._left = [
-            kind
-            for kind in self._left
-            if fits(text, kind) and not (zero and kind in ("bigint", "numeric"))
-        ]
+        self._left = [kind for kind in self._left if fits(text.strip(), kind)]
 
     def answer(self, *, seen: int) -> ColumnType:
         return self._left[0] if self._left and seen else "text"

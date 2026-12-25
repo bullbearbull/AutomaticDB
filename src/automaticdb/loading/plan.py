@@ -11,8 +11,8 @@ from pydantic import AfterValidator, Field, TypeAdapter, model_validator
 from pydantic_core import PydanticCustomError
 
 from automaticdb.access.change import NO_NUL, Label, Name, Strict
-from automaticdb.loading.csv_file import MOST_COLUMNS, Delimiter
-from automaticdb.loading.numbers import WHOLE, Replacement
+from automaticdb.loading.csv_file import LONGEST_TITLE, MOST_COLUMNS, Delimiter
+from automaticdb.loading.numbers import WHOLE, Replacement, look
 from automaticdb.loading.values import ColumnType
 
 #: 규칙에 맞지 않는 표라는 오류. 문구를 그대로 보여 준다.
@@ -148,12 +148,20 @@ class Reading(Strict):
     fill_short: bool = False
 
 
+def _is_title(text: str) -> str:
+    if look(text) is not None:
+        raise bad_table("제목에 주민등록번호나 카드번호 같은 모양이 있습니다. 첫 줄을 확인하세요.")
+    return text
+
+
 class FileColumn(Strict):
     """파일의 열 하나를 넣을 곳."""
 
     index: Annotated[int, Field(ge=0, lt=MOST_COLUMNS)]
     #: 파일에 적힌 제목. 다음 파일의 열을 이것으로 맞춘다.
-    title: Annotated[str, Field(max_length=1000, pattern=NO_NUL)]
+    title: Annotated[
+        str, Field(max_length=LONGEST_TITLE, pattern=NO_NUL), AfterValidator(_is_title)
+    ]
     #: 비어 있으면 넣지 않는다.
     column: Name | None
 

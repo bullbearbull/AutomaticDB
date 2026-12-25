@@ -52,6 +52,8 @@ const WRONG = {
 const STOPS = {
   too_many_wrong: () => "틀린 행이 5%를 넘습니다. 그 행을 빼고 넣습니다.",
   too_many_superseded: () => "키는 같은데 값이 다른 행이 5%를 넘습니다. 마지막에 나온 행만 넣습니다.",
+  wrong_and_deleted: (report) =>
+    `넣지 않는 행이 ${count(wrongRows(report))}개 있습니다. 표에 이미 있던 행이면, 파일에 있어도 표에서 지워집니다.`,
   too_many_deleted: (report) => `표에 있던 행의 20%가 넘는 ${count(report.deleted)}행을 지웁니다.`,
   missing_columns: (report) =>
     `파일에 없는 컬럼이 있습니다(${report.missing_columns.join(", ")}). 새로 들어오는 행은 그 칸이 빕니다.`,
@@ -227,7 +229,7 @@ function drawNew(job, found, systems) {
     const row = {
       column,
       take: make("input", { type: "checkbox", checked: column.filled > 0, "aria-label": `${column.title} 넣기` }),
-      label: make("input", { value: column.title, maxLength: 60, "aria-label": `${column.title} 이름` }),
+      label: make("input", { value: column.label, maxLength: 60, "aria-label": `${column.title} 이름` }),
       name: make("input", { value: column.name, maxLength: 63, spellcheck: false, "aria-label": `${column.title} DB 이름` }),
       type: choice(TYPES, column.type, { "aria-label": `${column.title} 타입` }),
       key: make("input", { type: "checkbox", checked: column === key, "aria-label": `${column.title} 키` }),
@@ -385,9 +387,9 @@ function drawInto(job, found, target) {
     if (left) return tell(`'${left.column.title}' 열에 번호 모양이 있습니다. 어떻게 할지 고르세요.`, true);
     for (const row of rows) {
       if (row.into.value === "+") {
-        const { name, title, type } = row.column;
+        const { name, label, type } = row.column;
         const replacement = row.hide.value || null;
-        const made = { name, label: title || name, type: seals(replacement) ? "text" : type, replacement };
+        const made = { name, label: label || name, type: seals(replacement) ? "text" : type, replacement };
         await call("/v1/changes", { action: "column.add", table: target.name, new: made });
         // 뒤에서 멈춰 다시 눌러도 두 번 더하지 않는다.
         known.set(name, made);
@@ -434,6 +436,7 @@ function drawInto(job, found, target) {
         ]),
       ),
       field("넣는 방법", mode),
+      admin ? make("p", { className: "quiet" }, "새 컬럼은 '검사하기'를 누를 때 표에 더합니다. 넣지 않고 그만두어도 남습니다.") : null,
       make("button", { type: "submit", className: "main" }, "검사하기"),
     ),
   );
@@ -442,11 +445,15 @@ function drawInto(job, found, target) {
 // ---------- 검사하고 넣기 ----------
 
 async function check(job, plan) {
-  tell("검사하는 중입니다.");
   const { batch_id } = (await call("/v1/loads", plan)).data;
+  await sendRows(job, plan, batch_id);
+}
+
+async function sendRows(job, plan, batch_id) {
+  tell("검사하는 중입니다.");
   const { report } = (await call(`/v1/loads/${batch_id}/rows`, job.file, "PUT")).data;
   tell("");
-  await drawCheck(batch_id, report, plan);
+  await drawCheck(job, plan, batch_id, report);
 }
 
 function reportList(report) {
@@ -472,10 +479,12 @@ function reportList(report) {
 async function rejectedList(batch_id, report) {
   if (!wrongRows(report) && !report.superseded) return null;
   const { rejected_rows } = (await call(`/v1/loads/${batch_id}`)).data;
+  const total = wrongRows(report) + report.superseded;
+  const shown = rejected_rows.length < total ? ` 가운데 처음 ${count(rejected_rows.length)}개` : "";
   return make(
     "details",
     {},
-    make("summary", {}, `넣지 않는 행의 줄 번호 ${count(rejected_rows.length)}개`),
+    make("summary", {}, `넣지 않는 행의 줄 번호 ${count(total)}개${shown}`),
     grid(
       ["파일의 줄", "까닭", "컬럼"],
       rejected_rows.map((row) => [row.line, WRONG[row.error] || row.error, row.column || "-"]),
@@ -483,7 +492,7 @@ async function rejectedList(batch_id, report) {
   );
 }
 
-async function drawCheck(batch_id, report, plan) {
+async function drawCheck(job, plan, batch_id, report) {
   const accepted = report.stops.map((stop) => make("input", { type: "checkbox", value: stop }));
   const total = report.added + report.changed + report.unchanged;
   const load = make("button", { type: "submit", className: "main" }, "넣기");
@@ -506,7 +515,7 @@ async function drawCheck(batch_id, report, plan) {
     make("h1", {}, "검사한 결과"),
     make("p", { className: "quiet" }, plan.new_table
         ? `${plan.source.name}: 아직 표를 만들지 않았습니다. 넣기를 누르면 ${plan.table} 표를 만들고 넣습니다.`
-        : `${plan.source.name}: 아직 넣지 않았습니다. ${plan.table} 표는 그대로입니다.`),
+        : `${plan.source.name}: 아직 넣지 않았습니다. ${plan.table} 표의 행은 그대로입니다.`),
     reportList(report),
     report.missing_columns.length
       ? make("p", { className: "quiet" }, `이 파일에 없는 컬럼: ${report.missing_columns.join(", ")}`)
@@ -525,6 +534,8 @@ async function drawCheck(batch_id, report, plan) {
       { onsubmit: send },
       ...accepted.map((box) => make("label", { className: "notice block" }, box, ` ${STOPS[box.value](report)}`)),
       load,
+      " ",
+      button("다시 검사하기", () => sendRows(job, plan, batch_id)),
       " ",
       button("그만두기", showLoads),
     ),

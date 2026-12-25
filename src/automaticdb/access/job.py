@@ -39,6 +39,7 @@ Reason = Literal[
     "subject_not_usable",
     "no_such_number_system",
     "values_do_not_fit",
+    "history_does_not_fit",
     "type_not_changeable",
     "column_in_use",
     "column_has_values",

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 import pytest
@@ -54,6 +55,22 @@ def test_quotes_and_line_breaks_inside_a_cell() -> None:
     assert [(row.line, row.cells[1]) for row in rows] == [(2, "첫\n둘"), (4, "x")]
 
 
+def test_a_long_cell_does_not_hold_the_reader() -> None:
+    started = time.monotonic()
+    found = look(f"이름,메모\n가,{'x' * 200_000}\n나,a@example.com\n")
+    assert time.monotonic() - started < 2
+    assert found["columns"][1]["contacts"] == 1
+
+
+@pytest.mark.parametrize(
+    "header", ["A1,홍길동,900101-1234567", "A1,홍길동,010-1234-5678", "A1,a@example.com,1"]
+)
+def test_a_file_without_titles_is_not_taken(header: str) -> None:
+    with pytest.raises(UnusableFile) as caught:
+        look(f"{header}\nA2,김철수,1\n")
+    assert not any(cell in str(vars(caught.value)) for cell in header.split(","))
+
+
 def test_a_very_long_cell_is_kept() -> None:
     file = open_csv(f"이름,메모\n가,{'글' * 300_000}\n".encode())
     [row] = read_rows(file, measure(file), drop_empty_tail=False, fill_short=False)
@@ -88,8 +105,10 @@ def test_empty_columns_at_the_end_are_not_columns() -> None:
 def test_what_cannot_be_split_is_refused() -> None:
     with pytest.raises(UnusableFile, match="3번째 줄"):
         look('이름,값\n가,1\n"나,2\n다,3\n')
-    with pytest.raises(UnusableFile, match="500개"):
-        look(",".join(f"c{n}" for n in range(501)) + "\n")
+    with pytest.raises(UnusableFile, match="300개"):
+        look(",".join(f"c{n}" for n in range(301)) + "\n")
+    with pytest.raises(UnusableFile, match="1,000자"):
+        look(f"이름,{'가' * 1001}\n가,1\n")
 
 
 @pytest.mark.parametrize(
@@ -98,9 +117,13 @@ def test_what_cannot_be_split_is_refused() -> None:
         (
             "bigint",
             ["0", "-12", "9223372036854775807"],
-            ["1.0", "9223372036854775808", "1,000", "１"],
+            ["1.0", "9223372036854775808", "1,000", "１", "007", "+5", "-01"],
         ),
-        ("numeric", ["1.50", ".5", "-3", "12345678901234567890.123"], ["NaN", "1e5", "1,000", ""]),
+        (
+            "numeric",
+            ["1.50", ".5", "0.5", "-3", "12345678901234567890.123"],
+            ["NaN", "1e5", "1,000", "", "00.5", "+1.5"],
+        ),
         ("date", ["2026-02-28"], ["2026-02-29", "today", "2026-2-1", "2026-12-01 09:00"]),
         ("timestamp", ["2026-12-01 09:00", "2026-12-01T09:00:00.5"], ["2026-12-01", "now"]),
         ("timestamp", [], ["2026-12-01 09:00+09:00", "2026-12-01 25:00", "2026-12-01 09:00.5"]),
@@ -122,6 +145,7 @@ def test_values_fit_only_when_nothing_is_lost(
         (["1", "2.5"], "numeric"),
         # 앞의 0이 뜻을 갖는다.
         (["06234", "12345"], "text"),
+        (["+821012345678"], "text"),
         (["2026-12-01", "2026-12-02"], "date"),
         (["2026-12-01 09:00", "2026-12-01 10:00"], "timestamp"),
         (["true", "false"], "boolean"),

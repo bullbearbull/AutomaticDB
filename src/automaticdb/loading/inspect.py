@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from automaticdb.loading import numbers
-from automaticdb.loading.csv_file import CsvFile, Misfit, Shape, measure, read_rows
+from automaticdb.loading.csv_file import CsvFile, Misfit, Shape, measure, no_titles, read_rows
 from automaticdb.loading.values import ColumnType, Guess
 
 _SAMPLES = 3
@@ -25,6 +25,12 @@ _CONTACT = re.compile(
     r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"
     r"|(?<![0-9-])0[0-9]{1,2}[-. ]?[0-9]{3,4}[-. ]?[0-9]{4}(?![0-9-])"
 )
+#: 연락처는 칸의 앞쪽에서만 찾는다. 긴 칸을 끝까지 보면 길이의 제곱만큼 느려진다.
+_CONTACT_WITHIN = 200
+
+
+def _has_contact(text: str) -> bool:
+    return _CONTACT.search(text, 0, _CONTACT_WITHIN) is not None
 
 
 def show(text: str) -> str:
@@ -62,7 +68,7 @@ class _ColumnLook:
             self.found[kind] += 1
             self.found_line = self.found_line or line
         elif len(plain) >= 6:
-            if _CONTACT.search(plain):
+            if _has_contact(plain):
                 self.contacts += 1
             elif _MONEY.fullmatch(plain):
                 self.money += 1
@@ -94,6 +100,8 @@ class _ColumnLook:
 
 def inspect(file: CsvFile, *, drop_empty_tail: bool, fill_short: bool) -> dict[str, Any]:
     shape = measure(file)
+    if any(_has_contact(title) for title in shape.titles):
+        raise no_titles()
     columns = [_ColumnLook(title) for title in shape.titles]
     misfits: Counter[Misfit] = Counter()
     lines: list[int] = []

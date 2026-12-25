@@ -64,7 +64,7 @@ class Load:
                 "columns": [
                     {
                         "name": c["name"],
-                        "label": c["title"],
+                        "label": c["label"],
                         "type": c["type"],
                         "replacement": c["replacement"],
                         **self.new.get(c["name"], {}),

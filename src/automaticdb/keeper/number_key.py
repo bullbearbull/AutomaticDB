@@ -7,7 +7,6 @@
 from __future__ import annotations
 
 import base64
-import binascii
 import os
 import sys
 from pathlib import Path
@@ -94,7 +93,8 @@ def _unspell(text: str) -> bytes | None:
     plain = "".join(char for char in text.upper() if char.isalnum())
     try:
         private = base64.b32decode(plain + "=" * (-len(plain) % 8))
-    except binascii.Error:
+    except ValueError:
+        # 한글 자판인 채로 친 것도 여기로 온다.
         return None
     return private if len(private) == _BYTES else None
 

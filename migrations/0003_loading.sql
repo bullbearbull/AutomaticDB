@@ -94,8 +94,11 @@ CREATE TABLE load.batch (
     mode           text NOT NULL CHECK (mode IN ('append', 'upsert', 'replace')),
     -- 사람이 확정한 것. 파일을 어떻게 읽고 어느 열을 어디에 넣는가.
     plan           jsonb NOT NULL,
-    -- 넣은 파일의 제목마다 컬럼의 번호. 넣지 않은 열은 비어 있다. 다음 파일의 열을 이것으로 맞춘다.
-    titles         jsonb NOT NULL DEFAULT '{}',
+    -- 검사할 때의 컬럼들. 넣을 때 다르면 다시 검사한다.
+    checked_as     jsonb,
+    -- 넣은 파일의 열마다 [제목, 그 제목의 몇 번째, 모두 몇 개, 컬럼의 번호]. 넣지 않은 열은 번호가
+    -- 비어 있다. 다음 파일의 열을 이것으로 맞춘다.
+    titles         jsonb NOT NULL DEFAULT '[]',
     -- open은 알리기만 했고, staged는 행을 받아 검사했다.
     status         text NOT NULL DEFAULT 'open'
                    CHECK (status IN ('open', 'staged', 'loaded', 'rolled_back')),

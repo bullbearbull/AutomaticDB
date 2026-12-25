@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+from collections import Counter
 from collections.abc import Iterator
 from datetime import datetime
 from typing import Annotated, Any, Literal
@@ -54,7 +55,13 @@ _GONE_SHARE = 0.2
 _REJECTED_SHOWN = 1000
 _LISTED = 200
 
-Stop = Literal["too_many_wrong", "too_many_superseded", "too_many_deleted", "missing_columns"]
+Stop = Literal[
+    "too_many_wrong",
+    "too_many_superseded",
+    "too_many_deleted",
+    "wrong_and_deleted",
+    "missing_columns",
+]
 
 #: 큰 파일을 여럿이 함께 읽으면 메모리가 모자랄 수 있다. 워커마다 하나씩 읽는다.
 _one_file = asyncio.Semaphore(1)
@@ -65,7 +72,7 @@ BatchId = Annotated[int, Field(ge=1, le=2**63 - 1)]
 class Acceptance(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     #: 알고도 넣기로 한 것.
-    accept: Annotated[list[Stop], Field(max_length=4)] = []
+    accept: Annotated[list[Stop], Field(max_length=5)] = []
 
 
 def _conflict(message: str, what_to_do: str, where: str | None = None) -> ApiError:
@@ -165,24 +172,28 @@ async def _propose(
     for column in columns:
         column["name"] = propose_name(column["title"], taken, f"column_{column['index'] + 1}")
         taken.add(column["name"])
+    places = _places([column["title"] for column in columns])
+    for column, (title, nth, _) in zip(columns, places, strict=True):
+        column["label"] = _label(f"{title} {nth}" if title and nth > 1 else title)
     if target is not None:
         before = await _titles_before(conn, target.table_id)
+        labels = Counter(c.label for c in target.columns)
         known = {c.name: c.name for c in target.columns}
-        known |= {c.label: c.name for c in target.columns}
-        known |= {title: name for title, name in before.items() if name is not None}
+        known |= {c.label: c.name for c in target.columns if labels[c.label] == 1}
         free = {c.name for c in target.columns if not c.generated}
-        for column in columns:
-            title = column["title"]
-            chosen = None if title in before and before[title] is None else known.get(title)
+        for column, place in zip(columns, places, strict=True):
+            title, _, of = place
+            # 제목이 겹치면 이름만으로는 어느 것인지 알 수 없다.
+            chosen = before[place] if place in before else known.get(title) if of == 1 else None
             column["column"] = chosen if chosen in free else None
             # 전에 넣지 않기로 한 열이면 다시 묻지 않아도 된다.
-            column["skipped_before"] = title in before and before[title] is None
+            column["skipped_before"] = place in before and before[place] is None
             free.discard(chosen or "")
         return
     names = await conn.execute("SELECT name FROM catalog.table_entry")
     used = {row[0] for row in await names.fetchall()}
     stem = name.rsplit(".", 1)[0]
-    found["new_table"] = {"name": propose_name(stem, used, "table_1"), "label": stem[:60].strip()}
+    found["new_table"] = {"name": propose_name(stem, used, "table_1"), "label": _label(stem)}
     titles = [column["title"] for column in columns if column["title"]]
     cursor = await conn.execute(
         """
@@ -200,22 +211,42 @@ async def _propose(
     ]
 
 
-async def _titles_before(conn: psycopg.AsyncConnection, table_id: int) -> dict[str, str | None]:
-    """전에 넣은 파일의 제목마다, 넣은 컬럼의 지금 이름. 넣지 않은 열은 비어 있다."""
+def _label(text: str) -> str:
+    """권하는 이름. 긴 제목은 이름이 받는 길이로 자른다."""
+    return text[:60].strip()
+
+
+#: 제목, 같은 제목 가운데 몇 번째인가, 같은 제목이 모두 몇인가.
+_Place = tuple[str, int, int]
+
+
+def _places(titles: list[str]) -> list[_Place]:
+    of = Counter(titles)
+    seen: Counter[str] = Counter()
+    places = []
+    for title in titles:
+        seen[title] += 1
+        places.append((title, seen[title], of[title]))
+    return places
+
+
+async def _titles_before(conn: psycopg.AsyncConnection, table_id: int) -> dict[_Place, str | None]:
+    """전에 넣은 파일의 열마다, 넣은 컬럼의 지금 이름. 넣지 않은 열은 비어 있다."""
     cursor = await conn.execute(
         """
-        SELECT DISTINCT ON (one.key) one.key, one.value IS NULL, e.name
-        FROM load.batch b CROSS JOIN jsonb_each_text(b.titles) one
+        SELECT DISTINCT ON (one ->> 0, one -> 1, one -> 2)
+               one ->> 0, (one ->> 1)::int, (one ->> 2)::int, one ->> 3 IS NULL, e.name
+        FROM load.batch b CROSS JOIN jsonb_array_elements(b.titles) one
         LEFT JOIN catalog.column_entry e
-            ON e.column_id = one.value::bigint AND e.hidden_at IS NULL
+            ON e.column_id = (one ->> 3)::bigint AND e.hidden_at IS NULL
         WHERE b.table_id = %s AND b.status = 'loaded'
-        ORDER BY one.key, b.load_order DESC
+        ORDER BY one ->> 0, one -> 1, one -> 2, b.load_order DESC
         """,
         [table_id],
     )
     return {
-        title: name
-        for title, skipped, name in await cursor.fetchall()
+        (title, nth, of): name
+        for title, nth, of, skipped, name in await cursor.fetchall()
         # 넣은 컬럼이 숨겨졌거나 지워졌으면 모르는 제목으로 본다.
         if skipped or name is not None
     }
@@ -378,7 +409,8 @@ async def _read_batch(
         """
         SELECT b.batch_id, b.account_id, a.name AS by, b.table_id,
                coalesce(t.name, b.table_name) AS table, t.label AS table_label,
-               b.source_name, b.source_sha256 AS sha256, b.mode, b.plan, b.status, b.report,
+               b.source_name, b.source_sha256 AS sha256, b.mode, b.plan, b.checked_as,
+               b.status, b.report,
                b.created_at, b.loaded_at, b.rolled_back_at
         FROM load.batch b JOIN access.account a USING (account_id)
         LEFT JOIN catalog.table_entry t USING (table_id)
@@ -470,10 +502,24 @@ async def send_rows(request: Request, person: LoggedIn, batch_id: BatchId) -> JS
             report = await _examine(conn, batch_id, plan, table, filled, rows_read=shape.rows)
             report["blank_lines"] = file.blank_lines
             await conn.execute(
-                "UPDATE load.batch SET status = 'staged', report = %s WHERE batch_id = %s",
-                [Jsonb(report), batch_id],
+                "UPDATE load.batch SET status = 'staged', report = %s, checked_as = %s"
+                " WHERE batch_id = %s",
+                [Jsonb(report), Jsonb(_as_checked(filled)), batch_id],
             )
     return success(request.state.request_id, {"batch_id": batch_id, "report": report})
+
+
+def _as_checked(filled: list[Column]) -> list[list[Any]]:
+    """대기 표의 값을 만들 때 쓴 규칙. 번호를 어떻게 가렸는지와 어느 타입으로 봤는지."""
+    return [[c.column_id, c.name, c.type, c.replacement, c.is_key, c.required] for c in filled]
+
+
+def _still_as_checked(filled: list[Column], before: list[list[Any]]) -> bool:
+    now = _as_checked(filled)
+    if all(column_id == 0 for column_id, *_ in before):
+        # 새 표는 검사할 때 아직 없어 컬럼의 번호가 없다.
+        now = [[0, *rest] for _, *rest in now]
+    return now == before
 
 
 def _open(body: bytes, plan: LoadPlan) -> tuple[CsvFile, Shape]:
@@ -502,8 +548,8 @@ async def _stage(
         while (chunk := await asyncio.to_thread(next, chunks, None)) is not None:
             for row in chunk:
                 await copy.write_row((batch_id, *row))
-    # 견줄 때 쓸 방법을 고르게 한다.
-    await conn.execute("ANALYZE load.staged_row")
+    # 견줄 때 쓸 방법을 고르게 한다. 다른 큰 파일도 검사하는 중이면 기다리지 않고 넘어간다.
+    await conn.execute("ANALYZE (SKIP_LOCKED) load.staged_row")
 
 
 async def _count(conn: psycopg.AsyncConnection, statement: sql.Composed) -> tuple[int, ...]:
@@ -563,6 +609,9 @@ async def _examine(
         stops.append("too_many_superseded")
     if plan.mode == "replace" and gone > there * _GONE_SHARE:
         stops.append("too_many_deleted")
+    # 틀린 행이 표에 이미 있던 행인지는 알 수 없다. 그랬다면 파일에 있는데도 지워진다.
+    if plan.mode == "replace" and gone and rejected:
+        stops.append("wrong_and_deleted")
     if plan.mode == "replace" and missing and there:
         stops.append("missing_columns")
     return {
@@ -614,6 +663,11 @@ async def finish(
         raise _conflict(
             "같은 파일이 방금 다른 곳에서 들어갔습니다.", "적재 기록을 확인하세요."
         ) from error
+    except psycopg.errors.ProgramLimitExceeded as error:
+        raise _invalid(
+            "DB의 한 행이나 키가 담을 수 있는 크기를 넘는 행이 있습니다.",
+            "열을 나누어 두 표에 넣거나, 키로 쓰는 값을 줄이세요.",
+        ) from error
     if table is not None:
         async with tools.loader.connection() as conn:
             await conn.execute(sql.SQL("ANALYZE {}").format(table.place))
@@ -655,12 +709,11 @@ async def _load(
     if batch["status"] == "open" or await _lost_rows(conn, batch_id, before):
         raise _conflict("검사한 행이 없습니다.", "파일을 다시 보내세요.")
     plan = LoadPlan.model_validate(batch["plan"])
-    table = await read_table(conn, batch["table"])
-    if table is None:
-        raise _no_table("table")
+    table = await _hold_table(conn, batch["table"], "table")
     filled = _fill(plan, table)
+    if not _still_as_checked(filled, batch["checked_as"]):
+        raise _conflict("검사한 뒤에 컬럼의 설정이 바뀌었습니다.", _CHECK_AGAIN)
     steps = LoadSql(table, filled, batch_id)
-    await conn.execute(steps.lock())
     loaded = await _find_loaded(conn, table.table_id, batch["sha256"])
     if loaded is not None:
         raise _already(loaded)
@@ -675,6 +728,8 @@ async def _load(
         same_twice=before["same_twice"],
     )
     report["blank_lines"] = before["blank_lines"]
+    if any(report[count] > before[count] for count in ("deleted", "changed")):
+        raise _conflict("검사한 뒤에 표가 달라져, 바꾸거나 지우는 행이 늘었습니다.", _CHECK_AGAIN)
     _accepted(report["stops"], accept)
     if not report["added"] + report["changed"] + report["unchanged"]:
         raise _invalid("넣을 행이 없습니다.", "틀린 행을 고쳐서 다시 올리세요.")
@@ -696,9 +751,28 @@ async def _load(
     return report, table
 
 
-def _titles(plan: LoadPlan, filled: list[Column]) -> dict[str, int | None]:
+_CHECK_AGAIN = "다시 검사해서 결과를 보고 넣으세요."
+
+
+async def _hold_table(conn: psycopg.AsyncConnection, name: str, where: str) -> Table:
+    """표를 잠그고 읽는다. 잠그는 사이에 컬럼의 설정이 바뀌었을 수 있어 잠근 뒤에 다시 읽는다."""
+    table = await read_table(conn, name)
+    if table is not None:
+        await conn.execute(LoadSql(table, [], 0).lock())
+        table = await read_table(conn, name)
+    if table is None:
+        raise _no_table(where)
+    return table
+
+
+def _titles(plan: LoadPlan, filled: list[Column]) -> list[tuple[str, int, int, int | None]]:
     ids = {c.name: c.column_id for c in filled}
-    return {c.title: ids[c.column] if c.column else None for c in plan.columns if c.title}
+    columns = sorted(plan.columns, key=lambda c: c.index)
+    return [
+        (*place, ids[c.column] if c.column else None)
+        for c, place in zip(columns, _places([c.title for c in columns]), strict=True)
+        if c.title
+    ]
 
 
 async def _lost_rows(conn: psycopg.AsyncConnection, batch_id: int, report: dict[str, Any]) -> bool:
@@ -721,14 +795,11 @@ async def roll_back(request: Request, person: LoggedIn, batch_id: BatchId) -> JS
             batch = await _read_batch(conn, batch_id, person, own=False)
             if batch["status"] != "loaded":
                 raise _conflict("들어 있는 적재가 아닙니다.", "적재 기록을 다시 여세요.")
-            table = await read_table(conn, batch["table"])
-            if table is None:
-                raise _no_table("batch_id")
-            await conn.execute(LoadSql(table, [], batch_id).lock())
+            table = await _hold_table(conn, batch["table"], "batch_id")
             later = await changed_since(conn, table, batch_id)
             if later is not None:
                 raise _conflict(
-                    f"뒤에 들어온 {later}번이 같은 행을 바꿨습니다.",
+                    f"뒤에 들어온 {later}번이 같은 행을 바꾸거나 그대로 두었습니다.",
                     "뒤의 것부터 되돌리세요.",
                 )
             for statement in undo(table, batch_id):

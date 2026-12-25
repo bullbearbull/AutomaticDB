@@ -239,6 +239,37 @@ def test_a_later_file_replaces_the_number_and_undo_brings_it_back(
     assert reveal(server, device, "jumindeungrokbeonho", "9")[1]["data"]["values"] == [None]
 
 
+def test_a_hidden_value_sent_back_keeps_the_original(people: tuple[Server, Device]) -> None:
+    server, device = people
+    subject = {"answer": "column", "column": "sabeon"}
+    text = f"사번,이름,주민등록번호\n1,가,{RESIDENT}\n2,나,{SECOND}\n"
+    Load(server, text, "edited", new={"sabeon": {"is_key": True}}, subject=subject).run()
+
+    def originals() -> list[str]:
+        answer = reveal(server, device, "jumindeungrokbeonho", "1", "2", table="edited")[1]
+        values: list[str] = answer["data"]["values"]
+        return values
+
+    # 조회한 표에서 이름만 고쳐 다시 올린 것.
+    hidden = "사번,이름,주민등록번호\n1,고침,[주민등록번호]\n2,나,[주민등록번호]\n"
+    load = Load(server, hidden, "edited", mode="upsert")
+    report = load.run()
+    assert (report["changed"], report["unchanged"]) == (1, 1)
+    assert originals() == [RESIDENT, SECOND]
+    assert load.undo()[0] == 200
+    assert originals() == [RESIDENT, SECOND]
+
+
+def test_a_title_cannot_hold_a_number(people: tuple[Server, Device]) -> None:
+    server, _ = people
+    load = Load(server, "번호,이름\n1,가\n", "headless", new={"beonho": {"is_key": True}})
+    plan = load.plan()
+    plan["columns"][1]["title"] = RESIDENT
+    status, answer = server.call("/v1/loads", plan)
+    assert (status, answer["error"]["code"]) == (400, "invalid_request")
+    assert RESIDENT not in str(answer)
+
+
 def test_a_number_in_an_unanswered_column_stops_the_file(people: tuple[Server, Device]) -> None:
     server, device = people
     Load(server, "번호,비고\n1,아무 말\n", "remarks", new={"beonho": {"is_key": True}}).run()
@@ -355,6 +386,8 @@ def test_a_lost_key_stops_new_numbers_until_it_is_restored(
         )
 
     assert restore("ABCD-" * 13).returncode == 1
+    # 한글 자판인 채로 친 것.
+    assert "이 데이터의 열쇠가 아닙니다" in restore("ㅁㅠㅊㅇ-" * 13).stderr
     done = restore(text[0].lower().replace("-", " ") + "\n")
     assert done.returncode == 0, done.stderr
     status, answer = reveal(server, device, "jumindeungrokbeonho", "7")

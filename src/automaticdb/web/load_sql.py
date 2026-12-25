@@ -247,7 +247,8 @@ class LoadSql:
     def _keep(self, source: sql.Composable) -> sql.Composed:
         return sql.SQL(
             "INSERT INTO load.row_history (batch_id, table_id, row_ref, before)"
-            " SELECT {}, {}, t._row_ref, to_jsonb(t) {}"
+            # `t`라는 컬럼이 있어도 행 전체를 가리키게 `t.*`로 적는다.
+            " SELECT {}, {}, t._row_ref, to_jsonb(t.*) {}"
         ).format(self._batch, sql.Literal(self._table.table_id), source)
 
     def delete_gone(self) -> list[sql.Composed]:
@@ -300,7 +301,10 @@ class LoadSql:
         )
 
     def store_sealed(self) -> list[sql.Composed]:
-        """잠근 원래 값. 앞에 있던 번호가 없어졌으면 없어졌다고 적는다."""
+        """잠근 원래 값. 앞에 있던 번호가 없어졌으면 없어졌다고 적는다.
+
+        조회한 표를 고쳐서 다시 올리면 가린 글이 그대로 온다. 칸이 달라지지 않았으면 앞의 것을 둔다.
+        """
         same = (
             self._same_key()
             if self._keys
@@ -311,10 +315,15 @@ class LoadSql:
                 "INSERT INTO load.sealed_value (column_id, row_ref, batch_id, sealed)"
                 " SELECT {column}, t._row_ref, {batch}, {sealed}"
                 " FROM {staged} JOIN {table} t ON {same}"
-                " WHERE {mine} AND ({sealed} IS NOT NULL OR EXISTS"
+                " WHERE {mine} AND ({sealed} IS NOT NULL OR (EXISTS"
                 " (SELECT 1 FROM load.sealed_value v"
-                " WHERE v.column_id = {column} AND v.row_ref = t._row_ref))"
+                " WHERE v.column_id = {column} AND v.row_ref = t._row_ref)"
+                " AND EXISTS (SELECT 1 FROM load.row_history h"
+                " WHERE h.batch_id = {batch} AND h.row_ref = t._row_ref"
+                " AND h.before ->> {name} IS DISTINCT FROM {cell})))"
             ).format(
+                name=sql.Literal(c.name),
+                cell=self._cell(c),
                 column=sql.Literal(c.column_id),
                 batch=self._batch,
                 sealed=self._sealed(c),
@@ -353,7 +362,11 @@ def undo(table: Table, batch_id: int) -> list[sql.Composed]:
 
 
 async def changed_since(conn: psycopg.AsyncConnection, table: Table, batch_id: int) -> int | None:
-    """이 묶음이 넣은 행을 또 바꾼 뒤의 묶음. 여럿이면 가장 뒤의 것이다."""
+    """이 묶음보다 먼저 되돌려야 하는 뒤의 묶음. 여럿이면 가장 뒤의 것이다.
+
+    이 묶음의 행을 바꾼 것만이 아니다. 같은 행이 이미 있어서 그대로 두거나 넣지 않은 묶음과, 표를
+    통째로 바꾼 묶음도 이 묶음을 되돌리면 넣은 것과 표가 달라진다.
+    """
     cursor = await conn.execute(
         sql.SQL(
             """
@@ -364,6 +377,11 @@ async def changed_since(conn: psycopg.AsyncConnection, table: Table, batch_id: i
                 -- 가린 값은 같아도 잠근 원래 값을 새로 적은 것.
                 SELECT v.batch_id FROM {table} t JOIN load.sealed_value v ON v.row_ref = t._row_ref
                 WHERE t._batch_id = {batch}
+                UNION
+                SELECT batch_id FROM load.batch
+                WHERE table_id = {table_id} AND status = 'loaded'
+                  AND (mode = 'replace' OR (report ->> 'unchanged')::bigint > 0
+                       OR report -> 'rejected' ? 'pk_duplicate')
             ) touched JOIN load.batch b USING (batch_id)
             WHERE b.load_order > (SELECT load_order FROM load.batch WHERE batch_id = {batch})
             ORDER BY b.load_order DESC LIMIT 1

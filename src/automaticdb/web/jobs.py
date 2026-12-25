@@ -205,6 +205,12 @@ REASONS: dict[Reason, tuple[str, str, str, Retry]] = {
         "앞자리 0이나 숫자가 아닌 글자가 있는지 확인하세요. 그런 값이 있으면 글자로 둡니다.",
         "after_fix",
     ),
+    "history_does_not_fit": (
+        "conflict",
+        "지금 값은 들어가지만, 앞의 적재를 되돌릴 때 쓰는 값이 들어가지 않습니다.",
+        "글자로 두거나, 그 타입의 컬럼을 새로 더해 값을 다시 넣으세요.",
+        "after_fix",
+    ),
     "type_not_changeable": (
         "invalid_request",
         "바로 바꿀 수 없는 타입입니다.",

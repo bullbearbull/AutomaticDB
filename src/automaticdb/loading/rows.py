@@ -14,8 +14,8 @@ from automaticdb.loading.sealing import BatchSeal
 from automaticdb.loading.values import ColumnType, fits, tidy
 
 _CHUNK = 2000
-#: 이보다 긴 글자는 PostgreSQL의 키가 담지 못할 수 있다.
-_LONGEST_KEY = 500
+#: 키의 칸을 모두 더한 바이트. PostgreSQL의 키는 2,704바이트까지 담는다.
+_LONGEST_KEY = 2400
 
 
 @dataclass(frozen=True)
@@ -52,21 +52,24 @@ def _check(target: Target, text: str | None) -> str | None:
     """이 칸의 오류."""
     if text is None:
         return "not_null_violation" if target.required or target.is_key else None
-    if not fits(text, target.type) or (target.is_key and len(text) > _LONGEST_KEY):
-        return "cast_error"
-    return None
+    return None if fits(text, target.type) else "cast_error"
 
 
 def _prepare(line: int, cells: list[str], targets: list[Target], seal: BatchSeal | None) -> Staged:
     kept: list[str | None] = []
     sealed: list[bytes | None] = []
     wrong: tuple[str, str] | None = None
+    key_bytes = 0
     for target in targets:
         text = tidy(cells[target.index], target.type)
         if text is not None and target.replacement is None and numbers.look(text):
             raise NumbersFound(target, line)
         if wrong is None and (error := _check(target, text)) is not None:
             wrong = error, target.name
+        if text is not None and target.is_key:
+            key_bytes += len(text.encode())
+            if wrong is None and key_bytes > _LONGEST_KEY:
+                wrong = "cast_error", target.name
         secret = None
         if text is not None:
             hidden = numbers.replace(text, target.replacement)

@@ -12,6 +12,8 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Literal, NamedTuple
 
+from automaticdb.loading import numbers
+
 Delimiter = Literal[",", "\t", ";", "|"]
 DELIMITERS: tuple[Delimiter, ...] = (",", "\t", ";", "|")
 
@@ -19,7 +21,10 @@ DELIMITERS: tuple[Delimiter, ...] = (",", "\t", ";", "|")
 _LOOK_LINES = 50
 #: 제목이 없는 끝의 열이 이만큼 비어 있으면 열로 보지 않는다.
 _EMPTY_SHARE = 0.95
-MOST_COLUMNS = 500
+#: PostgreSQL의 한 행은 8KB를 넘지 못한다. 긴 값은 따로 두지만, 짧은 값은 칸마다 24바이트까지
+#: 행에 남는다. 이만큼이면 무엇이 들어도 넘지 않는다.
+MOST_COLUMNS = 300
+LONGEST_TITLE = 1000
 #: 이보다 긴 칸은 파이썬의 csv가 받지 않는다. 처음 값은 약 13만 자라 긴 글이 걸린다.
 csv.field_size_limit(100_000_000)
 
@@ -31,6 +36,13 @@ class UnusableFile(Exception):
         super().__init__(message)
         self.message = message
         self.what_to_do = what_to_do
+
+
+def no_titles() -> UnusableFile:
+    return UnusableFile(
+        "첫 줄에 제목이 아니라 번호나 연락처가 있습니다.",
+        "첫 줄에 열의 제목을 적고, 그 아래에 행을 적어 올리세요.",
+    )
 
 
 class Record(NamedTuple):
@@ -148,6 +160,13 @@ def measure(file: CsvFile) -> Shape:
         raise UnusableFile(
             f"열이 {MOST_COLUMNS}개를 넘습니다.", "구분 기호를 확인하거나 열을 나누어 올리세요."
         )
+    if any(len(title) > LONGEST_TITLE for title in titles):
+        raise UnusableFile(
+            f"제목이 {LONGEST_TITLE:,}자를 넘는 열이 있습니다.", "첫 줄이 제목인지 확인하세요."
+        )
+    # 제목은 누구에게나 보이고 여러 곳에 남는다. 번호가 거기에 들어가지 않게 한다.
+    if any(numbers.look(title) for title in titles):
+        raise no_titles()
     blanks = [i for i, title in enumerate(titles) if not title]
     filled = dict.fromkeys(blanks, 0)
     rows = 0

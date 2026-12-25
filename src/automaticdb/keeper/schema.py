@@ -202,8 +202,10 @@ class _Table:
 
     def __init__(self, schema: psycopg.Connection, name: str, *, hidden: bool = False) -> None:
         row = schema.execute(
+            # 적재는 업무 표를 잠근 채로 이 행을 가리키는 이력을 적는다. 그것까지 막으면 서로
+            # 기다린다.
             "SELECT table_id, label, subject, hidden_at FROM catalog.table_entry"
-            " WHERE name = %s FOR UPDATE",
+            " WHERE name = %s FOR NO KEY UPDATE",
             [name],
         ).fetchone()
         if row is None or (row[3] is not None) != hidden:
@@ -233,6 +235,10 @@ class _Table:
 
     def lock(self) -> None:
         self._schema.execute(sql.SQL("LOCK TABLE {} IN ACCESS EXCLUSIVE MODE").format(self.place))
+
+    def hold_rows(self) -> None:
+        """행이 바뀌지 않게만 한다. 읽기는 그대로 된다."""
+        self._schema.execute(sql.SQL("LOCK TABLE {} IN SHARE MODE").format(self.place))
 
     def has_values(self, column: _Column) -> bool:
         """지금 표나 되돌릴 때 쓰는 이력에 값이 있는가."""
@@ -419,16 +425,6 @@ def _rename_column(
 _WIDER = {("bigint", "numeric")}
 
 
-def _loses(text: str, kind: ColumnType) -> bool:
-    """이 글자를 타입으로 바꾸면 달라지는가. `007`은 숫자로 바꾸면 7이 된다."""
-    if not fits(text, kind):
-        return True
-    if kind in ("bigint", "numeric"):
-        digits = text.lstrip("-")
-        return text.startswith("+") or (len(digits) > 1 and digits[0] == "0" and digits[1] != ".")
-    return False
-
-
 def _change_type(
     schema: psycopg.Connection, table: _Table, column: _Column, kind: ColumnType
 ) -> dict[str, Any]:
@@ -441,20 +437,34 @@ def _change_type(
     table.lock()
     name = sql.Identifier(column.name)
     if column.type == "text":
-        with schema.cursor("distinct_values") as cursor:
-            cursor.execute(
-                sql.SQL("SELECT DISTINCT {} FROM {} WHERE {} IS NOT NULL").format(
-                    name, table.place, name
-                )
-            )
-            if any(_loses(text, kind) for (text,) in cursor):
-                raise Refusal("values_do_not_fit")
-    schema.execute(
-        sql.SQL("ALTER TABLE {} ALTER COLUMN {} TYPE {} USING {}::text::{}").format(
-            table.place, name, sql.SQL(kind), name, sql.SQL(kind)
+        now = sql.SQL("SELECT DISTINCT {} FROM {} WHERE {} IS NOT NULL").format(
+            name, table.place, name
         )
-    )
+        if not _all_fit(schema, now, kind):
+            raise Refusal("values_do_not_fit")
+        # 되돌리면 앞 값이 이 타입으로 들어간다. `007`이 7이 되지 않게 한다.
+        before = sql.SQL(
+            "SELECT DISTINCT before ->> {name} FROM load.row_history"
+            " WHERE table_id = {table} AND before ->> {name} IS NOT NULL"
+        ).format(name=sql.Literal(column.name), table=sql.Literal(table.table_id))
+        if not _all_fit(schema, before, kind):
+            raise Refusal("history_does_not_fit")
+    try:
+        schema.execute(
+            sql.SQL("ALTER TABLE {} ALTER COLUMN {} TYPE {} USING {}::text::{}").format(
+                table.place, name, sql.SQL(kind), name, sql.SQL(kind)
+            )
+        )
+    except psycopg.errors.UniqueViolation as error:
+        # 글자로는 다른 키 `1`과 `1.0`이 숫자로는 같다.
+        raise Refusal("values_do_not_fit") from error
     return {"was": column.type}
+
+
+def _all_fit(schema: psycopg.Connection, values: sql.Composed, kind: ColumnType) -> bool:
+    with schema.cursor("distinct_values") as cursor:
+        cursor.execute(values)
+        return all(fits(text, kind) for (text,) in cursor)
 
 
 def _set_replacement(
@@ -463,6 +473,8 @@ def _set_replacement(
     seals = wanted in WHOLE or wanted == "inside"
     if seals and (column.type != "text" or column.is_key or column.number_system or column.related):
         raise Refusal("column_in_use")
+    # 넣는 중인 것이 있으면 끝난 뒤에 본다.
+    table.hold_rows()
     # 답이 없던 컬럼에는 번호의 모양이 든 값이 들어 있지 않다. 받을 때 멈추고 물었기 때문이다.
     safe = column.replacement is None and wanted in ("inside", "keep")
     if not safe and column.replacement != wanted and table.has_values(column):

@@ -33,6 +33,14 @@ def made(pair: tuple[Server, Device], request: pytest.FixtureRequest) -> tuple[S
     return server, name
 
 
+@pytest.fixture
+def server_with_keys(pair: tuple[Server, Device]) -> tuple[Server, str]:
+    server, _ = pair
+    text = "번호,값\n1,가\n1.0,나\n"
+    Load(server, text, "near_keys", new={"beonho": {"is_key": True, "type": "text"}}).run()
+    return server, "near_keys"
+
+
 def edit(server: Server, action: str, table: str, **more: Any) -> tuple[int, dict[str, Any]]:
     return server.call("/v1/changes", {"action": action, "table": table, **more})
 
@@ -89,6 +97,22 @@ def test_a_type_changes_only_when_nothing_is_lost(made: tuple[Server, str]) -> N
     status, answer = edit(server, "column.type", table, column="georaecheo", type="bigint")
     assert (status, answer["error"]["code"]) == (409, "conflict")
     assert server.rows(table=table)[0] == ["A-1", "가나", "12000", "2026-12-01"]
+
+
+def test_a_type_waits_for_the_values_undo_would_bring_back(made: tuple[Server, str]) -> None:
+    server, table = made
+    Load(server, "번호,거래처\nA-1,007\nA-2,1\n", table, mode="upsert").run()
+    Load(server, "번호,거래처\nA-1,7\n", table, mode="upsert").run()
+    status, answer = edit(server, "column.type", table, column="georaecheo", type="bigint")
+    assert (status, answer["error"]["code"]) == (409, "conflict")
+    assert "되돌릴 때" in answer["error"]["message"]
+
+
+def test_keys_that_become_the_same_number_are_told(server_with_keys: tuple[Server, str]) -> None:
+    server, table = server_with_keys
+    status, answer = edit(server, "column.type", table, column="beonho", type="numeric")
+    assert status == 409
+    assert "달라지거나" in answer["error"]["message"]
 
 
 def test_hiding_waits_before_dropping(

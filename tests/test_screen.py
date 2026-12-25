@@ -201,6 +201,8 @@ def test_a_file_goes_in_through_the_screen(screen: Screen, tmp_path: Path) -> No
     screen.button("검사하기")
     screen.title("검사한 결과")
     screen.picture("14-다음 파일의 검사")
+    screen.button("다시 검사하기")
+    screen.title("검사한 결과")
     page.get_by_role("button", name="넣기", exact=True).last.click()
     screen.title("2번: 부서.csv")
     screen.button("표 보기")
