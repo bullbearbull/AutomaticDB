@@ -188,19 +188,47 @@ def _sep_delimiter(text: str) -> Delimiter | None:
     return None
 
 
+def _quotes_aligned(text: str, delimiter: Delimiter) -> bool:
+    """따옴표가 칸의 처음과 끝에만 있는가. 표본 끝의 열린 따옴표는 둔다."""
+    quoted = False
+    field_start = True
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if quoted:
+            if char == '"':
+                following = text[index + 1 : index + 2]
+                if following == '"':
+                    index += 2
+                    continue
+                if following and following not in (delimiter, "\r", "\n"):
+                    return False
+                quoted = False
+        elif char == '"':
+            if not field_start:
+                return False
+            quoted = True
+            field_start = False
+        else:
+            field_start = char in (delimiter, "\r", "\n")
+        index += 1
+    return True
+
+
 def _guess_delimiter(text: str) -> Delimiter:
-    """앞의 몇 줄에서 칸 수가 가장 고르게 많이 나오는 것을 고른다."""
+    """앞의 몇 줄에서 칸 수가 고르고 따옴표가 맞는 것을 고른다."""
     head = "".join(text.splitlines(keepends=True)[:_LOOK_LINES])
 
-    def score(delimiter: Delimiter) -> tuple[float, int]:
+    def score(delimiter: Delimiter) -> tuple[float, int, int]:
         widths = [
             len(cells)
             for cells in csv.reader(io.StringIO(head, newline=""), delimiter=delimiter)
             if cells
         ]
         if not widths or widths[0] < 2:
-            return 0.0, 0
-        return sum(w == widths[0] for w in widths) / len(widths), widths[0]
+            return 0.0, 0, 0
+        consistent = sum(w == widths[0] for w in widths) / len(widths)
+        return consistent, int(_quotes_aligned(head, delimiter)), widths[0]
 
     try:
         return max(DELIMITERS, key=score)

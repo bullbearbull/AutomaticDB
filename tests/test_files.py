@@ -113,6 +113,11 @@ def test_what_cannot_be_split_is_refused() -> None:
         look(f"이름,{'가' * 1001}\n가,1\n")
 
 
+def test_the_delimiter_is_not_taken_from_inside_quotes() -> None:
+    found = look('co;de,"no;te"\na;b,"c;d"\ne;f,"g;h"\n')
+    assert (found["delimiter"], found["columns"][0]["title"]) == (",", "co;de")
+
+
 def test_a_sep_line_names_the_delimiter() -> None:
     # 엑셀이 구분 기호를 알리려고 첫 줄에 적는 표시.
     body = "sep=;\r\n이름;값\r\n가;1\r\n"
@@ -188,6 +193,8 @@ def test_an_excel_file_that_ends_in_csv_is_told() -> None:
         ("timestamp", ["2026-12-01 09:00", "2026-12-01T09:00:00.5"], ["2026-12-01", "now"]),
         ("timestamp", [], ["2026-12-01 09:00+09:00", "2026-12-01 25:00", "2026-12-01 09:00.5"]),
         ("timestamptz", ["2026-12-01T09:00:00Z", "2026-12-01 09:00+09"], ["2026-12-01 09:00"]),
+        # 시간대를 초까지 적은 것. 오래된 시각에 쓰인다.
+        ("timestamptz", ["2026-12-01T09:00:00+07:30:00"], ["2026-12-01T09:00:00+07:30:60"]),
         ("boolean", ["true", "FALSE"], ["1", "Y", "yes"]),
     ],
 )
@@ -208,6 +215,7 @@ def test_values_fit_only_when_nothing_is_lost(
         (["+821012345678"], "text"),
         (["2026-12-01", "2026-12-02"], "date"),
         (["2026-12-01 09:00", "2026-12-01 10:00"], "timestamp"),
+        (["2026-12-01T09:00:00+07:30:00"], "timestamptz"),
         (["true", "false"], "boolean"),
         (["1", "없음"], "text"),
         ([], "text"),
