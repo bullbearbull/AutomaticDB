@@ -166,6 +166,15 @@ function readingNotes(job, found) {
   const delimiter = choice(DELIMITERS, found.delimiter);
   delimiter.addEventListener("change", action(() => again({ delimiter: delimiter.value })));
   const reasons = found.misaligned.by_reason;
+  // 서버는 줄 번호와 보기를 앞부분만 보낸다. 전부인 것처럼 보이지 않게 몇 개인지 적는다.
+  const firstLines =
+    found.misaligned.lines.length < found.misaligned.count
+      ? ` 가운데 처음 ${count(found.misaligned.lines.length)}개`
+      : "";
+  const firstRows =
+    found.misaligned.rows.length < found.misaligned.count
+      ? ` 아래에는 처음 ${count(found.misaligned.rows.length)}개만 보입니다.`
+      : "";
   return [
     make(
       "p",
@@ -180,8 +189,8 @@ function readingNotes(job, found) {
       ? make(
           "div",
           { className: "notice" },
-          `칸 수가 제목과 다른 행이 ${count(found.misaligned.count)}개 있습니다(줄 번호 ${found.misaligned.lines.join(", ")}). ` +
-            "값이 옆 칸으로 밀렸을 수 있어 이 행은 넣지 않습니다.",
+          `칸 수가 제목과 다른 행이 ${count(found.misaligned.count)}개 있습니다(줄 번호${firstLines} ${found.misaligned.lines.join(", ")}). ` +
+            `값이 옆 칸으로 밀렸을 수 있어 이 행은 넣지 않습니다.${firstRows}`,
           grid(
             ["줄", "받은 칸"],
             found.misaligned.rows.map((row) => [row.line, row.cells.map((c) => c || "(빈 칸)").join(" ｜ ")]),
@@ -467,6 +476,7 @@ function reportList(report) {
     ["바뀌는 행", report.changed],
     ["그대로인 행", report.unchanged],
     ["지우는 행", report.deleted],
+    ["지우는 행을 가리키는 다른 표의 행", report.linked],
     ["똑같이 겹쳐 하나만 남긴 행", report.same_twice],
     [WRONG.superseded, report.superseded],
     ...Object.entries(report.rejected).map(([error, n]) => [`넣지 않음: ${WRONG[error] || error}`, n]),
