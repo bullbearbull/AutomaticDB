@@ -143,8 +143,10 @@ def read_text(body: bytes) -> tuple[str, str]:
     """글자로 바꾼다. 어느 인코딩인지도 돌려준다. 표가 아니라 그림·문서인 바이너리는 거절한다."""
     _refuse_binary(body)
     # BOM이 겹쳐 붙었거나 cp949 본문 앞에 붙었으면 표시만 떼고 본문을 읽는다.
-    while body.startswith(b"\xef\xbb\xbf"):
-        body = body[3:]
+    start = 0
+    while body.startswith(b"\xef\xbb\xbf", start):
+        start += 3
+    body = body[start:]
     wide = body.startswith((b"\xff\xfe", b"\xfe\xff"))
     choices = ["utf-16"] if wide else ["utf-8-sig", "cp949"]
     for encoding in choices:

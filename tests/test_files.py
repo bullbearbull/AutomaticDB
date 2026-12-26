@@ -291,11 +291,19 @@ def test_fraction_digits_past_microseconds_must_be_zero() -> None:
     assert not fits("2026-12-01 09:00:00.1234561", "timestamp")
 
 
-def test_zoned_edge_years_depend_on_the_offset() -> None:
-    assert fits("9999-12-31T23:59:59+09:00", "timestamptz")
-    assert fits("0001-01-01T09:00:00+09:00", "timestamptz")
-    assert not fits("9999-12-31T23:59:59-05:00", "timestamptz")
-    assert not fits("0001-01-01T00:00:00+09:00", "timestamptz")
+def test_zoned_edge_years_are_refused() -> None:
+    # 서버의 시간대로 옮기면 10000년이나 기원전이 될 수 있다.
+    for value in ("9999-12-31T23:59:59Z", "0001-01-01T00:00:00Z", "9999-01-01 00:00+09"):
+        assert not fits(value, "timestamptz")
+    assert fits("9998-12-31T23:59:59-15:00", "timestamptz")
+    assert fits("0002-01-01T00:00:00+15:00", "timestamptz")
+    assert fits("9999-12-31 23:59:59", "timestamp")
+
+
+def test_a_very_long_fraction_of_a_second_is_refused() -> None:
+    assert fits("2026-12-01T09:00:00.500000000Z", "timestamptz")
+    for value in ("2026-12-01T09:00:00.5" + "0" * 200 + "Z", "2026-12-01 09:00:00.5000000000"):
+        assert not fits(value, "timestamptz" if value.endswith("Z") else "timestamp")
 
 
 def test_blank_lines_at_the_top_do_not_hide_the_delimiter() -> None:
@@ -324,6 +332,16 @@ def test_a_repeated_bom_does_not_stick_to_the_first_title() -> None:
     assert [c["title"] for c in look(body)["columns"]] == ["이름", "값"]
     wide = b"\xff\xfe" + "\ufeff이름,값\n가,1\n".encode("utf-16-le")
     assert [c["title"] for c in look(wide)["columns"]] == ["이름", "값"]
+
+
+def test_many_boms_are_dropped_in_one_pass() -> None:
+    # 표시가 아주 많이 겹쳐도 파일을 거듭 베끼지 않는다.
+    body = b"\xef\xbb\xbf" * 400_000 + "이름,값\n가,1\n".encode()
+    start = time.perf_counter()
+    text, _ = read_text(body)
+
+    assert text.startswith("이름")
+    assert time.perf_counter() - start < 2
 
 
 def test_a_bom_before_cp949_text_is_read() -> None:

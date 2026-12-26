@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from typing import Literal
 
 #: 새 표의 컬럼에 쓰는 타입. 다음 파일에서 멈추지 않도록 길이와 자릿수를 정하지 않는다.
@@ -31,7 +31,7 @@ _INTEGER = re.compile(r"-?(?:0|[1-9][0-9]{0,29})")
 _NUMBER = re.compile(r"-?(?:(?:0|[1-9][0-9]*)(?:\.[0-9]*)?|\.[0-9]+)")
 _DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _TIME = re.compile(
-    r"([0-9]{4}-[0-9]{2}-[0-9]{2})[T ]([0-9]{2}:[0-9]{2}(?::[0-9]{2})?)(?:\.([0-9]+))?"
+    r"([0-9]{4}-[0-9]{2}-[0-9]{2})[T ]([0-9]{2}:[0-9]{2}(?::[0-9]{2})?)(?:\.([0-9]{1,9}))?"
     r"(Z|[+-](?:0[0-9]|1[0-5])(?:(?::[0-5][0-9](?::[0-5][0-9])?)|[0-5][0-9])?)?"
 )
 #: PostgreSQL의 숫자가 담는 자릿수보다 훨씬 작게 잡는다.
@@ -56,15 +56,6 @@ def _is_date(text: str) -> bool:
     return True
 
 
-def _offset(text: str) -> timedelta:
-    if text == "Z":
-        return timedelta()
-    body = text[1:].replace(":", "")
-    hours, minutes, seconds = int(body[:2]), int(body[2:4] or 0), int(body[4:6] or 0)
-    moved = timedelta(hours=hours, minutes=minutes, seconds=seconds)
-    return moved if text[0] == "+" else -moved
-
-
 def _is_time(text: str, *, zoned: bool) -> bool:
     found = _TIME.fullmatch(text)
     if found is None or (found[4] is not None) != zoned:
@@ -77,14 +68,9 @@ def _is_time(text: str, *, zoned: bool) -> bool:
         moment = datetime.fromisoformat(f"{found[1]}T{found[2]}")
     except ValueError:
         return False
-    if not zoned:
-        return True
-    # 시간대를 옮겨도 날짜가 0001년부터 9999년 사이에 남아야 한다.
-    try:
-        moment - _offset(found[4] or "Z")
-    except OverflowError:
-        return False
-    return True
+    # 시간대가 붙은 값은 서버의 시간대로 옮겨 보여 주므로, 옮긴 뒤에도 날짜가 0001년부터
+    # 9999년 사이에 남도록 두 끝의 해는 받지 않는다.
+    return not zoned or 1 < moment.year < 9999
 
 
 _CHECKS: dict[ColumnType, Callable[[str], bool]] = {
