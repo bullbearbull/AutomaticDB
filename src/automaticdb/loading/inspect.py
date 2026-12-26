@@ -96,7 +96,8 @@ class _ColumnLook:
             "title": self.title,
             "type": kind,
             "filled": self.filled,
-            "unique": self.seen is not None and self.filled == rows,
+            # 값이 하나도 없으면 고유하다고 답하지 않는다. 화면은 이것을 키로 고른다.
+            "unique": self.seen is not None and 0 < self.filled == rows,
             "samples": ["[가림]"] if replacement and self.samples else self.samples,
             "replacement": replacement,
             "numbers": {"whole": self.found["whole"], "inside": self.found["inside"]},
