@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Literal
 
 #: 새 표의 컬럼에 쓰는 타입. 다음 파일에서 멈추지 않도록 길이와 자릿수를 정하지 않는다.
@@ -31,7 +31,7 @@ _INTEGER = re.compile(r"-?(?:0|[1-9][0-9]{0,29})")
 _NUMBER = re.compile(r"-?(?:(?:0|[1-9][0-9]*)(?:\.[0-9]*)?|\.[0-9]+)")
 _DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _TIME = re.compile(
-    r"([0-9]{4}-[0-9]{2}-[0-9]{2})[T ]([0-9]{2}:[0-9]{2}(?::[0-9]{2})?)(?:\.[0-9]{1,6})?"
+    r"([0-9]{4}-[0-9]{2}-[0-9]{2})[T ]([0-9]{2}:[0-9]{2}(?::[0-9]{2})?)(?:\.([0-9]+))?"
     r"(Z|[+-](?:0[0-9]|1[0-5])(?:(?::[0-5][0-9](?::[0-5][0-9])?)|[0-5][0-9])?)?"
 )
 #: PostgreSQL의 숫자가 담는 자릿수보다 훨씬 작게 잡는다.
@@ -56,19 +56,35 @@ def _is_date(text: str) -> bool:
     return True
 
 
+def _offset(text: str) -> timedelta:
+    if text == "Z":
+        return timedelta()
+    body = text[1:].replace(":", "")
+    hours, minutes, seconds = int(body[:2]), int(body[2:4] or 0), int(body[4:6] or 0)
+    moved = timedelta(hours=hours, minutes=minutes, seconds=seconds)
+    return moved if text[0] == "+" else -moved
+
+
 def _is_time(text: str, *, zoned: bool) -> bool:
     found = _TIME.fullmatch(text)
-    if found is None or (found[3] is not None) != zoned:
+    if found is None or (found[4] is not None) != zoned:
         return False
-    # 소수점은 초 뒤에만 온다.
-    if "." in text and found[2].count(":") != 2:
+    # 소수점은 초 뒤에만 오고, 마이크로초 뒤의 자리는 0만 된다.
+    fraction = found[3]
+    if fraction is not None and (found[2].count(":") != 2 or fraction[6:].strip("0")):
         return False
     try:
         moment = datetime.fromisoformat(f"{found[1]}T{found[2]}")
     except ValueError:
         return False
+    if not zoned:
+        return True
     # 시간대를 옮겨도 날짜가 0001년부터 9999년 사이에 남아야 한다.
-    return not zoned or 1 < moment.year < 9999
+    try:
+        moment - _offset(found[4] or "Z")
+    except OverflowError:
+        return False
+    return True
 
 
 _CHECKS: dict[ColumnType, Callable[[str], bool]] = {
@@ -112,9 +128,11 @@ class Guess:
         self._left = list(_GUESSES)
 
     def see(self, text: str) -> None:
-        if not self._left:
+        plain = text.strip()
+        # 빈 칸은 빈 값이라 짐작을 바꾸지 않는다.
+        if not plain or not self._left:
             return
-        self._left = [kind for kind in self._left if fits(text.strip(), kind)]
+        self._left = [kind for kind in self._left if fits(plain, kind)]
 
     def answer(self, *, seen: int) -> ColumnType:
         return self._left[0] if self._left and seen else "text"

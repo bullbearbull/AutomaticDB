@@ -275,3 +275,59 @@ def test_names_are_proposed_from_titles() -> None:
     assert propose_name("발주번호", taken, "x") == "baljubeonho"
     assert propose_name("2026", taken, "column_1") == "column_1"
     assert len(propose_name("가나다라" * 40, taken, "x")) <= 63
+
+
+def test_blank_cells_do_not_change_the_guess() -> None:
+    guess = Guess()
+    for value in ["1", " ", "", "2"]:
+        guess.see(value)
+    assert guess.answer(seen=2) == "bigint"
+
+
+def test_fraction_digits_past_microseconds_must_be_zero() -> None:
+    assert fits("2026-12-01T09:00:00.123456000Z", "timestamptz")
+    assert fits("2026-12-01 09:00:00.5000000", "timestamp")
+    assert not fits("2026-12-01T09:00:00.123456789Z", "timestamptz")
+    assert not fits("2026-12-01 09:00:00.1234561", "timestamp")
+
+
+def test_zoned_edge_years_depend_on_the_offset() -> None:
+    assert fits("9999-12-31T23:59:59+09:00", "timestamptz")
+    assert fits("0001-01-01T09:00:00+09:00", "timestamptz")
+    assert not fits("9999-12-31T23:59:59-05:00", "timestamptz")
+    assert not fits("0001-01-01T00:00:00+09:00", "timestamptz")
+
+
+def test_blank_lines_at_the_top_do_not_hide_the_delimiter() -> None:
+    # 빈 줄은 행으로 세지 않으므로, 구분 기호를 고를 때도 제목 줄을 봐야 한다.
+    found = look("   \n이름;값\n가;1\n나;2\n")
+    assert (found["delimiter"], [c["title"] for c in found["columns"]]) == (";", ["이름", "값"])
+    found = look("\n" * 60 + "이름\t값\n가\t1\n")
+    assert (found["delimiter"], [c["title"] for c in found["columns"]]) == ("\t", ["이름", "값"])
+
+
+def test_a_sep_line_with_spaces_is_still_the_marker() -> None:
+    # 표시 줄 앞뒤에 빈칸이 붙거나 대문자로 적혀도 제목 줄로 읽으면 안 된다.
+    for marker in ("sep=; ", "  sep=;", "SEP=;"):
+        found = look(f"{marker}\n이름;값\n가;1\n")
+        assert (found["delimiter"], [c["title"] for c in found["columns"]]) == (
+            ";",
+            ["이름", "값"],
+        )
+        assert found["rows"] == 1
+
+
+def test_a_repeated_bom_does_not_stick_to_the_first_title() -> None:
+    # BOM이 겹쳐 붙은 파일도 첫 제목은 그대로여야 한다.
+    body = b"\xef\xbb\xbf\xef\xbb\xbf" + "이름,값\n가,1\n".encode()
+    assert read_text(body) == ("이름,값\n가,1\n", "utf-8")
+    assert [c["title"] for c in look(body)["columns"]] == ["이름", "값"]
+    wide = b"\xff\xfe" + "\ufeff이름,값\n가,1\n".encode("utf-16-le")
+    assert [c["title"] for c in look(wide)["columns"]] == ["이름", "값"]
+
+
+def test_a_bom_before_cp949_text_is_read() -> None:
+    # UTF-8 BOM만 붙고 본문은 cp949인 파일도 거절하지 않고 읽어야 한다.
+    body = b"\xef\xbb\xbf" + "이름,값\n가,1\n".encode("cp949")
+    assert read_text(body) == ("이름,값\n가,1\n", "cp949")
+    assert [c["title"] for c in look(body)["columns"]] == ["이름", "값"]
