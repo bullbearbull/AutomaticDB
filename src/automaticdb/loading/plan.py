@@ -190,6 +190,45 @@ class LoadPlan(Strict):
         return self
 
 
+class FeedColumn(Strict):
+    """프로그램이 보내는 컬럼 하나를 넣을 곳."""
+
+    #: 보내는 쪽이 부르는 이름.
+    name: Name
+    #: 비어 있으면 넣지 않는다.
+    column: Name | None
+
+
+class FeedPlan(Strict):
+    """프로그램이 되풀이해 보내는 자료를 어디에 어떻게 넣는가."""
+
+    table: Name
+    new_table: NewTable | None = None
+    #: 이미 있는 표에 더할 컬럼.
+    add: Annotated[tuple[NewColumn, ...], Field(max_length=MOST_COLUMNS, strict=False)] = ()
+    mode: Mode
+    columns: Annotated[list[FeedColumn], Field(min_length=1, max_length=MOST_COLUMNS)]
+
+    @model_validator(mode="after")
+    def _matches(self) -> Self:
+        names = [c.name for c in self.columns]
+        places = [c.column for c in self.columns if c.column is not None]
+        added = [c.name for c in self.add]
+        if any(len(set(some)) != len(some) for some in (names, places, added)):
+            raise bad_table("보내는 컬럼이나 넣을 컬럼이 두 번 있습니다.")
+        if not places:
+            raise bad_table("넣을 컬럼을 하나 이상 고르세요.")
+        if any(c.is_key or c.required for c in self.add):
+            raise bad_table("이미 있는 표에는 비어도 되는 컬럼만 더할 수 있습니다.")
+        if not set(added) <= set(places):
+            raise bad_table("더하는 컬럼마다 넣을 것을 고르세요.")
+        if self.new_table is not None:
+            made = {c.name: c for c in self.new_table.columns}
+            if self.add or self.new_table.name != self.table or set(places) != set(made):
+                raise bad_table("새 표의 이름이나 컬럼이 넣을 곳과 맞지 않습니다.")
+        return self
+
+
 class _TableChange(Strict):
     table: Name
 

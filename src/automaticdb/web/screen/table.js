@@ -16,6 +16,7 @@ const WHAT = {
   "column.replacement": "번호를 가리는 방법을 바꿈",
   "column.relation": "다른 표와 잇는 것을 바꿈",
   "column.restore": "컬럼을 되살림",
+  "feed.confirm": "프로그램이 보내는 자료를 넣기로 함",
   "schema.hide": "숨김",
   "schema.drop": "지움",
 };

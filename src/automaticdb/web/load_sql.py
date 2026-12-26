@@ -87,15 +87,30 @@ async def read_table(conn: psycopg.AsyncConnection, name: str) -> Table | None:
 
 
 class LoadSql:
-    """묶음 하나를 표 하나에 넣는다. `filled`는 대기 표의 칸과 차례가 같다."""
+    """묶음 하나를 표 하나에 넣는다. `filled`는 대기 표의 칸과 차례가 같다.
 
-    def __init__(self, table: Table, filled: list[Column], batch_id: int) -> None:
+    프로그램이 보낸 조각이면 둘을 더 본다. `earlier`는 자료의 같은 부분을 앞서 넣은 묶음이다.
+    통째로 바꿀 때 그 묶음의 행만 바꾼다. `newer`는 이 조각보다 나중에 수집한 묶음이다. 그 행은
+    덮지 않는다.
+    """
+
+    def __init__(
+        self,
+        table: Table,
+        filled: list[Column],
+        batch_id: int,
+        *,
+        earlier: list[int] | None = None,
+        newer: list[int] | None = None,
+    ) -> None:
         self._table = table
         self._filled = filled
         self._batch = sql.Literal(batch_id)
         self._keys = [c for c in filled if c.is_key]
         self._staged = sql.SQL("load.staged_row AS s")
         self._mine = sql.SQL("s.batch_id = {}").format(self._batch)
+        self._earlier = None if earlier is None else _ids(earlier)
+        self._newer = _ids(newer) if newer else None
 
     def _cell(self, column: Column, alias: str = "s") -> sql.Composed:
         # 배열은 1부터 센다. 타입의 이름은 정해 둔 목록에서 온 것이다.
@@ -112,6 +127,12 @@ class LoadSql:
             sql.SQL("{} = {}").format(sql.Identifier("t", c.name), self._cell(c))
             for c in self._keys
         )
+
+    def _changed(self) -> sql.Composable:
+        """값이 다르고, 더 나중에 수집한 행이 아닌 것."""
+        if self._newer is None:
+            return self._differs()
+        return sql.SQL("({} AND t._batch_id <> ALL ({}))").format(self._differs(), self._newer)
 
     def _differs(self) -> sql.Composable:
         parts = [
@@ -164,9 +185,16 @@ class LoadSql:
             picked, self._staged, self._mine, sql.SQL(", ").join(self._cell(c) for c in self._keys)
         )
 
-    def repeated_in_append(self) -> list[sql.Composed]:
+    def has_repeats(self) -> sql.Composed:
+        """받은 것 안에 키가 겹친 행이 있는가. 거의 없으므로, 있을 때만 어느 행인지 찾는다."""
+        return sql.SQL(
+            "SELECT EXISTS (SELECT 1 FROM {} WHERE {} AND s.error IS NULL"
+            " GROUP BY {} HAVING count(*) > 1)"
+        ).format(self._staged, self._mine, sql.SQL(", ").join(self._cell(c) for c in self._keys))
+
+    def repeated_in_append(self) -> tuple[sql.Composed, sql.Composed]:
         """더할 때 겹친 키. 파일 안에서는 첫 행만 두고, 이미 표에 있는 것은 넣지 않는다."""
-        return [
+        return (
             sql.SQL(
                 "UPDATE {} SET error = 'pk_duplicate' FROM ({}) d"
                 " WHERE {} AND s.line = d.line AND d.line <> d.kept"
@@ -179,7 +207,7 @@ class LoadSql:
                 "UPDATE {} SET error = 'pk_duplicate' WHERE {} AND s.error IS NULL"
                 " AND EXISTS (SELECT 1 FROM {} t WHERE {})"
             ).format(self._staged, self._mine, self._table.place, self._same_key()),
-        ]
+        )
 
     def same_twice(self) -> sql.Composed:
         """값까지 똑같이 겹친 행. 하나만 남긴다."""
@@ -207,9 +235,9 @@ class LoadSql:
     def compare(self) -> sql.Composed:
         """더할 행, 바뀔 행, 그대로인 행의 수."""
         if not self._keys:
-            return sql.SQL("SELECT count(*), 0, 0 FROM {} WHERE {}").format(
-                self._staged, self._mine
-            )
+            return sql.SQL(
+                "SELECT count(*) - count(s.same_as), 0, count(s.same_as) FROM {} WHERE {}"
+            ).format(self._staged, self._mine)
         return sql.SQL(
             "SELECT count(*) FILTER (WHERE {ref} IS NULL),"
             " count(*) FILTER (WHERE {ref} IS NOT NULL AND {differs}),"
@@ -217,26 +245,38 @@ class LoadSql:
             " FROM {staged} LEFT JOIN {table} t ON {same} WHERE {mine}"
         ).format(
             ref=_ROW_REF,
-            differs=self._differs(),
+            differs=self._changed(),
             staged=self._staged,
             table=self._table.place,
             same=self._same_key(),
             mine=self._mine,
         )
 
+    def _in_slice(self) -> sql.Composable:
+        """자료의 같은 부분을 앞서 넣은 행. 조각이 아니면 표 전체다."""
+        if self._earlier is None:
+            return sql.SQL("true")
+        return sql.SQL("t._batch_id = ANY ({})").format(self._earlier)
+
     def _gone(self) -> sql.Composable:
-        """새 파일에 없는 행."""
-        if not self._keys:
+        """새것에 없는 행."""
+        match: sql.Composable
+        if self._keys:
+            match = self._same_key()
+        elif self._earlier is not None:
+            match = sql.SQL("s.same_as = t._row_ref")
+        else:
             return sql.SQL("t._batch_id <> {}").format(self._batch)
-        return sql.SQL("NOT EXISTS (SELECT 1 FROM {} WHERE {} AND {})").format(
-            self._staged, self._mine, self._same_key()
+        return sql.SQL("{} AND NOT EXISTS (SELECT 1 FROM {} WHERE {} AND {})").format(
+            self._in_slice(), self._staged, self._mine, match
         )
 
     def count_gone(self) -> sql.Composed:
         # FILTER에 넣으면 행마다 대기 표를 처음부터 읽는다. WHERE에 두어야 한 번에 견준다.
         return sql.SQL(
-            "SELECT (SELECT count(*) FROM {table} t WHERE {gone}), (SELECT count(*) FROM {table})"
-        ).format(table=self._table.place, gone=self._gone())
+            "SELECT (SELECT count(*) FROM {table} t WHERE {gone}),"
+            " (SELECT count(*) FROM {table} t WHERE {before})"
+        ).format(table=self._table.place, gone=self._gone(), before=self._in_slice())
 
     # 넣기
 
@@ -258,7 +298,7 @@ class LoadSql:
         ]
 
     def update_changed(self) -> list[sql.Composed]:
-        changed = sql.SQL("{} AND {} AND {}").format(self._mine, self._same_key(), self._differs())
+        changed = sql.SQL("{} AND {} AND {}").format(self._mine, self._same_key(), self._changed())
         settings = [
             sql.SQL("{} = {}").format(sql.Identifier(c.name), self._cell(c))
             for c in self._filled
@@ -284,7 +324,7 @@ class LoadSql:
                 self._table.place, self._same_key()
             )
             if self._keys
-            else sql.SQL("")
+            else sql.SQL(" AND s.same_as IS NULL")
         )
         # 프로그램이 붙이는 번호에서 파일의 차례가 드러나지 않게 섞는다.
         return sql.SQL(
@@ -336,58 +376,131 @@ class LoadSql:
             if c.replacement not in (None, "keep")
         ]
 
+    # 프로그램이 보낸 조각
 
-def undo(table: Table, batch_id: int) -> list[sql.Composed]:
-    """이 묶음이 더한 행을 지우고, 바꾸거나 지운 행을 앞 값으로 돌린다.
+    def count_kept(self) -> sql.Composed:
+        """값이 다르지만 더 나중에 수집한 것이라 바꾸지 않는 행."""
+        return sql.SQL(
+            "SELECT count(*) FROM {} JOIN {} t ON {} WHERE {} AND {} AND t._batch_id = ANY ({})"
+        ).format(
+            self._staged,
+            self._table.place,
+            self._same_key(),
+            self._mine,
+            self._differs(),
+            self._newer or _ids([]),
+        )
 
-    뒤의 묶음이 또 바꾼 행이 없을 때만 부른다. 그래서 이 묶음이 바꾼 행은 모두 `_batch_id`로 찾는다.
+    def pair_same(self) -> sql.Composed:
+        """키가 없는 표에서, 앞 조각의 행과 값이 모두 같은 새 행을 하나씩 짝짓는다."""
+        columns = [c for c in self._table.columns if not c.generated]
+        old = sql.SQL(", ").join(sql.Identifier("t", c.name) for c in columns)
+        new = sql.SQL(", ").join(
+            self._cell(c)
+            if c in self._filled
+            else sql.SQL("CAST(NULL AS {})").format(sql.SQL(c.type))
+            for c in columns
+        )
+        numbered = sql.SQL(
+            'SELECT {picked}, ROW({values})::text COLLATE "C" AS row_text, row_number() OVER'
+            ' (PARTITION BY ROW({values})::text COLLATE "C") AS nth FROM {source} WHERE {which}'
+        )
+        return sql.SQL(
+            "UPDATE {staged} SET same_as = old._row_ref FROM ({old}) old"
+            " JOIN ({new}) new USING (row_text, nth) WHERE {mine} AND s.line = new.line"
+        ).format(
+            staged=self._staged,
+            old=numbered.format(
+                picked=sql.SQL("t._row_ref"),
+                values=old,
+                source=sql.SQL("{} t").format(self._table.place),
+                which=self._in_slice(),
+            ),
+            new=numbered.format(
+                picked=sql.SQL("s.line"), values=new, source=self._staged, which=self._mine
+            ),
+            mine=self._mine,
+        )
+
+    def count_lost(self, missing: list[str]) -> sql.Composed:
+        """앞 조각의 행 가운데, 이번에 오지 않은 컬럼에 값이 있는 것."""
+        return sql.SQL("SELECT count(*) FROM {} t WHERE {} AND num_nonnulls({}) > 0").format(
+            self._table.place,
+            self._in_slice(),
+            sql.SQL(", ").join(sql.Identifier("t", name) for name in missing),
+        )
+
+
+def _ids(batches: list[int]) -> sql.Composed:
+    return sql.SQL("{}::bigint[]").format(sql.Literal(batches))
+
+
+def undo(table: Table, batches: list[int]) -> list[sql.Composed]:
+    """이 묶음들이 더한 행을 지우고, 바꾸거나 지운 행을 앞 값으로 돌린다.
+
+    뒤의 묶음이 또 바꾼 행이 없을 때만 부른다. 그래서 이 묶음들이 바꾼 행은 모두 `_batch_id`로
+    찾는다. 함께 되돌리는 묶음끼리 같은 행을 여러 번 바꿨으면 맨 처음의 앞 값으로 돌린다.
     """
-    names = {"batch": sql.Literal(batch_id), "table": table.place}
+    names = {"batches": _ids(batches), "table": table.place}
+    outside = sql.SQL("(h.before ->> '_batch_id')::bigint <> ALL ({batches})").format(**names)
     return [
         sql.SQL(
             "DELETE FROM load.sealed_value v USING {table} t"
-            " WHERE t._row_ref = v.row_ref AND t._batch_id = {batch} AND NOT EXISTS"
+            " WHERE t._row_ref = v.row_ref AND t._batch_id = ANY ({batches}) AND NOT EXISTS"
             " (SELECT 1 FROM load.row_history h"
-            " WHERE h.batch_id = {batch} AND h.row_ref = t._row_ref)"
-        ).format(**names),
-        sql.SQL("DELETE FROM load.sealed_value WHERE batch_id = {batch}").format(**names),
-        sql.SQL("DELETE FROM load.batch_key WHERE batch_id = {batch}").format(**names),
-        sql.SQL("DELETE FROM {table} WHERE _batch_id = {batch}").format(**names),
+            " WHERE h.batch_id = ANY ({batches}) AND h.row_ref = t._row_ref AND {outside})"
+        ).format(**names, outside=outside),
+        sql.SQL("DELETE FROM load.sealed_value WHERE batch_id = ANY ({batches})").format(**names),
+        sql.SQL("DELETE FROM load.batch_key WHERE batch_id = ANY ({batches})").format(**names),
+        sql.SQL("DELETE FROM {table} WHERE _batch_id = ANY ({batches})").format(**names),
         sql.SQL(
             "INSERT INTO {table} SELECT r.* FROM load.row_history h,"
-            " LATERAL jsonb_populate_record(NULL::{table}, h.before) r WHERE h.batch_id = {batch}"
-        ).format(**names),
-        sql.SQL("DELETE FROM load.row_history WHERE batch_id = {batch}").format(**names),
+            " LATERAL jsonb_populate_record(NULL::{table}, h.before) r"
+            " WHERE h.batch_id = ANY ({batches}) AND {outside}"
+        ).format(**names, outside=outside),
+        sql.SQL("DELETE FROM load.row_history WHERE batch_id = ANY ({batches})").format(**names),
     ]
 
 
-async def changed_since(conn: psycopg.AsyncConnection, table: Table, batch_id: int) -> int | None:
-    """이 묶음보다 먼저 되돌려야 하는 뒤의 묶음. 여럿이면 가장 뒤의 것이다.
+async def changed_since(
+    conn: psycopg.AsyncConnection, table: Table, batches: list[int]
+) -> int | None:
+    """이 묶음들보다 먼저 되돌려야 하는 뒤의 묶음. 여럿이면 가장 뒤의 것이다.
 
     이 묶음의 행을 바꾼 것만이 아니다. 같은 행이 이미 있어서 그대로 두거나 넣지 않은 묶음과, 표를
     통째로 바꾼 묶음도 이 묶음을 되돌리면 넣은 것과 표가 달라진다.
     """
+    keyed = any(c.is_key and not c.generated for c in table.columns)
     cursor = await conn.execute(
         sql.SQL(
             """
             SELECT b.batch_id FROM (
                 SELECT batch_id FROM load.row_history
-                WHERE table_id = {table_id} AND (before ->> '_batch_id')::bigint = {batch}
+                WHERE table_id = {table_id} AND (before ->> '_batch_id')::bigint = ANY ({batches})
                 UNION
                 -- 가린 값은 같아도 잠근 원래 값을 새로 적은 것.
                 SELECT v.batch_id FROM {table} t JOIN load.sealed_value v ON v.row_ref = t._row_ref
-                WHERE t._batch_id = {batch}
+                WHERE t._batch_id = ANY ({batches})
                 UNION
-                SELECT batch_id FROM load.batch
-                WHERE table_id = {table_id} AND status = 'loaded'
-                  AND (mode = 'replace' OR (report ->> 'unchanged')::bigint > 0
-                       OR report -> 'rejected' ? 'pk_duplicate')
+                SELECT l.batch_id FROM load.batch l
+                WHERE l.table_id = {table_id} AND l.status = 'loaded'
+                  AND (l.mode = 'replace' AND l.feed_id IS NULL
+                       OR (l.report ->> 'unchanged')::bigint > 0
+                       OR l.report -> 'rejected' ? 'pk_duplicate')
+                  -- 키가 없는 표에서 조각은 자료의 같은 부분을 넣은 행만 견준다.
+                  AND ({keyed} OR l.feed_id IS NULL OR EXISTS (
+                      SELECT 1 FROM load.batch m WHERE m.batch_id = ANY ({batches})
+                        AND m.feed_id = l.feed_id AND m.slice = l.slice))
             ) touched JOIN load.batch b USING (batch_id)
-            WHERE b.load_order > (SELECT load_order FROM load.batch WHERE batch_id = {batch})
+            WHERE b.batch_id <> ALL ({batches}) AND b.load_order >
+                (SELECT min(load_order) FROM load.batch WHERE batch_id = ANY ({batches}))
             ORDER BY b.load_order DESC LIMIT 1
             """
         ).format(
-            table_id=sql.Literal(table.table_id), batch=sql.Literal(batch_id), table=table.place
+            table_id=sql.Literal(table.table_id),
+            batches=_ids(batches),
+            keyed=sql.Literal(keyed),
+            table=table.place,
         )
     )
     row = await cursor.fetchone()

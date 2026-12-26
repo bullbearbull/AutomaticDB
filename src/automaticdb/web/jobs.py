@@ -253,4 +253,28 @@ REASONS: dict[Reason, tuple[str, str, str, Retry]] = {
         "표를 다시 조회하고 고르세요.",
         "after_fix",
     ),
+    "no_such_feed": (
+        "not_found",
+        "그런 자료가 없습니다.",
+        "프로그램 자료의 목록을 다시 여세요.",
+        "after_fix",
+    ),
+    "table_not_loadable": (
+        "conflict",
+        "자료를 넣을 수 없는 표입니다.",
+        "올린 파일이나 프로그램 자료로 만든 표를 고르세요.",
+        "after_fix",
+    ),
+    "columns_needed": (
+        "conflict",
+        "비면 안 되는 컬럼에 넣을 것이 없습니다.",
+        "키와 비면 안 되는 컬럼마다 보내는 컬럼을 고르세요.",
+        "after_fix",
+    ),
+    "keys_needed": (
+        "conflict",
+        "줄을 구분하는 키가 없는 표에는 덮어쓸 수 없습니다.",
+        "더하기나 통째로 바꾸기를 고르거나, 새 표로 만들면서 키를 고르세요.",
+        "after_fix",
+    ),
 }

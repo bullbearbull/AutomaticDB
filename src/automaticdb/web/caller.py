@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import date
 from typing import Annotated, Any
 
 import psycopg
@@ -42,8 +43,12 @@ class Token:
     """프로그램이 쓰는 토큰."""
 
     token_id: int
+    #: 발급한 사람.
+    account_id: int
     abilities: frozenset[str]
     all_tables: bool
+    #: 기한이 얼마 남지 않았으면 그 날. 넣는 토큰의 답에 알린다.
+    ends_soon: date | None
 
     def require(self, permission: str) -> None:
         if permission not in self.abilities:
@@ -62,7 +67,8 @@ def _unknown() -> ApiError:
         "not_authenticated",
         "로그인하거나 쓸 수 있는 토큰을 보내야 합니다.",
         where=None,
-        what_to_do="화면에서 로그인하거나, Authorization: Bearer 헤더에 토큰을 실으세요.",
+        what_to_do="화면에서 로그인하거나, Authorization: Bearer 헤더에 토큰을 실으세요. "
+        "멈췄거나 기한이 지난 토큰이면 화면에서 새로 발급하세요.",
         retry="after_fix",
     )
 
@@ -125,23 +131,28 @@ async def _read_session(conn: psycopg.AsyncConnection, session: bytes, page: byt
 async def _read_token(conn: psycopg.AsyncConnection, text: str) -> Token:
     cursor = await conn.execute(
         """
-        SELECT t.token_id, t.abilities, t.all_tables, t.calls_per_minute, t.calls_per_day, a.role
+        SELECT t.token_id, t.account_id, t.abilities, t.all_tables,
+               t.calls_per_minute, t.calls_per_day, a.role,
+               CASE WHEN t.expires_at < now() + %(soon)s THEN t.expires_at::date END
         FROM access.api_token t
         JOIN access.account a USING (account_id)
         LEFT JOIN access.token_use u USING (token_id)
-        WHERE t.token_hash = %s AND t.stopped_at IS NULL AND t.expires_at > now() AND a.active
-          AND coalesce(u.last_used_at, t.created_at) > now() - %s
+        WHERE t.token_hash = %(hash)s AND t.stopped_at IS NULL AND t.expires_at > now()
+          AND a.active
+          -- 넣는 일은 몇 달에 한 번일 수 있어, 오래 쓰지 않았다고 막지 않는다. 기한은 그대로다.
+          AND (t.abilities = ARRAY['data:load']
+               OR coalesce(u.last_used_at, t.created_at) > now() - %(idle)s)
         """,
-        [digest(text), limits.TOKEN_IDLE],
+        {"hash": digest(text), "idle": limits.TOKEN_IDLE, "soon": limits.TOKEN_ENDS_SOON},
     )
     row = await cursor.fetchone()
     if row is None:
         raise _unknown()
-    token_id, abilities, all_tables, per_minute, per_day, role = row
+    token_id, account_id, abilities, all_tables, per_minute, per_day, role, ends_soon = row
     await _count(conn, token_id, per_minute, per_day)
     # 토큰은 발급한 사람보다 많은 일을 할 수 없다. 그 사람의 권한이 줄면 토큰도 준다.
     allowed = ROLES[role] & set(abilities)
-    return Token(token_id, frozenset(allowed), all_tables)
+    return Token(token_id, account_id, frozenset(allowed), all_tables, ends_soon)
 
 
 async def _count(

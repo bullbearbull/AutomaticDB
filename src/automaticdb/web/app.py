@@ -16,13 +16,22 @@ from psycopg_pool import PoolClosed, PoolTimeout
 from starlette.exceptions import HTTPException
 
 from automaticdb import __version__
-from automaticdb.access.change import UNUSABLE_NAME
 from automaticdb.access.passkey import local_site
 from automaticdb.access.permission import DATA_READ
-from automaticdb.loading.plan import BAD_TABLE
-from automaticdb.web import admin, catalog, changes, loads, login, query, screen
+from automaticdb.web import (
+    admin,
+    batches,
+    catalog,
+    changes,
+    feeds,
+    loads,
+    login,
+    query,
+    screen,
+)
 from automaticdb.web.caller import AnyCaller, Token, check_table
 from automaticdb.web.envelope import ApiError, failure, new_request_id, note, success
+from automaticdb.web.invalid import explain, unreadable
 from automaticdb.web.services import make_services
 
 _log = logging.getLogger("uvicorn.error")
@@ -73,6 +82,8 @@ def create_app() -> FastAPI:
     app.include_router(login.router)
     app.include_router(admin.router)
     app.include_router(loads.router)
+    app.include_router(batches.router)
+    app.include_router(feeds.router)
     app.include_router(changes.router)
     app.include_router(screen.router)
 
@@ -129,27 +140,12 @@ def create_app() -> FastAPI:
     async def on_invalid(request: Request, error: RequestValidationError) -> JSONResponse:
         # 기본 처리는 받은 본문을 그대로 돌려준다. 어디가 틀렸는지만 알린다.
         first = error.errors()[0]
-        where = _where(first["loc"])
-        if first["type"] == UNUSABLE_NAME:
-            return failure(request.state.request_id, _unusable_name(where))
-        if first["type"] == BAD_TABLE:
-            # 이쪽이 미리 적어 둔 문구다. 받은 값은 들어 있지 않다.
-            return failure(
-                request.state.request_id,
-                ApiError(
-                    "invalid_request",
-                    first["ctx"]["message"],
-                    where=where,
-                    what_to_do="알려 준 것을 고쳐서 다시 보내세요.",
-                    retry="after_fix",
-                ),
-            )
-        return failure(request.state.request_id, _unreadable_request(where))
+        return failure(request.state.request_id, explain(first, first["loc"][1:]))
 
     @app.exception_handler(HTTPException)
     async def on_http_error(request: Request, error: HTTPException) -> JSONResponse:
         if error.status_code not in (404, 405):
-            return failure(request.state.request_id, _unreadable_request(None))
+            return failure(request.state.request_id, unreadable(None))
         return failure(
             request.state.request_id,
             ApiError(
@@ -259,31 +255,3 @@ def create_app() -> FastAPI:
 
 def _origins(hosts: set[str]) -> set[str]:
     return {f"http://{host}" for host in hosts}
-
-
-def _unreadable_request(where: str | None) -> ApiError:
-    return ApiError(
-        "invalid_request",
-        "요청의 모양이 맞지 않습니다.",
-        where=where,
-        what_to_do="GET /v1/openapi.json 에서 요청의 모양을 확인하세요.",
-        retry="after_fix",
-    )
-
-
-def _unusable_name(where: str | None) -> ApiError:
-    return ApiError(
-        "invalid_request",
-        "쓸 수 없는 이름입니다.",
-        where=where,
-        what_to_do="한 글자 이상 적고, 이어 붙인 이모지, 줄바꿈, 보통이 아닌 빈칸은 빼세요.",
-        retry="after_fix",
-    )
-
-
-def _where(location: tuple[int | str, ...]) -> str | None:
-    """`("body", "where", 0, "op")`를 `where[0].op`로 적는다."""
-    text = ""
-    for part in location[1:]:
-        text += f"[{part}]" if isinstance(part, int) else f".{part}" if text else str(part)
-    return text or None

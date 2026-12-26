@@ -21,6 +21,8 @@ LOGIN_BLOCK = timedelta(minutes=15)
 
 #: 이만큼 쓰지 않은 토큰은 받지 않는다.
 TOKEN_IDLE = timedelta(days=60)
+#: 넣는 토큰의 기한이 이만큼 남으면 답에 알린다.
+TOKEN_ENDS_SOON = timedelta(days=14)
 
 #: 한 사람이 등록할 수 있는 기기.
 MOST_DEVICES = 20

@@ -16,7 +16,7 @@ from psycopg import sql
 from psycopg.types.json import Jsonb
 
 from automaticdb.access.change import HideOrDrop
-from automaticdb.access.job import ChangeSchema, CreateTable
+from automaticdb.access.job import ChangeSchema, ConfirmFeed, CreateTable
 from automaticdb.access.permission import SCHEMA_APPROVE
 from automaticdb.keeper.database import Refusal, fetch_one, require, writer
 from automaticdb.loading.numbers import WHOLE
@@ -27,6 +27,7 @@ from automaticdb.loading.plan import (
     ChangeType,
     DescribeColumn,
     DescribeTable,
+    FeedPlan,
     NewColumn,
     NewTable,
     RenameColumn,
@@ -534,6 +535,78 @@ def _relate(
     ).fetchone()
     # 이미 든 행은 그대로 둔다. 가리키는 곳이 없는 행이 있다고 알리기만 한다.
     return {"to_column": key, "orphans": row[0] if row else 0}
+
+
+def confirm_feed(conn: psycopg.Connection, job: ConfirmFeed) -> dict[str, Any]:
+    """프로그램이 보내는 자료를 넣을 표를 만들거나 고르고, 컬럼의 짝을 적는다."""
+    require(conn, job.account_id, SCHEMA_APPROVE)
+    plan = job.plan
+    with writer(conn) as schema, _whole(schema):
+        feed = schema.execute(
+            # 넣는 중인 조각이 이 행을 가리키고 있어도 된다.
+            "SELECT service, dataset FROM load.feed WHERE feed_id = %s FOR NO KEY UPDATE",
+            [job.feed_id],
+        ).fetchone()
+        if feed is None:
+            raise Refusal("no_such_feed")
+        if plan.new_table is not None:
+            table_id = _create(schema, plan.new_table)
+        else:
+            table = _Table(schema, plan.table)
+            for new in plan.add:
+                _add_column(schema, table, new)
+            table_id = table.table_id
+        columns = _match_columns(schema, table_id, plan)
+        # 자료의 한 부분만 바꿀 때 그 부분의 행을 찾는다. 이름의 앞이 밑줄이라 표와 겹치지 않는다.
+        schema.execute(
+            sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (_batch_id)").format(
+                sql.Identifier(f"_batch_{table_id}"), sql.Identifier("business", plan.table)
+            )
+        )
+        schema.execute(
+            "UPDATE load.feed SET table_id = %s, mode = %s, columns = %s, proposal = NULL,"
+            " proposed_at = NULL, confirmed_by = %s, confirmed_at = now() WHERE feed_id = %s",
+            [table_id, plan.mode, Jsonb(columns), job.account_id, job.feed_id],
+        )
+        detail = {
+            "service": feed[0],
+            "dataset": feed[1],
+            "mode": plan.mode,
+            "new_table": plan.new_table is not None,
+            "added": [c.name for c in plan.add],
+            "columns": {c.name: c.column for c in plan.columns},
+        }
+        _note(schema, job.account_id, plan.table, "feed.confirm", detail)
+    return {"table_id": table_id}
+
+
+def _match_columns(
+    schema: psycopg.Connection, table_id: int, plan: FeedPlan
+) -> dict[str, int | None]:
+    """보내는 쪽이 부르는 이름마다 넣을 컬럼의 번호. 뒤에 컬럼의 이름을 바꿔도 짝이 남는다."""
+    place = f"business.{plan.table}"
+    rows = schema.execute(
+        """
+        SELECT a.attname, e.column_id, coalesce(e.is_key, false), a.attnotnull,
+               a.attidentity <> ''
+        FROM pg_attribute a
+        LEFT JOIN catalog.column_entry e
+            ON e.table_id = %s AND e.name = a.attname AND e.hidden_at IS NULL
+        WHERE a.attrelid = %s::regclass AND a.attnum > 0 AND NOT a.attisdropped
+        """,
+        [table_id, place],
+    ).fetchall()
+    if not any(name == "_row_ref" for name, *_ in rows):
+        raise Refusal("table_not_loadable")
+    usable = {row[0]: row for row in rows if row[1] is not None and not row[4]}
+    chosen = {c.column for c in plan.columns if c.column is not None}
+    if not chosen <= set(usable):
+        raise Refusal("no_such_column")
+    if any(needed and name not in chosen for name, _, _, needed, _ in usable.values()):
+        raise Refusal("columns_needed")
+    if plan.mode == "upsert" and not any(key for _, _, key, _, _ in usable.values()):
+        raise Refusal("keys_needed")
+    return {c.name: usable[c.column][1] if c.column else None for c in plan.columns}
 
 
 def check_hide_or_drop(conn: psycopg.Connection, wanted: HideOrDrop) -> None:

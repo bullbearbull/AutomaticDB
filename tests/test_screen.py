@@ -12,11 +12,13 @@ import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 import pytest
 from playwright.sync_api import CDPSession, FilePayload, Page, expect, sync_playwright
 
 from tests.conftest import Server
+from tests.feeding import Piece, Program
 
 BROWSER = os.environ.get("AUTOMATICDB_TEST_BROWSER")
 PICTURES = os.environ.get("AUTOMATICDB_TEST_PICTURES")
@@ -291,6 +293,161 @@ def test_a_table_is_changed_through_the_screen(screen: Screen) -> None:
     expect(page.get_by_text("거래처에 낸 발주")).to_be_visible()
     seen = [re.findall(r"status of (\d+)", problem) for problem in screen.problems]
     assert seen == [["400"]], screen.problems
+
+
+def second_device(screen: Screen, first: str) -> None:
+    """토큰을 발급할 수 있게 기기를 하나 더 등록한다."""
+    page = screen.page
+    page.get_by_label("새 기기의 이름").fill("보안 키")
+    screen.button("더하기")
+    screen.title("새 기기 등록")
+    screen.plug("usb")
+    screen.touch(first, yes=False)
+    screen.button("새 기기로 확인")
+    screen.title("내 기기")
+    screen.touch(first, yes=True)
+
+
+def test_what_a_program_sends_is_settled_through_the_screen(screen: Screen) -> None:
+    page, server = screen.page, screen.server
+    second_device(screen, start(screen))
+
+    # 넣기 전용 토큰은 부를 표의 이름을 적어 발급한다.
+    screen.button("토큰")
+    page.get_by_label("이름", exact=True).fill("공시 수집")
+    expect(page.get_by_label("프로그램이 부르는 표의 이름")).to_be_hidden()
+    page.get_by_label("쓰임").select_option("넣기 전용")
+    expect(page.get_by_text("볼 수 있는 표", exact=True)).to_be_hidden()
+    screen.button("발급")
+    expect(page.get_by_role("status")).to_contain_text("표의 이름을 하나 이상")
+    page.get_by_label("프로그램이 부르는 표의 이름").fill("filings, companies")
+    screen.picture("19-넣기 전용 토큰")
+    screen.button("발급")
+    token = page.locator("#token")
+    expect(token).to_contain_text("adb_")
+    program = Program(server, {"Authorization": f"Bearer {token.inner_text()}"})
+    expect(page.get_by_role("row", name="공시 수집")).to_contain_text("넣기 전용")
+    expect(page.get_by_role("row", name="공시 수집")).to_contain_text("filings")
+
+    # 처음 온 자료는 새 표로 만든다. 보낸 글자를 HTML로 읽지 않아야 한다.
+    screen.button("프로그램 자료")
+    expect(page.get_by_text("아직 정한 자료가 없습니다")).to_be_visible()
+    columns = ["rcept_no", "corp_name", "rcept_dt", "note"]
+    rows = [(f"2026010100{i:04}", f"<b>회사 {i}</b>", "20260101", None) for i in range(200)]
+    types = {
+        "rcept_no": {"source_column": "접수번호"},
+        "corp_name": {"source_column": "회사 이름"},
+        "rcept_dt": {"source_column": "접수일"},
+    }
+    first = Piece("filings", columns, rows, ["rcept_no"], types=types, mode="replace")
+    assert program.one(first)["state"] == "waiting"
+    screen.button("프로그램 자료")
+    row = page.get_by_role("row", name="filings")
+    expect(row).to_contain_text("넣을 표를 정하세요")
+    screen.picture("20-프로그램 자료")
+    row.get_by_role("button", name="정하기").click()
+    screen.title("filings 넣을 곳 정하기")
+    expect(page.get_by_label("rcept_no 키")).to_be_checked()
+    expect(page.get_by_label("rcept_no 이름")).to_have_value("접수번호")
+    expect(page.get_by_label("넣는 방법")).to_have_value("replace")
+    page.get_by_label("표의 이름").fill("공시")
+    page.get_by_label("한 줄은 무엇인가").fill("공시 한 건")
+    page.get_by_label("note 넣기").uncheck()
+    expect(page.get_by_label("note 이름")).to_be_disabled()
+    screen.picture("21-새 표로 받기")
+    screen.button("표를 만들고 받기")
+    expect(page.get_by_role("status")).to_contain_text("누구의 정보인지 고르세요")
+    page.get_by_label("누구의 정보인가").select_option("사람의 정보가 없음")
+    screen.button("표를 만들고 받기")
+    expect(page.get_by_role("status")).to_contain_text("정했습니다")
+    expect(page.get_by_role("row", name="공시 (filings)")).to_be_visible()
+    assert program.one(first)["state"] == "loaded"
+    screen.button("표")
+    page.get_by_role("row", name="공시 (filings)").get_by_role("button", name="열기").click()
+    expect(page.get_by_text("<b>회사 3</b>")).to_be_visible()
+
+    # 처음 보는 컬럼이 오면 멈추고, 정하면 이어진다.
+    fields: dict[str, Any] = {"types": types, "mode": "replace"}
+    wider = Piece(
+        "filings", [*columns, "market"], [(*r, "K") for r in rows], ["rcept_no"], **fields
+    )
+    assert program.one(wider)["reasons"] == ["new_columns"]
+    screen.button("프로그램 자료")
+    row = page.get_by_role("row", name="처음 보는 컬럼")
+    expect(row).to_contain_text("market")
+    row.get_by_role("button", name="정하기").click()
+    expect(page.get_by_label("넣을 표")).to_have_value("filings")
+    expect(page.get_by_label("note 넣을 컬럼")).to_have_value("")
+    expect(page.get_by_label("rcept_no 넣을 컬럼")).to_have_value("rcept_no")
+    page.get_by_label("market 넣을 컬럼").select_option("새 컬럼으로 더하기")
+    page.get_by_label("market 등급").select_option("해당 없음")
+    screen.picture("22-처음 보는 컬럼")
+    screen.button("이대로 받기")
+    expect(page.get_by_role("status")).to_contain_text("정했습니다")
+    answer = program.one(wider)
+    assert (answer["state"], answer["report"]["changed"]) == ("loaded", 200)
+
+    # 많이 지우는 조각은 멈추고, 사람이 보고 넣기로 한다.
+    short = [*wider.rows[:5], (None, "키 없음", "20260101", None, "K")]
+    shrunk = Piece("filings", wider.columns, short, ["rcept_no"], **fields)
+    assert program.one(shrunk)["reasons"] == [
+        "too_many_wrong",
+        "too_many_deleted",
+        "wrong_and_deleted",
+    ]
+    screen.button("프로그램 자료")
+    row = page.get_by_role("row", name="195행을 지웁니다")
+    expect(row).to_contain_text("틀린 행이 5%를 넘습니다")
+    screen.picture("23-멈춘 조각")
+    row.get_by_role("button", name="자세히").click()
+    screen.title("3번 조각: filings")
+    page.get_by_text("넣지 않는 행의 줄 번호").click()
+    expect(page.get_by_role("row", name="rcept_no")).to_contain_text("6")
+    screen.picture("24-멈춘 조각 자세히")
+    screen.button("그래도 넣기")
+    expect(page.get_by_role("status")).to_contain_text("넣기로 했습니다")
+    expect(page.get_by_text("다시 보내면 들어갑니다")).to_have_count(2)
+    assert program.one(shrunk)["state"] == "loaded"
+
+    # 번호가 있으면 그 컬럼에서 정하게 한다. 번호는 지어낸 것이다.
+    numbers = Piece(
+        "filings",
+        columns,
+        [("1", "900101-1234567", "20260102", None)],
+        ["rcept_no"],
+        slice="2",
+        **fields,
+    )
+    assert program.one(numbers)["reasons"] == ["numbers_found"]
+    screen.button("프로그램 자료")
+    row = page.get_by_role("row", name="주민등록번호나 카드번호")
+    row.get_by_role("button", name="자세히").click()
+    expect(page.get_by_role("button", name="그래도 넣기")).to_have_count(0)
+    screen.button("corp_name 컬럼 열기")
+    screen.title("공시의 회사 이름")
+    screen.button("프로그램 자료")
+    page.get_by_role("row", name="주민등록번호나 카드번호").get_by_role("button").click()
+    screen.button("받지 않기")
+    expect(page.get_by_role("status")).to_contain_text("받지 않기로 했습니다")
+    expect(page.get_by_role("heading", name="멈춘 조각")).to_have_count(0)
+
+    # 수집 하나를 통째로 되돌린다.
+    # `note`는 넣지 않기로 했으니 오지 않아도 알리지 않는다.
+    program.one(
+        Piece("filings", columns, [("2", "나라", None, None)], ["rcept_no"], slice="3", **fields)
+    )
+    screen.button("프로그램 자료")
+    expect(page.get_by_text("오지 않은 컬럼: market")).to_be_visible()
+    row = page.get_by_role("row", name=shrunk.run_id)
+    row.get_by_role("button", name="되돌리기").click()
+    screen.picture("25-최근의 수집")
+    screen.button("정말 되돌리기")
+    expect(page.get_by_role("status")).to_contain_text("1개를 되돌렸습니다")
+    expect(page.get_by_role("row", name=shrunk.run_id)).to_contain_text("되돌림 1")
+    screen.button("표")
+    page.get_by_role("row", name="공시 (filings)").get_by_role("button", name="열기").click()
+    expect(page.get_by_text("<b>회사 19</b>")).to_be_visible()
+    assert screen.problems == []
 
 
 def test_the_whole_way_through_the_screen(screen: Screen) -> None:
