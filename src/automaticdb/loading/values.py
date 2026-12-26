@@ -31,7 +31,7 @@ _INTEGER = re.compile(r"-?(?:0|[1-9][0-9]{0,29})")
 _NUMBER = re.compile(r"-?(?:(?:0|[1-9][0-9]*)(?:\.[0-9]*)?|\.[0-9]+)")
 _DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _TIME = re.compile(
-    r"([0-9]{4}-[0-9]{2}-[0-9]{2})[T ]([0-9]{2}:[0-9]{2}(?::[0-9]{2})?)(?:\.[0-9]{1,6})?"
+    r"([0-9]{4}-[0-9]{2}-[0-9]{2})[T ]([0-9]{2}:[0-9]{2}(?::[0-9]{2})?)(?:\.([0-9]{1,9}))?"
     r"(Z|[+-](?:0[0-9]|1[0-5])(?:(?::[0-5][0-9](?::[0-5][0-9])?)|[0-5][0-9])?)?"
 )
 #: PostgreSQL의 숫자가 담는 자릿수보다 훨씬 작게 잡는다.
@@ -58,16 +58,18 @@ def _is_date(text: str) -> bool:
 
 def _is_time(text: str, *, zoned: bool) -> bool:
     found = _TIME.fullmatch(text)
-    if found is None or (found[3] is not None) != zoned:
+    if found is None or (found[4] is not None) != zoned:
         return False
-    # 소수점은 초 뒤에만 온다.
-    if "." in text and found[2].count(":") != 2:
+    # 소수점은 초 뒤에만 오고, 마이크로초 뒤의 자리는 0만 된다.
+    fraction = found[3]
+    if fraction is not None and (found[2].count(":") != 2 or fraction[6:].strip("0")):
         return False
     try:
         moment = datetime.fromisoformat(f"{found[1]}T{found[2]}")
     except ValueError:
         return False
-    # 시간대를 옮겨도 날짜가 0001년부터 9999년 사이에 남아야 한다.
+    # 시간대가 붙은 값은 서버의 시간대로 옮겨 보여 주므로, 옮긴 뒤에도 날짜가 0001년부터
+    # 9999년 사이에 남도록 두 끝의 해는 받지 않는다.
     return not zoned or 1 < moment.year < 9999
 
 
@@ -112,9 +114,11 @@ class Guess:
         self._left = list(_GUESSES)
 
     def see(self, text: str) -> None:
-        if not self._left:
+        plain = text.strip()
+        # 빈 칸은 빈 값이라 짐작을 바꾸지 않는다.
+        if not plain or not self._left:
             return
-        self._left = [kind for kind in self._left if fits(text.strip(), kind)]
+        self._left = [kind for kind in self._left if fits(plain, kind)]
 
     def answer(self, *, seen: int) -> ColumnType:
         return self._left[0] if self._left and seen else "text"

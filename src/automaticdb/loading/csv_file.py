@@ -19,7 +19,7 @@ Delimiter = Literal[",", "\t", ";", "|"]
 DELIMITERS: tuple[Delimiter, ...] = (",", "\t", ";", "|")
 
 #: 엑셀이 구분 기호를 알리려고 첫 줄에 적는 표시.
-_SEP_LINE = re.compile(r"sep=([,;\t|])")
+_SEP_LINE = re.compile(r"[ \t]*sep=([,;\t|])[ \t]*", re.IGNORECASE)
 #: 사람이 실제로 올리는 바이너리 파일의 첫 바이트 표식. 내용을 풀어 보지 않고 여기서만 본다.
 _BINARIES: tuple[tuple[bytes, str, str], ...] = (
     (
@@ -142,6 +142,11 @@ class Shape:
 def read_text(body: bytes) -> tuple[str, str]:
     """글자로 바꾼다. 어느 인코딩인지도 돌려준다. 표가 아니라 그림·문서인 바이너리는 거절한다."""
     _refuse_binary(body)
+    # BOM이 겹쳐 붙었거나 cp949 본문 앞에 붙었으면 표시만 떼고 본문을 읽는다.
+    start = 0
+    while body.startswith(b"\xef\xbb\xbf", start):
+        start += 3
+    body = body[start:]
     wide = body.startswith((b"\xff\xfe", b"\xfe\xff"))
     choices = ["utf-16"] if wide else ["utf-8-sig", "cp949"]
     for encoding in choices:
@@ -149,6 +154,8 @@ def read_text(body: bytes) -> tuple[str, str]:
             text = body.decode(encoding)
         except UnicodeDecodeError:
             continue
+        # 겹쳐 붙은 BOM은 첫 제목에 남기지 않는다.
+        text = text.lstrip("\ufeff")
         if "\x00" in text:
             break
         # 파일 맨 끝의 Ctrl-Z는 도스 시절의 끝 표시다. 마지막 글자로만 남아 있으면 행이 아니다.
@@ -217,13 +224,15 @@ def _quotes_aligned(text: str, delimiter: Delimiter) -> bool:
 
 def _guess_delimiter(text: str) -> Delimiter:
     """앞의 몇 줄에서 칸 수가 고르고 따옴표가 맞는 것을 고른다."""
-    head = "".join(text.splitlines(keepends=True)[:_LOOK_LINES])
+    # 빈 줄은 행이 아니므로, 제목 줄이 표본에 들도록 빈 줄을 빼고 본다.
+    lines = [line for line in text.splitlines(keepends=True) if line.strip()]
+    head = "".join(lines[:_LOOK_LINES])
 
     def score(delimiter: Delimiter) -> tuple[float, int, int]:
         widths = [
             len(cells)
             for cells in csv.reader(io.StringIO(head, newline=""), delimiter=delimiter)
-            if cells
+            if any(cell.strip() for cell in cells)
         ]
         if not widths or widths[0] < 2:
             return 0.0, 0, 0
