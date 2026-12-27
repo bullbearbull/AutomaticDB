@@ -571,11 +571,16 @@ def test_choices_that_keep_data_coming_are_made_at_once(screen: Screen) -> None:
     screen.button("프로그램 자료")
     page.get_by_role("row", name="accounts").get_by_role("button", name="정하기").click()
     page.get_by_label("amount 번호").select_option("그런 번호가 아님")
-    page.get_by_label("name 번호").select_option("주민등록번호 가리기")
-    expect(page.get_by_label("name 타입")).to_be_disabled()
-    expect(page.get_by_label("name 등급")).to_have_value("L3")
-    page.get_by_label("name 번호").select_option("아직 답하지 않음")
-    page.get_by_label("name 등급").select_option("해당 없음")
+    page.get_by_label("before 타입").select_option("numeric")
+    page.get_by_label("before 번호").select_option("주민등록번호 가리기")
+    expect(page.get_by_label("before 타입")).to_be_disabled()
+    expect(page.get_by_label("before 타입")).to_have_value("text")
+    expect(page.get_by_label("before 등급")).to_have_value("L3")
+    # 가리지 않기로 되돌리면 앞에 고른 타입과 등급으로 돌아간다.
+    page.get_by_label("before 번호").select_option("아직 답하지 않음")
+    expect(page.get_by_label("before 타입")).to_have_value("numeric")
+    expect(page.get_by_label("before 등급")).to_have_value("")
+    page.get_by_label("before 타입").select_option("text")
     expect(page.get_by_label("firm 번호").locator("option")).to_have_count(2)
     expect(page.get_by_label("receipt 새로 낼 때마다 달라짐")).not_to_be_checked()
     expect(page.get_by_label("firm 새로 낼 때마다 달라짐")).to_be_hidden()
@@ -594,6 +599,11 @@ def test_choices_that_keep_data_coming_are_made_at_once(screen: Screen) -> None:
     screen.button("번호를 어떻게 할지 고르기")
     expect(page.get_by_label("amount 번호")).to_be_hidden()
     page.get_by_label("before 번호").select_option("그런 번호가 아님")
+    # 넣을 컬럼을 바꾸면 답이 따라가지 않는다.
+    page.get_by_label("before 넣을 컬럼").select_option("넣지 않음")
+    page.get_by_label("before 넣을 컬럼").select_option("before (before)")
+    expect(page.get_by_label("before 번호")).to_have_value("")
+    page.get_by_label("before 번호").select_option("그런 번호가 아님")
     screen.button("이대로 받기")
     expect(page.get_by_role("status")).to_contain_text("정했습니다")
 
@@ -608,6 +618,14 @@ def test_choices_that_keep_data_coming_are_made_at_once(screen: Screen) -> None:
     expect(page.get_by_label("receipt 새로 낼 때마다 달라짐")).to_be_checked()
     expect(page.get_by_label("name 새로 낼 때마다 달라짐")).not_to_be_checked()
     screen.picture("30-달라지는 컬럼 정하기")
+    # 넣을 표를 바꿔 보고 돌아와도, 뺀 것은 다시 골라지지 않는다.
+    page.get_by_label("receipt 새로 낼 때마다 달라짐").uncheck()
+    page.get_by_label("넣을 표").select_option("새 표로 만들기")
+    expect(page.get_by_label("표의 이름")).to_be_visible()
+    page.get_by_label("넣을 표").select_option("accounts")
+    expect(page.get_by_label("receipt 넣을 컬럼")).to_be_visible()
+    expect(page.get_by_label("receipt 새로 낼 때마다 달라짐")).not_to_be_checked()
+    page.get_by_label("receipt 새로 낼 때마다 달라짐").check()
     screen.button("이대로 받기")
     expect(page.get_by_role("status")).to_contain_text("정했습니다")
     for piece in (again, accounts("r3", "0")):
@@ -616,6 +634,17 @@ def test_choices_that_keep_data_coming_are_made_at_once(screen: Screen) -> None:
     screen.button("프로그램 자료")
     page.get_by_role("row", name="재무제표 (accounts)").get_by_role("button", name="바꾸기").click()
     expect(page.get_by_label("receipt 새로 낼 때마다 달라짐")).to_be_checked()
+
+    # 모두 비어서 온 컬럼은 달라지는 컬럼이라고 권하지 않는다.
+    empty = accounts("r4", "0")
+    empty.rows = [(*row[:3], None, row[4]) for row in empty.rows]
+    assert "missing_columns" in program.one(empty)["reasons"]
+    screen.button("프로그램 자료")
+    page.get_by_role("row", name="모두 비어서 온 컬럼이 있습니다(amount)").get_by_role(
+        "button", name="자세히"
+    ).click()
+    expect(page.get_by_role("button", name="그래도 넣기")).to_be_visible()
+    expect(page.get_by_role("button", name="달라져도 묻지 않을")).to_have_count(0)
     assert screen.problems == []
 
 

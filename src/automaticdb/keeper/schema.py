@@ -557,7 +557,8 @@ def confirm_feed(conn: psycopg.Connection, job: ConfirmFeed) -> dict[str, Any]:
     with writer(conn) as schema, _whole(schema):
         feed = schema.execute(
             # 넣는 중인 조각이 이 행을 가리키고 있어도 된다.
-            "SELECT service, dataset, table_id, columns, coalesce(proposal, sent) ->> 'mode'"
+            "SELECT service, dataset, table_id, columns, coalesce(proposal, sent) ->> 'mode',"
+            " renewed"
             " FROM load.feed WHERE feed_id = %s FOR NO KEY UPDATE",
             [job.feed_id],
         ).fetchone()
@@ -571,10 +572,21 @@ def confirm_feed(conn: psycopg.Connection, job: ConfirmFeed) -> dict[str, Any]:
                 _add_column(schema, table, new)
             table_id = table.table_id
         columns = _match_columns(schema, table_id, plan)
+        renewed = list(plan.renewed)
         if feed[2] == table_id:
-            columns |= _keep_hidden(schema, feed[3], columns)
+            hidden = _keep_hidden(schema, feed[3], columns)
+            columns |= hidden
+            if plan.mode == "replace":
+                renewed += [name for name in feed[5] if name in hidden]
         if plan.mode == "replace" and feed[4] != "replace":
             raise Refusal("replace_not_sent")
+        # 뒤에서 거절되면 번호의 답도 남지 않는다. 묶음을 가르는 컬럼을 가렸는지는 그다음에 본다.
+        for one in plan.columns:
+            if one.column is not None and one.replacement is not None:
+                table = _Table(schema, plan.table)
+                was = _set_replacement(schema, table, table.column(one.column), one.replacement)
+                change = {"column": one.column, "replacement": one.replacement} | was
+                _note(schema, job.account_id, plan.table, "column.replacement", change)
         _settle_groups(schema, job.feed_id, table_id, plan)
         if feed[2] is not None and feed[2] != table_id:
             _drop_group_index(schema, feed[2])
@@ -589,7 +601,7 @@ def confirm_feed(conn: psycopg.Connection, job: ConfirmFeed) -> dict[str, Any]:
                 table_id,
                 plan.mode,
                 list(plan.group_by),
-                list(plan.renewed),
+                renewed,
                 Jsonb(columns),
                 job.account_id,
                 job.feed_id,
@@ -600,7 +612,7 @@ def confirm_feed(conn: psycopg.Connection, job: ConfirmFeed) -> dict[str, Any]:
             "dataset": feed[1],
             "mode": plan.mode,
             "group_by": list(plan.group_by),
-            "renewed": list(plan.renewed),
+            "renewed": renewed,
             "new_table": plan.new_table is not None,
             "added": [c.name for c in plan.add],
             "columns": {c.name: c.column for c in plan.columns},

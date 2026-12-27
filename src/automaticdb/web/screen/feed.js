@@ -27,14 +27,19 @@ const PIECE_STOPS = {
     `주민등록번호나 카드번호 같은 모양이 있습니다(${report.columns.join(", ")}). 그 컬럼의 번호를 어떻게 할지 고르세요.`,
   too_many_wrong: () => "틀린 행이 5%를 넘습니다. 그 행을 빼고 넣습니다.",
   too_many_superseded: () => "키는 같은데 값이 다른 행이 5%를 넘습니다. 마지막에 나온 행만 넣습니다.",
-  too_many_deleted: ({ deleted, renewed = [], vanished }) =>
+  too_many_deleted: ({ deleted, renewed = [], vanished = deleted }) =>
     `보낸 묶음 전체나 그 가운데 하나에서, 있던 행의 20%가 넘게 없어집니다. 모두 ${count(deleted)}행을 지웁니다.` +
     (renewed.length
       ? ` 그런데 새로 낼 때마다 달라지는 것으로 보이는 컬럼(${renewed.join(", ")})을 빼고 보면 ${count(vanished)}행만 없어지거나 바뀝니다.`
-      : ""),
-  missing_columns: ({ lost, lost_hidden }) => {
+      : "") +
+    // 앞에 정한 컬럼은 이미 빼고 셌다.
+    (!renewed.length && vanished !== deleted ? ` 그 가운데 ${count(vanished)}행은 정말 없어지거나 내용이 바뀝니다.` : ""),
+  missing_columns: ({ lost, lost_hidden, blank = [] }) => {
     const names = [...lost, ...(lost_hidden ? [`숨긴 컬럼 ${count(lost_hidden)}개`] : [])];
-    return `지우는 행에 있던 값이 새 행에는 없습니다(${names.join(", ")}).`;
+    return (
+      `지우는 행에 있던 값이 새 행에는 없습니다(${names.join(", ")}).` +
+      (blank.length ? ` 모두 비어서 온 컬럼이 있습니다(${blank.join(", ")}). 보내는 프로그램을 확인하세요.` : "")
+    );
   },
   wrong_and_deleted: (report) =>
     `넣지 않는 행이 ${count(report.left_out)}개 있습니다. 표에 있던 행이면, 보냈는데도 지워집니다.`,
@@ -67,7 +72,7 @@ const CHOICES_NOTE =
   "고르지 않으면 그런 모양이 나올 때 묻습니다.";
 const RENEWED_NOTE =
   `'${RENEWED}'은 접수번호나 판의 번호처럼, 고치거나 새로 내면 모든 행에서 바뀌는 컬럼에 고릅니다. ` +
-  "그 컬럼만 달라진 행은 없어지는 행으로 세지 않고, 그 컬럼이 비어서 와도 묻지 않습니다.";
+  "그 컬럼의 값은 바뀌거나 비어서 와도 묻지 않고 넣으니, 금액 같은 내용에는 고르지 마세요.";
 
 const feedName = (feed) => `${feed.dataset} (${feed.service})`;
 
@@ -185,8 +190,8 @@ async function showPiece(piece, feeds) {
   const path = `/v1/feeds/pieces/${piece.batch_id}`;
   const numbers = report.stops.includes("numbers_found");
   const accept = async () => {
-    const { stops, changed, deleted, left_out } = report;
-    await call(`${path}/accept`, { stops, changed, deleted, left_out });
+    const { stops, changed, deleted, left_out, vanished, losing } = report;
+    await call(`${path}/accept`, { stops, changed, deleted, left_out, vanished, losing });
     await showFeeds();
     tell("넣기로 했습니다. 프로그램이 다시 보내면 들어갑니다.");
   };
@@ -196,7 +201,7 @@ async function showPiece(piece, feeds) {
     tell("받지 않기로 했습니다.");
   };
   // 이 조각을 보고 정할 것. 번호를 어떻게 할지와, 달라져도 묻지 않을 컬럼이다.
-  const hints = { numbers: numbers ? report.columns : [], renewed: [...(report.renewed || []), ...(report.blank || [])] };
+  const hints = { numbers: numbers ? report.columns : [], renewed: report.renewed || [] };
   const usable = person.role === "admin" && feed.table && !feed.table_hidden;
   frame(
     showFeeds,
@@ -209,7 +214,7 @@ async function showPiece(piece, feeds) {
       "p",
       { className: "quiet" },
       "행은 저장하지 않았습니다. 넣기로 하면 프로그램이 다음에 같은 것을 다시 보낼 때 들어갑니다. " +
-        "그때 빼거나, 바꾸거나, 지우는 행이 이보다 늘었으면 다시 멈춥니다.",
+        "그때 빼거나, 바꾸거나, 지우는 행이나 잃는 값이 이보다 늘었으면 다시 멈춥니다.",
     ),
     make(
       "p",
@@ -232,6 +237,8 @@ async function showPiece(piece, feeds) {
 
 // `hints`는 멈춘 조각을 보고 왔을 때, 그 조각에서 찾은 것이다.
 async function showFeed(feed, chosen = undefined, hints = { numbers: [], renewed: [] }) {
+  // 넣을 표를 바꿔 보아도, 고르거나 뺀 것이 남는다.
+  hints.picked ??= new Set([...feed.renewed, ...hints.renewed]);
   const { tables } = (await call("/v1/tables")).data;
   const places = tables.filter((table) => table.accepts_files);
   // 같은 이름의 표가 이미 있으면 그 표를 먼저 권한다.
@@ -256,7 +263,7 @@ async function showFeed(feed, chosen = undefined, hints = { numbers: [], renewed
     make("h1", {}, `${feed.dataset} 넣을 곳 정하기`),
     make("p", { className: "quiet" }, `${feed.service} 프로그램이 ${feed.target}(이)라는 이름으로 보냅니다.`),
     field("넣을 표", place),
-    target ? feedInto(feed, columns, target, save, hints) : feedNew(feed, columns, save),
+    target ? feedInto(feed, columns, target, save, hints) : feedNew(feed, columns, save, hints),
   );
 }
 
@@ -275,12 +282,23 @@ function toldColumn(column) {
 // 묶음을 가르는 컬럼의 값은 가릴 수 없다.
 const hidingFor = (group) => [["", "아직 답하지 않음"], ...HIDING.filter(([one]) => !group || !seals(one))];
 
-function renewedBox(name, checked) {
-  const box = make("input", { type: "checkbox", checked, "aria-label": `${name} ${RENEWED}` });
+function renewedBox(name, { picked }) {
+  const box = make("input", { type: "checkbox", checked: picked.has(name), "aria-label": `${name} ${RENEWED}` });
+  box.addEventListener("change", () => (box.checked ? picked.add(name) : picked.delete(name)));
   return { box, label: make("label", {}, box, ` ${RENEWED}`) };
 }
 
-function feedNew(feed, columns, save) {
+// 가리는 컬럼은 글자이고 등급이 L3이다. 가리지 않기로 되돌리면 앞에 고른 것도 되돌린다.
+function hidingSwitch(type, level) {
+  let before = null;
+  return (hidden) => {
+    if (hidden && !before) before = [type.value, level.value];
+    if (hidden) [type.value, level.value] = ["text", "L3"];
+    else if (before) [[type.value, level.value], before] = [before, null];
+  };
+}
+
+function feedNew(feed, columns, save, hints) {
   const groups = groupsOf(feed);
   const keys = feed.proposal && !groups.length ? feed.proposal.keys : [];
   const mode = choice(
@@ -300,17 +318,17 @@ function feedNew(feed, columns, save) {
       key: named(make("input", { type: "checkbox", checked: keys.includes(column.name) }), "키"),
       level: named(choice(LEVELS, column.sensitivity), "등급"),
       hide: named(choice(hidingFor(groups.includes(column.name))), "번호"),
-      renewed: renewedBox(column.name, false),
+      renewed: renewedBox(column.name, hints),
     };
+    const turn = hidingSwitch(row.type, row.level);
     const settle = () => {
       const whole = mode.value === "replace";
       const group = whole && groups.includes(column.name);
       const hidden = seals(row.hide.value);
       // 묶음을 가르는 컬럼은 꼭 넣고, 값이 달라지지 않게 글자로 둔다.
-      if (group) row.take.checked = true;
-      if (group || hidden) row.type.value = "text";
+      turn(hidden);
+      if (group) [row.take.checked, row.type.value] = [true, "text"];
       if (whole || hidden) row.key.checked = false;
-      if (hidden) row.level.value = "L3";
       row.take.disabled = group;
       row.label.disabled = row.hide.disabled = !row.take.checked;
       row.level.disabled = hidden || !row.take.checked;
@@ -427,13 +445,14 @@ function feedInto(feed, columns, target, save, hints) {
     const level = choice(LEVELS, column.sensitivity, { "aria-label": `${column.name} 등급` });
     const type = choice(TYPES, column.type, { "aria-label": `${column.name} 타입` });
     const hide = choice(hidingFor(group), "", { "aria-label": `${column.name} 번호` });
-    const renewed = renewedBox(column.name, [...feed.renewed, ...hints.renewed].includes(column.name));
+    const renewed = renewedBox(column.name, hints);
     const row = { column, into, level, type, hide, renewed, isNew, found: hints.numbers.includes(column.name) };
+    const turn = hidingSwitch(type, level);
     const settle = () => {
       const made = into.value === "+";
       const hidden = made && seals(hide.value);
-      if (group || hidden) type.value = "text";
-      if (hidden) level.value = "L3";
+      turn(hidden);
+      if (group) type.value = "text";
       level.hidden = type.hidden = !made;
       type.disabled = group || hidden;
       level.disabled = hidden;
@@ -441,6 +460,8 @@ function feedInto(feed, columns, target, save, hints) {
       hide.hidden = !into.value || Boolean(answered.get(into.value));
       renewed.label.hidden = mode.value !== "replace" || group || !into.value;
     };
+    // 번호의 답은 고른 컬럼에 한 것이다. 다른 컬럼으로 옮기지 않는다.
+    into.addEventListener("change", () => (hide.value = ""));
     for (const control of [into, hide, mode]) control.addEventListener("change", settle);
     settle();
     return row;
@@ -449,11 +470,6 @@ function feedInto(feed, columns, target, save, hints) {
     if (!mode.value) return tell("넣는 방법을 고르세요.", true);
     const left = rows.find((row) => row.found && !row.hide.hidden && !row.hide.value);
     if (left) return tell(`'${left.column.name}' 컬럼에 번호 모양이 있습니다. 어떻게 할지 고르세요.`, true);
-    for (const row of rows) {
-      if (row.hide.hidden || !row.hide.value || row.into.value === "+") continue;
-      const change = { table: target.name, column: row.into.value, replacement: row.hide.value };
-      await call("/v1/changes", { action: "column.replacement", ...change });
-    }
     await save({
       table: target.name,
       mode: mode.value,
@@ -471,6 +487,7 @@ function feedInto(feed, columns, target, save, hints) {
       columns: rows.map((row) => ({
         name: row.column.name,
         column: row.into.value === "+" ? row.column.name : row.into.value || null,
+        replacement: row.into.value === "+" || row.hide.hidden ? null : row.hide.value || null,
       })),
     });
   });

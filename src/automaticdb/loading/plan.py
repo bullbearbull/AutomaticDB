@@ -197,6 +197,8 @@ class FeedColumn(Strict):
     name: Name
     #: 비어 있으면 넣지 않는다.
     column: Name | None
+    #: 이미 있는 컬럼의 번호를 어떻게 할지 함께 정한다. 비어 있으면 그대로 둔다.
+    replacement: Replacement | None = None
 
 
 class FeedPlan(Strict):
@@ -238,6 +240,9 @@ class FeedPlan(Strict):
                 "새로 낼 때마다 달라지는 컬럼은 통째로 바꿀 때만, 넣는 컬럼에서 고릅니다."
                 " 묶음을 가르는 컬럼은 고를 수 없습니다."
             )
+        answered = {c.column for c in self.columns if c.replacement is not None}
+        if answered and (self.new_table is not None or not answered <= set(places) - set(added)):
+            raise bad_table("새 컬럼의 번호는 새 컬럼을 적는 곳에서 정합니다.")
         if self.new_table is not None:
             made = {c.name: c for c in self.new_table.columns}
             if self.add or self.new_table.name != self.table or set(places) != set(made):

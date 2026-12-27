@@ -231,9 +231,9 @@ class GroupSql(LoadSql):
     def look_for_renewed(self, columns: Sequence[Column], few: int) -> sql.Composed:
         """컬럼마다, 새로 낸 번호처럼 보이는가와 줄의 차례처럼 보이는가.
 
-        묶음 안에서 모두 같던 값이 모두 같은 다른 값이 되었으면 새로 낸 번호다. 앞뒤 모두 빈 곳 없이
-        이어지는 수이면 줄의 차례다. 새 행이 `few`개를 넘게 온 묶음만 본다. 작은 묶음에서는 우연히
-        그럴 수 있다.
+        본 묶음마다 모두 같던 값이 모두 같은 다른 값이 되었으면 새로 낸 번호다. 앞뒤 모두 빈 곳
+        없이 이어지는 수이면 줄의 차례다. 새 행이 `few`개를 넘게 온 묶음만 본다. 작은 묶음에서는
+        우연히 그럴 수 있다.
         """
 
         def side(value: Callable[[Column], sql.Composable]) -> sql.Composed:
@@ -259,7 +259,7 @@ class GroupSql(LoadSql):
 
         answers = [
             sql.SQL(
-                "coalesce(bool_and(o.{one} AND n.{one}) AND bool_or(o.{low} <> n.{low}), false),"
+                "coalesce(bool_and(o.{one} AND n.{one} AND o.{low} <> n.{low}), false),"
                 " coalesce(bool_and(o.{row} AND n.{row}), false)"
             ).format(
                 low=sql.Identifier(f"low{index}"),

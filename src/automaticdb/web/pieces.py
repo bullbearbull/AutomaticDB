@@ -717,6 +717,8 @@ def _count_nothing(told: Announcement) -> dict[str, Any]:
         "same_twice": 0,
         "missing_columns": [],
         "left_out": table.quarantined.count + table.superseded,
+        "vanished": 0,
+        "losing": {},
         "stops": [],
         "columns": [],
     }
@@ -798,8 +800,12 @@ async def _examine_groups(
     names = [c.name for c in absent] + hidden
     if names:
         counts = await read_counts(conn, steps.count_lost(names))
-        lost = {name for name, count in zip(names, counts, strict=True) if count}
+        lost = {name: count for name, count in zip(names, counts, strict=True) if count}
         if lost:
+            # 숨긴 컬럼은 이름을 알리지 않고 한데 센다.
+            report["losing"] = {name: n for name, n in lost.items() if name not in hidden}
+            if unseen := sum(n for name, n in lost.items() if name in hidden):
+                report["losing"][""] = unseen
             stops.append("missing_columns")
             # 보내는 쪽에는 그쪽이 부르는 이름만 알린다. 표에만 있는 컬럼은 화면에서 본다.
             known = feed.columns.values()
@@ -810,7 +816,7 @@ async def _examine_groups(
             report["blank"] = [
                 feed.name_of(c) for c in absent if c.name in lost and c in fit.filled
             ]
-            report["lost_hidden"] = len(lost.intersection(hidden))
+            report["lost_hidden"] = len(lost.keys() & set(hidden))
     if report["left_out"]:
         # 빠진 행이 어느 묶음의 것인지 알 수 없다. 표에 있던 행이면, 보냈는데도 지워진다.
         stops.append("wrong_and_deleted")
@@ -847,18 +853,21 @@ async def _look_for_vanished(
     if not many:
         return None
     rest = [c for c in columns if c not in known and c.column_id not in steps.group_ids]
-    if not rest:
-        return [], lost
-    looks = await read_counts(conn, steps.look_for_renewed(rest, _FEW_GONE))
+    looks: list[int] = []
+    # 한 번에 물을 수 있는 칸의 수가 정해져 있다.
+    for start in range(0, len(rest), 100):
+        some = rest[start : start + 100]
+        looks += await read_counts(conn, steps.look_for_renewed(some, _FEW_GONE))
     numbers = [c for c, yes in zip(rest, looks[::2], strict=True) if yes]
     orders = [c for c, yes in zip(rest, looks[1::2], strict=True) if yes]
-    for guess in (numbers, numbers + orders):
+    guess: list[Column] = []
+    for more in (numbers, [*numbers, *orders] if orders else []):
         # 남는 컬럼이 없으면 무엇이 없어지는지 알 수 없다.
-        if guess and len(guess) < len(rest):
-            fewer, many = await count(known + guess)
-            if not many:
-                return guess, fewer
-    return [], lost
+        if many and more and len(more) < len(rest):
+            fewer, many = await count(known + more)
+            if fewer < lost:
+                guess, lost = more, fewer
+    return guess, lost
 
 
 async def _find_siblings(
@@ -897,6 +906,9 @@ def _accepted(report: dict[str, Any], before: dict[str, Any] | None) -> bool:
         and report["left_out"] <= seen["left_out"]
         and report["changed"] <= seen["changed"]
         and report["deleted"] <= seen.get("deleted", 0)
+        and report["vanished"] <= seen.get("vanished", seen.get("deleted", 0))
+        # 같은 까닭이어도, 다른 컬럼이나 더 많은 값을 잃게 되면 다시 묻는다.
+        and all(n <= seen.get("losing", {}).get(name, 0) for name, n in report["losing"].items())
     )
 
 
