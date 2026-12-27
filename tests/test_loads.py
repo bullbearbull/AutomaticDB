@@ -379,6 +379,17 @@ def test_replace_tells_how_many_linked_rows_it_leaves(server: Server) -> None:
     assert load.finish()[1]["data"]["report"]["linked"] == 9
 
 
+def test_rows_of_the_same_table_are_not_counted_as_linked(server: Server) -> None:
+    text = "번호,상사\nA,\nB,A\nC,B\nD,B\nE,A\nF,A\n"
+    Load(server, text, "staff", new={"beonho": KEY, "sangsa": {"type": "text"}}).run()
+    relation = {"action": "column.relation", "table": "staff", "column": "sangsa"}
+    server.ask("/v1/changes", {**relation, "to_table": "staff"})
+    # B가 나가고, B를 가리키던 행도 A를 가리키게 되었다.
+    text = "번호,상사\nA,\nC,A\nD,A\nE,A\nF,A\n"
+    report = Load(server, text, "staff", mode="replace").run()
+    assert (report["deleted"], report["changed"], report["linked"]) == (1, 2, 0)
+
+
 def test_a_relation_keeps_out_rows_that_point_nowhere(server: Server) -> None:
     Load(server, "거래처번호,이름\n10,가\n20,나\n", "parents", new={"georaecheobeonho": KEY}).run()
     children = {"beonho": KEY}

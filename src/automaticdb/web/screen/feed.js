@@ -5,6 +5,7 @@
 const FEED_MODES = [
   ["append", "더하기: 새 행만 넣고, 키가 이미 있는 행은 넣지 않습니다"],
   ["upsert", "덮어쓰기: 키가 같은 행은 바꾸고, 없는 행은 더합니다"],
+  ["replace", "묶음마다 바꾸기: 보낸 묶음의 행을 모두 새것으로 바꿉니다. 새것에 없는 행은 지웁니다"],
 ];
 const ASKS = {
   new_table: () => "처음 온 자료입니다. 넣을 표를 정하세요.",
@@ -15,13 +16,29 @@ const ASKS = {
   missing_required: ({ missing }) =>
     `${missing.length ? `있어야 하는 컬럼이 오지 않았습니다(${missing.join(", ")})` : "넣을 컬럼이 하나도 오지 않았습니다"}. 보내는 프로그램을 확인하세요.`,
   table_not_available: () => "넣을 표를 숨겨 두었습니다. '표'에서 되살리면 들어갑니다.",
+  mode_changed: () => "묶음마다 바꾸던 자료인데, 이번에는 바뀐 행만 보냈습니다. 넣는 방법을 다시 정하세요.",
+  keys_changed: ({ keys }) => `묶음을 가르는 컬럼이 달라졌습니다(${keys.join(", ")}). 넣는 방법을 다시 정하세요.`,
 };
 const PIECE_STOPS = {
   numbers_found: (report) =>
     `주민등록번호나 카드번호 같은 모양이 있습니다(${report.columns.join(", ")}). 표에서 그 컬럼의 번호를 어떻게 할지 고르세요.`,
   too_many_wrong: () => "틀린 행이 5%를 넘습니다. 그 행을 빼고 넣습니다.",
   too_many_superseded: () => "키는 같은데 값이 다른 행이 5%를 넘습니다. 마지막에 나온 행만 넣습니다.",
+  too_many_deleted: (report) => `보낸 묶음에 있던 행의 20%가 넘는 ${count(report.deleted)}행을 지웁니다.`,
+  missing_columns: (report) => `지우는 행에는 값이 있던 컬럼이 오지 않았습니다(${report.columns.join(", ")}).`,
+  wrong_and_deleted: (report) =>
+    `넣지 않는 행이 ${count(report.left_out)}개 있습니다. 표에 있던 행이면, 보냈는데도 지워집니다.`,
+  group_split: () => "같은 수집의 다른 조각이 넣은 행을 지웁니다. 한 묶음을 조각 둘에 나눠 보낸 것일 수 있습니다.",
 };
+
+// 통째로 바꾸는 것은 보내는 쪽이 그렇게 보낸 자료에서만 고른다. 바뀐 행만 보내는 자료이면 나머지가 지워진다.
+const sentMode = (feed) => (feed.proposal ? feed.proposal.mode : feed.mode) || "append";
+const groupsOf = (feed) => {
+  if (sentMode(feed) !== "replace") return [];
+  return feed.proposal ? feed.proposal.keys : feed.group_by;
+};
+const groupNote = (groups) =>
+  make("p", { className: "quiet" }, `${groups.join(", ")}의 값이 같은 행이 한 묶음입니다. 파일로 넣은 행도 묶음이 같으면 바뀝니다.`);
 
 const feedName = (feed) => `${feed.dataset} (${feed.service})`;
 
@@ -74,7 +91,7 @@ async function showFeeds() {
           settled.map((feed) => [
             feedName(feed),
             `${feed.table_label} (${feed.table})${feed.table_hidden ? " · 숨김" : ""}`,
-            labelOf(FEED_MODES, feed.mode).split(":")[0],
+            labelOf(FEED_MODES, feed.mode).split(":")[0] + (feed.group_by.length ? ` (${feed.group_by.join(", ")})` : ""),
             when(feed.confirmed_at),
             feed.table_hidden || person.role !== "admin" ? "" : button("바꾸기", () => showFeed(feed)),
           ]),
@@ -93,7 +110,7 @@ async function dismissFeed(feed) {
 
 function runList(runs) {
   return grid(
-    ["수집", "자료", "조각", "더함", "바뀜", "뺀 행", "수집한 때", ""],
+    ["수집", "자료", "조각", "더함", "바뀜", "지움", "뺀 행", "수집한 때", ""],
     runs.map((run) => {
       const missing = [...new Set((run.missing || []).flat())];
       const undo = async () => {
@@ -124,6 +141,7 @@ function runList(runs) {
         states.filter(([n]) => n).map(([n, text]) => `${text} ${count(n)}`).join(", ") || "넣지 않음",
         count(run.added || 0),
         count(run.changed || 0),
+        count(run.deleted || 0),
         count(run.left_out || 0),
         when(run.collected_at),
         run.loaded ? ask : "",
@@ -138,8 +156,8 @@ async function showPiece(piece, feeds) {
   const path = `/v1/feeds/pieces/${piece.batch_id}`;
   const numbers = report.stops.includes("numbers_found");
   const accept = async () => {
-    const { stops, changed, left_out } = report;
-    await call(`${path}/accept`, { stops, changed, left_out });
+    const { stops, changed, deleted, left_out } = report;
+    await call(`${path}/accept`, { stops, changed, deleted, left_out });
     await showFeeds();
     tell("넣기로 했습니다. 프로그램이 다시 보내면 들어갑니다.");
   };
@@ -160,7 +178,7 @@ async function showPiece(piece, feeds) {
       "p",
       { className: "quiet" },
       "행은 저장하지 않았습니다. 넣기로 하면 프로그램이 다음에 같은 것을 다시 보낼 때 들어갑니다. " +
-        "그때 빼거나 바꾸는 행이 이보다 늘었으면 다시 멈춥니다.",
+        "그때 빼거나, 바꾸거나, 지우는 행이 이보다 늘었으면 다시 멈춥니다.",
     ),
     make(
       "p",
@@ -219,7 +237,12 @@ function toldColumn(column) {
 }
 
 function feedNew(feed, columns, save) {
-  const keys = feed.proposal ? feed.proposal.keys : [];
+  const groups = groupsOf(feed);
+  const keys = feed.proposal && !groups.length ? feed.proposal.keys : [];
+  const mode = choice(
+    FEED_MODES.filter(([one]) => one !== "replace" || groups.length),
+    sentMode(feed),
+  );
   const rows = columns.map((column) => {
     const named = (control, text) => {
       control.setAttribute("aria-label", `${column.name} ${text}`);
@@ -234,9 +257,19 @@ function feedNew(feed, columns, save) {
       level: named(choice(LEVELS, column.sensitivity), "등급"),
     };
     const settle = () => {
-      for (const control of [row.label, row.type, row.key, row.level]) control.disabled = !row.take.checked;
+      const whole = mode.value === "replace";
+      const group = whole && groups.includes(column.name);
+      // 묶음을 가르는 컬럼은 꼭 넣고, 값이 달라지지 않게 글자로 둔다.
+      if (group) [row.take.checked, row.type.value] = [true, "text"];
+      if (whole) row.key.checked = false;
+      row.take.disabled = group;
+      row.label.disabled = row.level.disabled = !row.take.checked;
+      row.type.disabled = group || !row.take.checked;
+      row.key.disabled = whole || !row.take.checked;
     };
     row.take.addEventListener("change", settle);
+    mode.addEventListener("change", settle);
+    settle();
     return row;
   });
   const label = make("input", { required: true, maxLength: 60, value: feed.dataset.slice(0, 60) });
@@ -249,7 +282,6 @@ function feedNew(feed, columns, save) {
     ["no_column", "사람의 정보가 있지만, 누구인지 알려 주는 컬럼이 없음"],
     ...columns.map((c) => [`column:${c.name}`, `'${c.source}' 컬럼이 누구인지 알려 줌`]),
   ]);
-  const mode = choice(FEED_MODES, feed.proposal ? feed.proposal.mode : "upsert");
   const send = action(async () => {
     const taken = rows.filter((row) => row.take.checked);
     if (!whose.value) return tell("누구의 정보인지 고르세요. 사람의 정보가 없는 것도 답입니다.", true);
@@ -260,6 +292,7 @@ function feedNew(feed, columns, save) {
     await save({
       table: name.value,
       mode: mode.value,
+      group_by: mode.value === "replace" ? groups : [],
       columns: rows.map((row) => ({ name: row.column.name, column: row.take.checked ? row.column.name : null })),
       new_table: {
         name: name.value,
@@ -302,6 +335,7 @@ function feedNew(feed, columns, save) {
     ),
     field("누구의 정보인가", whose),
     field("넣는 방법", mode),
+    groups.length ? groupNote(groups) : null,
     make("button", { type: "submit", className: "main" }, "표를 만들고 받기"),
   );
 }
@@ -310,6 +344,7 @@ function feedInto(feed, columns, target, save) {
   const known = feed.table === target.name ? feed.columns : {};
   const usable = target.columns.filter((c) => c.name !== "row_no");
   const hidden = feed.table === target.name ? feed.hidden : [];
+  const groups = groupsOf(feed);
   const rows = columns.map((column) => {
     const isNew = !(column.name in known);
     const guess = usable.some((c) => c.name === column.name) ? column.name : "";
@@ -325,18 +360,24 @@ function feedInto(feed, columns, target, save) {
     const level = choice(LEVELS, column.sensitivity, { "aria-label": `${column.name} 등급` });
     const type = choice(TYPES, column.type, { "aria-label": `${column.name} 타입` });
     const settle = () => (level.hidden = type.hidden = into.value !== "+");
+    if (groups.includes(column.name)) [type.value, type.disabled] = ["text", true];
     into.addEventListener("change", settle);
     settle();
     return { column, into, level, type, isNew };
   });
   const hasKey = usable.some((c) => c.is_key);
-  const wanted = feed.mode || (feed.proposal ? feed.proposal.mode : "append");
-  const modes = FEED_MODES.filter(([one]) => hasKey || one !== "upsert");
-  const mode = choice(modes, modes.some(([one]) => one === wanted) ? wanted : "append");
-  const send = action(() =>
-    save({
+  const wanted = feed.mode || sentMode(feed);
+  const usableModes = { append: true, upsert: hasKey, replace: groups.length && !hasKey };
+  const modes = FEED_MODES.filter(([one]) => usableModes[one]);
+  // 쓰던 방법을 쓸 수 없으면 다른 것을 골라 주지 않는다. 덮어쓰던 것을 더하면 같은 행이 겹친다.
+  const fits = modes.some(([one]) => one === wanted);
+  const mode = choice(fits ? modes : [["", "고르세요"], ...modes], fits ? wanted : "");
+  const send = action(async () => {
+    if (!mode.value) return tell("넣는 방법을 고르세요.", true);
+    await save({
       table: target.name,
       mode: mode.value,
+      group_by: mode.value === "replace" ? groups : [],
       add: rows
         .filter((row) => row.into.value === "+")
         .map((row) => ({
@@ -349,8 +390,8 @@ function feedInto(feed, columns, target, save) {
         name: row.column.name,
         column: row.into.value === "+" ? row.column.name : row.into.value || null,
       })),
-    }),
-  );
+    });
+  });
   return make(
     "form",
     { onsubmit: send },
@@ -371,6 +412,7 @@ function feedInto(feed, columns, target, save) {
       ]),
     ),
     field("넣는 방법", mode),
+    groups.length && !hasKey ? groupNote(groups) : null,
     make("button", { type: "submit", className: "main" }, "이대로 받기"),
   );
 }

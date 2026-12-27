@@ -102,7 +102,7 @@ class LoadSql:
         self._keys = [c for c in filled if c.is_key]
         self._staged = sql.SQL("load.staged_row AS s")
         self._mine = sql.SQL("s.batch_id = {}").format(self._batch)
-        self._newer = _ids(newer) if newer else None
+        self._newer = as_ids(newer) if newer else None
 
     def _cell(self, column: Column, alias: str = "s") -> sql.Composed:
         # 배열은 1부터 센다. 타입의 이름은 정해 둔 목록에서 온 것이다.
@@ -114,9 +114,9 @@ class LoadSql:
     def _sealed(self, column: Column) -> sql.Composed:
         return sql.SQL("s.sealed[{}]").format(sql.Literal(self._filled.index(column) + 1))
 
-    def _same_key(self, alias: str = "t") -> sql.Composed:
+    def _same_key(self) -> sql.Composed:
         return sql.SQL(" AND ").join(
-            sql.SQL("{} = {}").format(sql.Identifier(alias, c.name), self._cell(c))
+            sql.SQL("{} = {}").format(sql.Identifier("t", c.name), self._cell(c))
             for c in self._keys
         )
 
@@ -252,12 +252,12 @@ class LoadSql:
             mine=self._mine,
         )
 
-    def _gone(self, alias: str = "t") -> sql.Composable:
+    def _gone(self) -> sql.Composable:
         """새 파일에 없는 행."""
         if not self._keys:
-            return sql.SQL("{}._batch_id <> {}").format(sql.Identifier(alias), self._batch)
+            return sql.SQL("t._batch_id <> {}").format(self._batch)
         return sql.SQL("NOT EXISTS (SELECT 1 FROM {} WHERE {} AND {})").format(
-            self._staged, self._mine, self._same_key(alias)
+            self._staged, self._mine, self._same_key()
         )
 
     def count_gone(self) -> sql.Composed:
@@ -269,8 +269,7 @@ class LoadSql:
     def count_linked(self, links: list[tuple[str, str, str]]) -> sql.Composed:
         """지우려는 행을 가리키는 다른 표의 행 수. 값을 꺼내지 않고 행만 센다.
 
-        `links`는 (가리키는 표, 가리키는 컬럼, 가리켜진 컬럼). 자기 표를 가리키면 함께 지우는
-        행은 남지 않으므로 뺀다.
+        `links`는 (가리키는 표, 가리키는 컬럼, 가리켜진 컬럼).
         """
         by_child: dict[str, list[tuple[str, str]]] = {}
         for child, column, key in links:
@@ -289,14 +288,9 @@ class LoadSql:
                 )
                 for column, key in columns
             )
-            stay = (
-                sql.SQL(" AND NOT ({})").format(self._gone("c"))
-                if child == self._table.name
-                else sql.SQL("")
-            )
             counted.append(
-                sql.SQL("(SELECT count(*) FROM {child} c WHERE ({points}){stay})").format(
-                    child=sql.Identifier("business", child), points=points, stay=stay
+                sql.SQL("(SELECT count(*) FROM {} c WHERE {})").format(
+                    sql.Identifier("business", child), points
                 )
             )
         return sql.SQL("SELECT {}").format(sql.SQL(" + ").join(counted))
@@ -341,14 +335,14 @@ class LoadSql:
             ),
         ]
 
-    def insert_new(self) -> sql.Composed:
-        fresh = (
-            sql.SQL(" AND NOT EXISTS (SELECT 1 FROM {} t WHERE {})").format(
-                self._table.place, self._same_key()
-            )
-            if self._keys
-            else sql.SQL("")
+    def _is_new(self) -> sql.Composable:
+        if not self._keys:
+            return sql.SQL("")
+        return sql.SQL(" AND NOT EXISTS (SELECT 1 FROM {} t WHERE {})").format(
+            self._table.place, self._same_key()
         )
+
+    def insert_new(self) -> sql.Composed:
         # 프로그램이 붙이는 번호에서 파일의 차례가 드러나지 않게 섞는다.
         return sql.SQL(
             "INSERT INTO {} ({}, _batch_id, _source_row_number)"
@@ -360,19 +354,20 @@ class LoadSql:
             self._batch,
             self._staged,
             self._mine,
-            fresh,
+            self._is_new(),
         )
+
+    def _placed(self) -> list[sql.Composable]:
+        """대기 표의 행이 들어간 곳."""
+        if self._keys:
+            return [self._same_key()]
+        return [sql.SQL("t._batch_id = {} AND t._source_row_number = s.line").format(self._batch)]
 
     def store_sealed(self) -> list[sql.Composed]:
         """잠근 원래 값. 앞에 있던 번호가 없어졌으면 없어졌다고 적는다.
 
         조회한 표를 고쳐서 다시 올리면 가린 글이 그대로 온다. 칸이 달라지지 않았으면 앞의 것을 둔다.
         """
-        same = (
-            self._same_key()
-            if self._keys
-            else sql.SQL("t._batch_id = {} AND t._source_row_number = s.line").format(self._batch)
-        )
         return [
             sql.SQL(
                 "INSERT INTO load.sealed_value (column_id, row_ref, batch_id, sealed)"
@@ -396,6 +391,7 @@ class LoadSql:
                 mine=self._mine,
                 open=self._open(),
             )
+            for same in self._placed()
             for c in self._filled
             if c.replacement not in (None, "keep")
         ]
@@ -431,7 +427,7 @@ class LoadSql:
         )
 
 
-def _ids(batches: list[int]) -> sql.Composed:
+def as_ids(batches: list[int]) -> sql.Composed:
     return sql.SQL("{}::bigint[]").format(sql.Literal(batches))
 
 
@@ -441,7 +437,7 @@ def undo(table: Table, batches: list[int]) -> list[sql.Composed]:
     뒤의 묶음이 또 바꾼 행이 없을 때만 부른다. 그래서 이 묶음들이 바꾼 행은 모두 `_batch_id`로
     찾는다. 함께 되돌리는 묶음끼리 같은 행을 여러 번 바꿨으면 맨 처음의 앞 값으로 돌린다.
     """
-    names = {"batches": _ids(batches), "table": table.place}
+    names = {"batches": as_ids(batches), "table": table.place}
     outside = sql.SQL("(h.before ->> '_batch_id')::bigint <> ALL ({batches})").format(**names)
     return [
         sql.SQL(
@@ -455,6 +451,7 @@ def undo(table: Table, batches: list[int]) -> list[sql.Composed]:
         sql.SQL(
             "DELETE FROM load.row_seen WHERE table_id = {table_id} AND batch_id = ANY ({batches})"
         ).format(**names, table_id=sql.Literal(table.table_id)),
+        sql.SQL("DELETE FROM load.batch_group WHERE batch_id = ANY ({batches})").format(**names),
         sql.SQL("DELETE FROM {table} WHERE _batch_id = ANY ({batches})").format(**names),
         sql.SQL(
             "INSERT INTO {table} SELECT r.* FROM load.row_history h,"
@@ -471,7 +468,8 @@ async def changed_since(
     """이 묶음들보다 먼저 되돌려야 하는 뒤의 묶음. 여럿이면 가장 뒤의 것이다.
 
     이 묶음의 행을 바꾼 것만이 아니다. 같은 행이 이미 있어서 그대로 두거나 넣지 않은 묶음과, 표를
-    통째로 바꾼 묶음도 이 묶음을 되돌리면 넣은 것과 표가 달라진다.
+    통째로 바꾼 묶음도 이 묶음을 되돌리면 넣은 것과 표가 달라진다. 묶음마다 바꾼 조각끼리는 함께
+    건드린 묶음이 있을 때만 그렇다.
     """
     cursor = await conn.execute(
         sql.SQL(
@@ -485,16 +483,26 @@ async def changed_since(
                 WHERE t._batch_id = ANY ({batches})
                 UNION
                 SELECT batch_id FROM load.batch
-                WHERE table_id = {table_id} AND status = 'loaded'
-                  AND (mode = 'replace' OR (report ->> 'unchanged')::bigint > 0
-                       OR (report ->> 'kept_newer')::bigint > 0
-                       OR report -> 'rejected' ? 'pk_duplicate')
+                WHERE table_id = {table_id} AND status = 'loaded' AND (
+                    mode = 'replace' AND feed_id IS NULL
+                    OR ((report ->> 'unchanged')::bigint > 0
+                        OR (report ->> 'kept_newer')::bigint > 0
+                        OR report -> 'rejected' ? 'pk_duplicate')
+                    -- 묶음을 적지 않은 것을 되돌릴 때는 겹치는지 알 수 없다.
+                    AND (mode <> 'replace' OR EXISTS (
+                        SELECT 1 FROM load.batch m WHERE m.batch_id = ANY ({batches})
+                          AND (m.mode <> 'replace' OR m.feed_id IS NULL))))
+                UNION
+                SELECT its.batch_id FROM load.batch_group mine
+                JOIN load.batch_group its USING (group_hash)
+                WHERE mine.batch_id = ANY ({batches}) AND NOT mine.kept
             ) touched JOIN load.batch b USING (batch_id)
-            WHERE b.batch_id <> ALL ({batches}) AND b.load_order >
+            WHERE b.batch_id <> ALL ({batches}) AND b.table_id = {table_id}
+              AND b.status = 'loaded' AND b.load_order >
                 (SELECT min(load_order) FROM load.batch WHERE batch_id = ANY ({batches}))
             ORDER BY b.load_order DESC LIMIT 1
             """
-        ).format(table_id=sql.Literal(table.table_id), batches=_ids(batches), table=table.place)
+        ).format(table_id=sql.Literal(table.table_id), batches=as_ids(batches), table=table.place)
     )
     row = await cursor.fetchone()
     return row[0] if row else None

@@ -19,6 +19,7 @@ from automaticdb.access.change import HideOrDrop
 from automaticdb.access.job import ChangeSchema, ConfirmFeed, CreateTable
 from automaticdb.access.permission import SCHEMA_APPROVE
 from automaticdb.keeper.database import Refusal, fetch_one, require, writer
+from automaticdb.loading.grouping import group_hash
 from automaticdb.loading.numbers import WHOLE
 from automaticdb.loading.plan import (
     PERSONAL,
@@ -190,6 +191,7 @@ class _Column:
             kind,
             self.generated,
             self.related,
+            self.grouping,
         ) = row
         self.type: ColumnType | None = FROM_DATABASE.get(kind)
 
@@ -223,7 +225,11 @@ class _Table:
                    e.number_system, e.hidden_at, format_type(a.atttypid, a.atttypmod),
                    a.attidentity <> '',
                    EXISTS (SELECT 1 FROM catalog.relation r
-                           WHERE e.column_id IN (r.from_column, r.to_column))
+                           WHERE e.column_id IN (r.from_column, r.to_column)),
+                   -- 프로그램 자료의 묶음을 가르는 컬럼인가.
+                   EXISTS (SELECT 1 FROM load.feed f, unnest(f.group_by) one
+                           WHERE f.table_id = e.table_id
+                             AND (f.columns ->> one)::bigint = e.column_id)
             FROM catalog.column_entry e
             JOIN pg_attribute a ON a.attrelid = %s::regclass AND a.attname = e.name
             WHERE e.table_id = %s AND e.name = %s AND NOT a.attisdropped
@@ -431,7 +437,8 @@ def _change_type(
 ) -> dict[str, Any]:
     if column.type == kind:
         return {"was": kind}
-    if column.seals or column.generated or column.related or (column.is_key and kind == "boolean"):
+    fixed = column.seals or column.generated or column.related or column.grouping
+    if fixed or (column.is_key and kind == "boolean"):
         raise Refusal("column_in_use")
     if column.type is None or not ("text" in (column.type, kind) or (column.type, kind) in _WIDER):
         raise Refusal("type_not_changeable")
@@ -472,7 +479,8 @@ def _set_replacement(
     schema: psycopg.Connection, table: _Table, column: _Column, wanted: str
 ) -> dict[str, Any]:
     seals = wanted in WHOLE or wanted == "inside"
-    if seals and (column.type != "text" or column.is_key or column.number_system or column.related):
+    fixed = column.is_key or column.number_system or column.related or column.grouping
+    if seals and (column.type != "text" or fixed):
         raise Refusal("column_in_use")
     # 넣는 중인 것이 있으면 끝난 뒤에 본다.
     table.hold_rows()
@@ -544,8 +552,8 @@ def confirm_feed(conn: psycopg.Connection, job: ConfirmFeed) -> dict[str, Any]:
     with writer(conn) as schema, _whole(schema):
         feed = schema.execute(
             # 넣는 중인 조각이 이 행을 가리키고 있어도 된다.
-            "SELECT service, dataset, table_id, columns FROM load.feed WHERE feed_id = %s"
-            " FOR NO KEY UPDATE",
+            "SELECT service, dataset, table_id, columns, mode, proposal ->> 'mode' FROM load.feed"
+            " WHERE feed_id = %s FOR NO KEY UPDATE",
             [job.feed_id],
         ).fetchone()
         if feed is None:
@@ -560,15 +568,29 @@ def confirm_feed(conn: psycopg.Connection, job: ConfirmFeed) -> dict[str, Any]:
         columns = _match_columns(schema, table_id, plan)
         if feed[2] == table_id:
             columns |= _keep_hidden(schema, feed[3], columns)
+        if plan.mode == "replace" and (feed[5] or feed[4]) != "replace":
+            raise Refusal("replace_not_sent")
+        _settle_groups(schema, job.feed_id, table_id, plan)
+        if feed[2] is not None and feed[2] != table_id:
+            _drop_group_index(schema, feed[2])
         schema.execute(
-            "UPDATE load.feed SET table_id = %s, mode = %s, columns = %s, proposal = NULL,"
-            " proposed_at = NULL, confirmed_by = %s, confirmed_at = now() WHERE feed_id = %s",
-            [table_id, plan.mode, Jsonb(columns), job.account_id, job.feed_id],
+            "UPDATE load.feed SET table_id = %s, mode = %s, group_by = %s, columns = %s,"
+            " proposal = NULL, proposed_at = NULL, confirmed_by = %s, confirmed_at = now()"
+            " WHERE feed_id = %s",
+            [
+                table_id,
+                plan.mode,
+                list(plan.group_by),
+                Jsonb(columns),
+                job.account_id,
+                job.feed_id,
+            ],
         )
         detail = {
             "service": feed[0],
             "dataset": feed[1],
             "mode": plan.mode,
+            "group_by": list(plan.group_by),
             "new_table": plan.new_table is not None,
             "added": [c.name for c in plan.add],
             "columns": {c.name: c.column for c in plan.columns},
@@ -606,6 +628,47 @@ def _match_columns(
     return {c.name: usable[c.column][1] if c.column else None for c in plan.columns}
 
 
+def _settle_groups(schema: psycopg.Connection, feed_id: int, table_id: int, plan: FeedPlan) -> None:
+    """묶음마다 바꿔도 되는 표인지 보고, 묶음을 찾을 색인을 만든다."""
+    others = schema.execute(
+        "SELECT coalesce(bool_or(mode = 'replace'), false), count(*) FROM load.feed"
+        " WHERE table_id = %s AND feed_id <> %s",
+        [table_id, feed_id],
+    ).fetchone()
+    if others and (others[0] or (others[1] and plan.mode == "replace")):
+        raise Refusal("table_taken")
+    _drop_group_index(schema, table_id)
+    if plan.mode != "replace":
+        return
+    into = {c.name: c.column for c in plan.columns}
+    table = _Table(schema, plan.table)
+    groups = [table.column(into[name] or "") for name in plan.group_by]
+    keyed = schema.execute(
+        # 프로그램이 붙이는 번호는 행을 가르는 키로 보지 않는다.
+        "SELECT 1 FROM catalog.column_entry e JOIN pg_attribute a"
+        " ON a.attrelid = %s::regclass AND a.attname = e.name AND NOT a.attisdropped"
+        " WHERE e.table_id = %s AND e.is_key AND a.attidentity = ''",
+        [f"business.{plan.table}", table_id],
+    ).fetchone()
+    if keyed or any(c.type != "text" or c.seals or c.generated for c in groups):
+        raise Refusal("groups_not_usable")
+    # 이름의 앞이 밑줄이라 표와 겹치지 않는다.
+    groups.sort(key=lambda column: column.column_id)
+    schema.execute(
+        sql.SQL("CREATE INDEX {} ON {} (({}))").format(
+            sql.Identifier(f"_group_{table_id}"),
+            table.place,
+            group_hash([sql.Identifier(c.name) for c in groups]),
+        )
+    )
+
+
+def _drop_group_index(schema: psycopg.Connection, table_id: int) -> None:
+    schema.execute(
+        sql.SQL("DROP INDEX IF EXISTS {}").format(sql.Identifier("business", f"_group_{table_id}"))
+    )
+
+
 def _keep_hidden(
     schema: psycopg.Connection, before: dict[str, int | None], now: dict[str, int | None]
 ) -> dict[str, int | None]:
@@ -635,7 +698,7 @@ def _find_hidden(schema: psycopg.Connection, wanted: HideOrDrop) -> tuple[_Table
         table = _Table(schema, wanted.table)
         column = table.column(wanted.column, hidden=drops)
         since = column.hidden_at
-        if column.is_key or column.number_system is not None:
+        if column.is_key or column.number_system is not None or column.grouping:
             raise Refusal("column_in_use")
     if drops:
         (early,) = fetch_one(schema, "SELECT %s > now() - %s", [since, KEEP_HIDDEN])

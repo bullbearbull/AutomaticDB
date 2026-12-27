@@ -20,8 +20,6 @@ BAD_TABLE = "bad_table"
 
 Sensitivity = Literal["L0", "L1", "L2", "L3"]
 Mode = Literal["append", "upsert", "replace"]
-#: 프로그램이 보내는 자료를 넣는 방법.
-FeedMode = Literal["append", "upsert"]
 
 
 def _usable(text: str) -> str:
@@ -208,7 +206,9 @@ class FeedPlan(Strict):
     new_table: NewTable | None = None
     #: 이미 있는 표에 더할 컬럼.
     add: Annotated[tuple[NewColumn, ...], Field(max_length=MOST_COLUMNS, strict=False)] = ()
-    mode: FeedMode
+    mode: Mode
+    #: 통째로 바꿀 때 묶음을 가르는 컬럼. 보내는 쪽이 부르는 이름이다.
+    group_by: Annotated[tuple[Name, ...], Field(max_length=32, strict=False)] = ()
     columns: Annotated[list[FeedColumn], Field(min_length=1, max_length=MOST_COLUMNS)]
 
     @model_validator(mode="after")
@@ -224,6 +224,10 @@ class FeedPlan(Strict):
             raise bad_table("이미 있는 표에는 비어도 되는 컬럼만 더할 수 있습니다.")
         if not set(added) <= set(places):
             raise bad_table("더하는 컬럼마다 넣을 것을 고르세요.")
+        if (self.mode == "replace") != bool(self.group_by):
+            raise bad_table("묶음을 가르는 컬럼은 통째로 바꿀 때만, 하나 이상 적습니다.")
+        if not set(self.group_by) <= {c.name for c in self.columns if c.column is not None}:
+            raise bad_table("묶음을 가르는 컬럼은 모두 넣어야 합니다.")
         if self.new_table is not None:
             made = {c.name: c for c in self.new_table.columns}
             if self.add or self.new_table.name != self.table or set(places) != set(made):
