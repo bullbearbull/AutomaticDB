@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from itertools import islice
 from typing import NamedTuple
@@ -13,14 +13,14 @@ from automaticdb.loading.plan import Reading
 from automaticdb.loading.sealing import BatchSeal
 from automaticdb.loading.values import ColumnType, fits, tidy
 
-_CHUNK = 2000
+CHUNK = 2000
 #: 키의 칸을 모두 더한 바이트. PostgreSQL의 키는 2,704바이트까지 담는다.
 _LONGEST_KEY = 2400
 
 
 @dataclass(frozen=True)
 class Target:
-    """파일의 열 하나를 넣을 컬럼."""
+    """받은 열 하나를 넣을 컬럼."""
 
     index: int
     title: str
@@ -55,13 +55,17 @@ def _check(target: Target, text: str | None) -> str | None:
     return None if fits(text, target.type) else "cast_error"
 
 
-def _prepare(line: int, cells: list[str], targets: list[Target], seal: BatchSeal | None) -> Staged:
+def prepare(
+    line: int, cells: Sequence[str | None], targets: list[Target], seal: BatchSeal | None
+) -> Staged:
+    """행 하나를 검사하고 번호를 가린다."""
     kept: list[str | None] = []
     sealed: list[bytes | None] = []
     wrong: tuple[str, str] | None = None
     key_bytes = 0
     for target in targets:
-        text = tidy(cells[target.index], target.type)
+        cell = cells[target.index]
+        text = None if cell is None else tidy(cell, target.type)
         if text is not None and target.replacement is None and numbers.look(text):
             raise NumbersFound(target, line)
         if wrong is None and (error := _check(target, text)) is not None:
@@ -93,8 +97,8 @@ def prepare_rows(
     staged = (
         Staged(line, None, None, "misaligned_row", None)
         if misfit
-        else _prepare(line, cells, targets, seal)
+        else prepare(line, cells, targets, seal)
         for line, cells, misfit in rows
     )
-    while chunk := list(islice(staged, _CHUNK)):
+    while chunk := list(islice(staged, CHUNK)):
         yield chunk

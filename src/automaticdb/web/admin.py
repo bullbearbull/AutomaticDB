@@ -96,12 +96,15 @@ async def list_tokens(request: Request, person: LoggedIn) -> JSONResponse:
         SELECT t.token_id, t.label, t.abilities, t.all_tables,
                ARRAY(SELECT e.name FROM access.api_token_table s
                      JOIN catalog.table_entry e USING (table_id)
-                     WHERE s.token_id = t.token_id ORDER BY e.name) AS tables,
+                     WHERE s.token_id = t.token_id
+                     UNION ALL SELECT g.name FROM access.api_token_target g
+                     WHERE g.token_id = t.token_id ORDER BY 1) AS tables,
                t.max_rows, t.calls_per_minute, t.calls_per_day,
                t.created_at, t.expires_at, u.last_used_at,
                CASE WHEN t.stopped_at IS NOT NULL THEN 'stopped'
                     WHEN t.expires_at <= now() THEN 'expired'
-                    WHEN coalesce(u.last_used_at, t.created_at) <= now() - %(idle)s THEN 'idle'
+                    WHEN t.abilities = ARRAY['data:read']
+                     AND coalesce(u.last_used_at, t.created_at) <= now() - %(idle)s THEN 'idle'
                     ELSE 'active' END AS status
         FROM access.api_token t LEFT JOIN access.token_use u USING (token_id)
         WHERE t.account_id = %(account)s ORDER BY t.token_id DESC

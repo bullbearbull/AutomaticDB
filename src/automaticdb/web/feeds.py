@@ -1,0 +1,246 @@
+"""프로그램이 보낸 자료를 사람이 보고 확정한다."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Annotated, Any
+
+import psycopg
+from fastapi import APIRouter, Path, Request
+from fastapi.responses import JSONResponse
+from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
+from pydantic import Field
+
+from automaticdb.access import limits
+from automaticdb.access.change import NO_NUL, Strict
+from automaticdb.access.job import ConfirmFeed
+from automaticdb.access.permission import DATA_LOAD, SCHEMA_APPROVE
+from automaticdb.loading.plan import FeedPlan
+from automaticdb.web.caller import LoggedIn, Person
+from automaticdb.web.envelope import ApiError, success
+from automaticdb.web.jobs import hand_over
+from automaticdb.web.pieces import Stop
+from automaticdb.web.services import services
+from automaticdb.web.staging import conflict, hold_run, take_back
+
+router = APIRouter(prefix="/v1/feeds", tags=["프로그램 자료"])
+
+_LISTED = 200
+#: 수집을 묶어 보여 줄 때 살펴보는 조각의 수. 대장이 길어져도 목록이 느려지지 않게 한다.
+_LOOKED = 5000
+
+Id = Annotated[int, Path(ge=1, le=2**63 - 1)]
+
+
+class Seen(Strict):
+    """화면에서 보고 넣기로 한 결과. 그 사이에 달라졌으면 받지 않는다."""
+
+    stops: Annotated[list[Stop], Field(max_length=10)]
+    changed: Annotated[int, Field(ge=0)]
+    #: 틀렸거나 겹쳐서 빼는 행.
+    left_out: Annotated[int, Field(ge=0)]
+
+
+class Run(Strict):
+    service: Annotated[str, Field(max_length=63, pattern=NO_NUL)]
+    run_id: Annotated[str, Field(max_length=100, pattern=NO_NUL)]
+
+
+def _plain(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        name: value.isoformat() if isinstance(value, datetime) else value
+        for name, value in row.items()
+    }
+
+
+@router.get("", summary="프로그램이 보낸 자료, 멈춘 조각, 최근의 수집")
+async def list_feeds(request: Request, person: LoggedIn) -> JSONResponse:
+    person.require(DATA_LOAD)
+    async with (
+        services(request).loader.connection() as conn,
+        conn.cursor(row_factory=dict_row) as cursor,
+    ):
+        await cursor.execute(
+            """
+            SELECT f.feed_id, f.service, f.dataset, f.target, a.name AS by, f.created_at,
+                   t.name AS table, t.label AS table_label, t.hidden_at IS NOT NULL AS table_hidden,
+                   f.mode, f.confirmed_at, f.proposal, f.proposed_at,
+                   (SELECT coalesce(jsonb_object_agg(one.key, e.name), '{}')
+                    FROM jsonb_each_text(f.columns) one
+                    LEFT JOIN catalog.column_entry e
+                        ON e.column_id = one.value::bigint AND e.hidden_at IS NULL) AS columns,
+                   -- 숨긴 컬럼에 넣던 것. 되살리면 다시 들어간다.
+                   (SELECT coalesce(jsonb_agg(one.key), '[]')
+                    FROM jsonb_each_text(f.columns) one
+                    JOIN catalog.column_entry e ON e.column_id = one.value::bigint
+                    WHERE e.hidden_at IS NOT NULL) AS hidden
+            FROM load.feed f JOIN access.account a USING (account_id)
+            LEFT JOIN catalog.table_entry t USING (table_id)
+            -- 물을 것이 있는 자료를 앞에 둔다.
+            ORDER BY f.proposal IS NULL, f.service, f.dataset, f.target
+            """
+        )
+        feeds = [_plain(row) for row in await cursor.fetchall()]
+        await cursor.execute(
+            """
+            SELECT batch_id, feed_id, service, source_name AS dataset, run_id, piece_no, slice,
+                   collected_at, created_at, report, accepted IS NOT NULL AS accepted
+            FROM load.batch WHERE status = 'waiting' AND feed_id IS NOT NULL
+            ORDER BY batch_id DESC LIMIT %s
+            """,
+            [_LISTED],
+        )
+        waiting = [_plain(row) for row in await cursor.fetchall()]
+        await cursor.execute(
+            """
+            SELECT service, run_id, array_agg(DISTINCT source_name) AS datasets,
+                   min(collected_at) AS collected_at, max(loaded_at) AS loaded_at,
+                   count(*) AS pieces,
+                   count(*) FILTER (WHERE status = 'loaded') AS loaded,
+                   count(*) FILTER (WHERE status = 'waiting') AS waiting,
+                   count(*) FILTER (WHERE status = 'rolled_back') AS rolled_back,
+                   sum((report ->> 'added')::bigint) FILTER (WHERE status = 'loaded')::bigint
+                       AS added,
+                   sum((report ->> 'changed')::bigint) FILTER (WHERE status = 'loaded')::bigint
+                       AS changed,
+                   -- 묻지 않고 넣었어도 빠진 것이 있으면 사람이 알아야 한다.
+                   sum((report ->> 'left_out')::bigint) FILTER (WHERE status = 'loaded')::bigint
+                       AS left_out,
+                   jsonb_agg(DISTINCT report -> 'missing_columns')
+                       FILTER (WHERE status = 'loaded') AS missing
+            FROM (SELECT * FROM load.batch WHERE feed_id IS NOT NULL AND status <> 'open'
+                  ORDER BY batch_id DESC LIMIT %s) b
+            GROUP BY service, run_id ORDER BY max(batch_id) DESC LIMIT %s
+            """,
+            [_LOOKED, _LISTED],
+        )
+        runs = [_plain(row) for row in await cursor.fetchall()]
+    return success(request.state.request_id, {"feeds": feeds, "waiting": waiting, "runs": runs})
+
+
+@router.post("/{feed_id}/confirm", summary="자료를 넣을 표와 컬럼을 확정한다")
+async def confirm(request: Request, person: LoggedIn, feed_id: Id, body: FeedPlan) -> JSONResponse:
+    person.require(DATA_LOAD)
+    person.require(SCHEMA_APPROVE)
+    made = await hand_over(
+        services(request).state,
+        ConfirmFeed(account_id=person.account_id, feed_id=feed_id, plan=body),
+        limits.SCHEMA_WAIT,
+    )
+    return success(request.state.request_id, {"feed_id": feed_id, **made})
+
+
+@router.post("/{feed_id}/dismiss", summary="물어 둔 것을 치운다. 다시 오면 다시 묻는다")
+async def dismiss(request: Request, person: LoggedIn, feed_id: Id) -> JSONResponse:
+    person.require(DATA_LOAD)
+    person.require(SCHEMA_APPROVE)
+    async with services(request).loader.connection() as conn:
+        cursor = await conn.execute(
+            "UPDATE load.feed SET proposal = NULL, proposed_at = NULL"
+            " WHERE feed_id = %s AND proposal IS NOT NULL",
+            [feed_id],
+        )
+        if not cursor.rowcount:
+            raise conflict("물어 둔 것이 없는 자료입니다.", "목록을 다시 여세요.", "feed_id")
+    return success(request.state.request_id, {"feed_id": feed_id, "dismissed": True})
+
+
+@router.post("/pieces/{batch_id}/accept", summary="멈춘 조각을 그래도 넣기로 한다")
+async def accept(request: Request, person: LoggedIn, batch_id: Id, body: Seen) -> JSONResponse:
+    person.require(DATA_LOAD)
+    async with services(request).loader.connection() as conn, conn.transaction():
+        cursor = await conn.execute(
+            "SELECT report FROM load.batch WHERE batch_id = %s AND status = 'waiting' FOR UPDATE",
+            [batch_id],
+        )
+        row = await cursor.fetchone()
+        if row is None:
+            raise _not_waiting()
+        report = row[0]
+        if "numbers_found" in report["stops"]:
+            raise conflict(
+                "신분 번호의 모양이 있어 그대로 넣을 수 없습니다.",
+                "표에서 그 컬럼의 번호를 어떻게 할지 고르세요. 고르면 다시 보낼 때 들어갑니다.",
+                "stops",
+            )
+        seen = body.model_dump(mode="json")
+        if seen != {name: report[name] for name in seen}:
+            raise conflict("그 사이에 결과가 달라졌습니다.", "목록을 다시 열고 보세요.", "stops")
+        await conn.execute(
+            "UPDATE load.batch SET accepted = %s WHERE batch_id = %s", [Jsonb(seen), batch_id]
+        )
+    return success(request.state.request_id, {"batch_id": batch_id, "accepted": True})
+
+
+@router.post("/pieces/{batch_id}/refuse", summary="멈춘 조각을 받지 않기로 한다")
+async def refuse(request: Request, person: LoggedIn, batch_id: Id) -> JSONResponse:
+    person.require(DATA_LOAD)
+    async with services(request).loader.connection() as conn:
+        cursor = await conn.execute(
+            "UPDATE load.batch SET status = 'refused', accepted = NULL"
+            " WHERE batch_id = %s AND status = 'waiting'",
+            [batch_id],
+        )
+        if not cursor.rowcount:
+            raise _not_waiting()
+    return success(request.state.request_id, {"batch_id": batch_id, "status": "refused"})
+
+
+def _not_waiting() -> ApiError:
+    return conflict("멈춰 있는 조각이 아닙니다.", "목록을 다시 여세요.", "batch_id")
+
+
+@router.post(
+    "/runs/rollback",
+    summary="수집 하나로 넣은 것을 모두 되돌린다. 그 수집의 남은 조각도 받지 않는다",
+)
+async def roll_back_run(request: Request, person: LoggedIn, body: Run) -> JSONResponse:
+    person.require(DATA_LOAD)
+    async with services(request).loader.connection() as conn, conn.transaction():
+        await hold_run(conn, body.service, body.run_id, undo=True)
+        cursor = await conn.execute(
+            """
+            SELECT t.name, array_agg(b.batch_id) FROM (
+                SELECT batch_id, table_id FROM load.batch
+                WHERE service = %s AND run_id = %s AND status = 'loaded'
+                ORDER BY batch_id FOR UPDATE
+            ) b LEFT JOIN catalog.table_entry t USING (table_id)
+            -- 여럿이 함께 되돌려도 서로 기다리지 않게 늘 같은 차례로 잠근다.
+            GROUP BY t.table_id ORDER BY t.table_id
+            """,
+            [body.service, body.run_id],
+        )
+        tables = await cursor.fetchall()
+        if not tables:
+            raise conflict("들어 있는 것이 없는 수집입니다.", "목록을 다시 여세요.", "run_id")
+        count = 0
+        for name, batches in tables:
+            count += len(batches)
+            if name is not None:
+                await take_back(conn, name, batches, person.account_id)
+                continue
+            # 행이 없던 조각이거나 표를 지웠다.
+            await conn.execute(
+                "UPDATE load.batch SET status = 'rolled_back', rolled_back_at = now(),"
+                " rolled_back_by = %s WHERE batch_id = ANY (%s)",
+                [person.account_id, batches],
+            )
+        await _close_run(conn, body, person)
+    return success(request.state.request_id, {"run_id": body.run_id, "rolled_back": count})
+
+
+async def _close_run(conn: psycopg.AsyncConnection, run: Run, person: Person) -> None:
+    """아직 넣지 않은 조각과 뒤늦게 올 조각도 넣지 않는다."""
+    cursor = await conn.execute(
+        "UPDATE load.batch SET status = 'rolled_back', rolled_back_at = now(),"
+        " rolled_back_by = %s, report = '{}', accepted = NULL, plan = NULL"
+        " WHERE service = %s AND run_id = %s AND status IN ('open', 'waiting') RETURNING batch_id",
+        [person.account_id, run.service, run.run_id],
+    )
+    closed = [row[0] for row in await cursor.fetchall()]
+    await conn.execute("DELETE FROM load.part WHERE batch_id = ANY (%s)", [closed])
+    await conn.execute(
+        "INSERT INTO load.undone_run (service, run_id, undone_by) VALUES (%s, %s, %s)",
+        [run.service, run.run_id, person.account_id],
+    )

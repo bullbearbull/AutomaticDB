@@ -476,9 +476,11 @@ function reportList(report) {
     ["바뀌는 행", report.changed],
     ["그대로인 행", report.unchanged],
     ["지우는 행", report.deleted],
+    ["더 새것이 있어 그대로 두는 행", report.kept_newer],
     ["지우는 행을 가리키는 다른 표의 행", report.linked],
     ["똑같이 겹쳐 하나만 남긴 행", report.same_twice],
     [WRONG.superseded, report.superseded],
+    ["보내는 프로그램이 뺀 행", report.quarantined],
     ...Object.entries(report.rejected).map(([error, n]) => [`넣지 않음: ${WRONG[error] || error}`, n]),
   ];
   return make(
@@ -490,7 +492,7 @@ function reportList(report) {
   );
 }
 
-async function rejectedList(batch_id, report) {
+async function rejectedList(batch_id, report, where = "파일의 줄") {
   if (!wrongRows(report) && !report.superseded) return null;
   const { rejected_rows } = (await call(`/v1/loads/${batch_id}`)).data;
   const total = wrongRows(report) + report.superseded;
@@ -500,7 +502,7 @@ async function rejectedList(batch_id, report) {
     {},
     make("summary", {}, `넣지 않는 행의 줄 번호 ${count(total)}개${shown}`),
     grid(
-      ["파일의 줄", "까닭", "컬럼"],
+      [where, "까닭", "컬럼"],
       rejected_rows.map((row) => [row.line, WRONG[row.error] || row.error, row.column || "-"]),
     ),
   );

@@ -1,0 +1,197 @@
+"""프로그램이 보낸 NDJSON을 한 줄씩 읽어, 대기 표에 넣을 모양으로 바꾼다."""
+
+from __future__ import annotations
+
+import gzip
+import hashlib
+import io
+import json
+import zlib
+from collections.abc import Iterable, Iterator
+from itertools import islice
+
+from automaticdb.loading import numbers
+from automaticdb.loading.rows import CHUNK, NumbersFound, Staged, Target, prepare
+from automaticdb.loading.sealing import BatchSeal
+
+#: 압축을 푼 뒤의 크기. 조금만 보내고 메모리와 디스크를 채우지 못하게 한다.
+MOST_UNPACKED = 1024 * 1024 * 1024
+_LONGEST_LINE = 16 * 1024 * 1024
+
+#: 이런 글자가 든 줄만 칸마다 다시 본다. DB에 글자로 적을 수 없는 것이다.
+_SUSPECTS = (b"\\u0000", b"\\ud", b"\\uD")
+
+
+class UnreadableLines(Exception):
+    """받은 줄을 읽을 수 없다. 문구에 받은 값을 싣지 않는다."""
+
+    def __init__(self, message: str, what_to_do: str, *, too_large: bool = False) -> None:
+        super().__init__(message)
+        self.message = message
+        self.what_to_do = what_to_do
+        self.too_large = too_large
+
+
+class NumbersSeen(Exception):
+    """사람이 답하지 않은 컬럼에 신분 번호의 모양이 있다. 행을 끝까지 보고 알린다."""
+
+    def __init__(self, columns: list[str]) -> None:
+        super().__init__()
+        #: 보내는 쪽이 부르는 이름.
+        self.columns = columns
+
+
+class Body:
+    """받은 본문의 줄. 압축했으면 풀면서 읽는다."""
+
+    def __init__(self, body: bytes, *, gzipped: bool) -> None:
+        plain = io.BytesIO(body)
+        self._file: io.BufferedIOBase = gzip.GzipFile(fileobj=plain) if gzipped else plain
+        self._left = MOST_UNPACKED
+        self._held: bytes | None = None
+        #: 더 읽을 수 없다. 뒤에 무엇이 있었는지 알 수 없다.
+        self.broken = False
+
+    def next(self) -> bytes | None:
+        """다음 줄. 끝나면 None."""
+        if self._held is not None:
+            line, self._held = self._held, None
+            return line
+        if self.broken:
+            return None
+        self.broken = True
+        line = self._read()
+        self.broken = False
+        return line or None
+
+    def _read(self) -> bytes:
+        try:
+            line = self._file.readline(_LONGEST_LINE + 1)
+        except (OSError, EOFError, zlib.error) as error:
+            raise UnreadableLines(
+                "압축을 풀 수 없습니다.", "끊긴 것이면 본문 전체를 다시 보내세요."
+            ) from error
+        self._left -= len(line)
+        if len(line) > _LONGEST_LINE:
+            raise UnreadableLines(
+                f"한 줄이 {_LONGEST_LINE // 1024 // 1024}MB를 넘습니다.",
+                "한 줄에 한 행만 적으세요.",
+                too_large=True,
+            )
+        if self._left < 0:
+            raise UnreadableLines(
+                "압축을 푼 크기가 1GB를 넘습니다.", "나누어 보내세요.", too_large=True
+            )
+        return line
+
+    def give_back(self, line: bytes) -> None:
+        """다음에 다시 읽게 돌려놓는다."""
+        self._held = line
+
+
+class Rows:
+    """조각 하나의 행. 다 읽으면 수와 해시를 알 수 있다."""
+
+    def __init__(self, bodies: Iterable[Body]) -> None:
+        self._bodies = bodies
+        self._hash = hashlib.sha256()
+        self.count = 0
+
+    @property
+    def sha256(self) -> str:
+        return self._hash.hexdigest()
+
+    def __iter__(self) -> Iterator[bytes]:
+        for body in self._bodies:
+            while (line := body.next()) is not None:
+                if line.startswith(b"{"):
+                    # 다음 조각의 알림이다.
+                    body.give_back(line)
+                    return
+                if not line.endswith(b"\n"):
+                    line += b"\n"
+                self._hash.update(line)
+                self.count += 1
+                yield line
+
+    def skip(self) -> None:
+        """남은 행을 버리고 다음 조각의 앞까지 간다."""
+        for _ in self:
+            pass
+
+
+def _read_row(line: bytes, number: int, width: int) -> list[str | None]:
+    try:
+        # 바이트를 그대로 주면 UTF-8이 아닌 것도 읽는다.
+        cells = json.loads(line.decode())
+    except (ValueError, RecursionError) as error:
+        raise _bad_row(number) from error
+    if (
+        type(cells) is not list
+        or len(cells) != width
+        or not all(cell is None or type(cell) is str for cell in cells)
+    ):
+        raise _bad_row(number)
+    return cells
+
+
+def _bad_row(number: int) -> UnreadableLines:
+    return UnreadableLines(
+        f"{number}번째 행의 모양이 맞지 않습니다.",
+        "한 줄에 한 행을, columns의 차례대로 글자나 null만 담은 JSON 배열로 적으세요.",
+    )
+
+
+def _storable(text: str) -> bool:
+    if "\x00" in text:
+        return False
+    try:
+        text.encode()
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def prepare_lines(
+    rows: Rows, width: int, targets: list[Target], seal: BatchSeal | None
+) -> Iterator[list[Staged]]:
+    """행을 검사하고 번호를 가린다. 줄 번호는 조각 안에서 몇 번째 행인가다."""
+
+    def staged() -> Iterator[Staged]:
+        for line in rows:
+            cells = _read_row(line, rows.count, width)
+            if any(suspect in line for suspect in _SUSPECTS):
+                broken = next(
+                    (t for t in targets if not _storable(cells[t.index] or "")),
+                    None,
+                )
+                if broken is not None:
+                    yield Staged(rows.count, None, None, "cast_error", broken.name)
+                    continue
+            try:
+                row = prepare(rows.count, cells, targets, seal)
+            except NumbersFound as found:
+                raise NumbersSeen(_with_numbers(rows, cells, width, targets)) from found
+            yield row
+
+    ready = staged()
+    while chunk := list(islice(ready, CHUNK)):
+        yield chunk
+
+
+def _with_numbers(
+    rows: Rows, first: list[str | None], width: int, targets: list[Target]
+) -> list[str]:
+    """이 행부터 끝까지 보아, 신분 번호의 모양이 든 컬럼을 모두 찾는다. 한 번에 다 묻기 위해서다."""
+    left = [target for target in targets if target.replacement is None]
+    found = set()
+
+    def look(cells: list[str | None]) -> None:
+        for target in [t for t in left if numbers.look(cells[t.index] or "")]:
+            left.remove(target)
+            found.add(target.title)
+
+    look(first)
+    for line in rows:
+        look(_read_row(line, rows.count, width))
+    return [target.title for target in targets if target.title in found]

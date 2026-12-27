@@ -17,6 +17,7 @@ from automaticdb.access.job import (
     BeginRegistration,
     ChangeSchema,
     ConfirmChange,
+    ConfirmFeed,
     CreateTable,
     FinishRegistration,
     Job,
@@ -109,6 +110,8 @@ def _run(conn: psycopg.Connection, site: Site, keys: Path, job: Job) -> dict[str
         return schema.create(conn, job)
     if isinstance(job, ChangeSchema):
         return schema.change(conn, job)
+    if isinstance(job, ConfirmFeed):
+        return schema.confirm_feed(conn, job)
     return change.propose(conn, site, job)
 
 

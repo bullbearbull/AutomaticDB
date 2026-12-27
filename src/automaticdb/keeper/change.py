@@ -174,6 +174,9 @@ def _check_fixed_devices(conn: psycopg.Connection, account_id: int) -> None:
 
 
 def _find_tables(conn: psycopg.Connection, change: IssueToken) -> list[int]:
+    if change.loads:
+        # 처음 보낼 자료의 표는 아직 없다. 이름만 적어 두고, 넣기 전에 사람이 확정한다.
+        return []
     rows = conn.execute(
         "SELECT table_id FROM catalog.table_entry WHERE name = ANY (%s)", [change.tables]
     ).fetchall()
@@ -255,6 +258,10 @@ def _issue_token(
         cursor.executemany(
             "INSERT INTO access.api_token_table (token_id, table_id) VALUES (%s, %s)",
             [(token_id, table_id) for table_id in _find_tables(conn, change)],
+        )
+        cursor.executemany(
+            "INSERT INTO access.api_token_target (token_id, name) VALUES (%s, %s)",
+            [(token_id, name) for name in change.tables if change.loads],
         )
     record(
         conn,

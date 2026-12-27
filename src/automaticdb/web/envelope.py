@@ -66,6 +66,16 @@ def success(request_id: str, data: Any, notes: list[dict[str, str]] | None = Non
     )
 
 
+def describe(error: ApiError) -> dict[str, Any]:
+    return {
+        "code": error.code,
+        "message": error.message,
+        "where": error.where,
+        "what_to_do": error.what_to_do,
+        "retry": error.retry,
+    }
+
+
 def failure(request_id: str, error: ApiError, status: int | None = None) -> JSONResponse:
     headers = {"Cache-Control": "no-store"}
     if error.code == "not_authenticated":
@@ -73,17 +83,7 @@ def failure(request_id: str, error: ApiError, status: int | None = None) -> JSON
     if error.retry_after_s is not None:
         headers["Retry-After"] = str(error.retry_after_s)
     return JSONResponse(
-        {
-            "request_id": request_id,
-            "ok": False,
-            "error": {
-                "code": error.code,
-                "message": error.message,
-                "where": error.where,
-                "what_to_do": error.what_to_do,
-                "retry": error.retry,
-            },
-        },
+        {"request_id": request_id, "ok": False, "error": describe(error)},
         status_code=status or _STATUS[error.code],
         headers=headers,
     )

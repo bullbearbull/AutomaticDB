@@ -301,13 +301,14 @@ function showSetup(someone) {
 const TABS = [
   ["표", showTables],
   ["넣기", showLoads],
+  ["프로그램 자료", showFeeds],
   ["기기", showDevices],
   ["토큰", showTokens],
   ["설정", showSettings],
 ];
 
 function frame(current, ...children) {
-  const hidden = person.role === "admin" ? [] : person.role === "viewer" ? [showSettings, showLoads] : [showSettings];
+  const hidden = { admin: [], editor: [showSettings], viewer: [showSettings, showLoads, showFeeds] }[person.role];
   const tabs = TABS.filter(([, draw]) => !hidden.includes(draw));
   show(
     make(
@@ -406,6 +407,10 @@ function showNewDevice(asked, label) {
   );
 }
 
+const USES = [
+  ["data:read", "조회"],
+  ["data:load", "넣기 전용"],
+];
 const STATUS = { active: "쓸 수 있음", stopped: "멈춤", expired: "기한이 지남", idle: "오래 쓰지 않아 멈춤" };
 
 function issuedToken(text) {
@@ -421,23 +426,52 @@ async function showTokens(issued = null) {
   const { tokens } = (await call("/v1/admin/tokens")).data;
   const { tables } = (await call("/v1/tables")).data;
   const label = make("input", { required: true, maxLength: 60, placeholder: "예: 보고서 만들기" });
+  const use = choice(USES, "data:read");
+  const names = make("input", { maxLength: 2000, spellcheck: false, placeholder: "예: filings, companies" });
   const days = make("select", {}, ...[1, 7, 30, 90, 365].map((n) => make("option", { value: n }, `${n}일`)));
   days.value = "90";
   const boxes = tables.map((table) => make("input", { type: "checkbox", value: table.name }));
   const all = make("input", { type: "checkbox" });
   all.addEventListener("change", () => boxes.forEach((box) => (box.disabled = all.checked)));
+  const readable = make(
+    "fieldset",
+    {},
+    make("legend", {}, "볼 수 있는 표"),
+    ...tables.map((table, i) => make("label", {}, boxes[i], ` ${table.label} (${table.name})`)),
+    make("label", {}, all, " 모든 표(앞으로 생기는 표도)"),
+  );
+  const fillable = make(
+    "div",
+    {},
+    field("프로그램이 부르는 표의 이름(여럿이면 쉼표로)", names),
+    make(
+      "p",
+      { className: "quiet" },
+      "아직 없는 표의 이름도 됩니다. 처음 온 자료는 '프로그램 자료'에서 어느 표에 넣을지 정한 뒤에 들어갑니다. " +
+        "백업과 접근 기록이 아직 없으니 공시 같은 공개 자료를 넣는 프로그램에만 주세요.",
+    ),
+  );
+  const settle = () => {
+    fillable.hidden = use.value !== "data:load";
+    readable.hidden = !fillable.hidden;
+  };
+  use.addEventListener("change", settle);
+  settle();
   const issue = action(async () => {
-    const chosen = all.checked ? [] : boxes.filter((box) => box.checked).map((box) => box.value);
-    if (!all.checked && !chosen.length) {
-      tell("표를 하나 이상 고르거나 모든 표를 고르세요.", true);
+    const loads = use.value === "data:load";
+    const every = !loads && all.checked;
+    const picked = boxes.filter((box) => box.checked).map((box) => box.value);
+    const chosen = loads ? names.value.split(",").map((name) => name.trim()).filter(Boolean) : every ? [] : picked;
+    if (!every && !chosen.length) {
+      tell(loads ? "표의 이름을 하나 이상 적으세요." : "표를 하나 이상 고르거나 모든 표를 고르세요.", true);
       return;
     }
     const done = await change({
       action: "token.issue",
       label: label.value,
-      abilities: ["data:read"],
+      abilities: [use.value],
       tables: chosen,
-      all_tables: all.checked,
+      all_tables: every,
       days: Number(days.value),
     });
     // 다시 받을 수 없으므로, 목록을 받지 못해도 남도록 먼저 보여 준다.
@@ -456,15 +490,17 @@ async function showTokens(issued = null) {
     make(
       "p",
       { className: "quiet" },
-      "프로그램이나 AI 에이전트가 쓰는 열쇠입니다. 내보내기로 정한 컬럼만 볼 수 있는데, " +
-        "컬럼마다 내보내기를 정하는 기능이 아직 없어서 지금은 볼 수 있는 표가 없습니다.",
+      "프로그램이나 AI 에이전트가 쓰는 열쇠입니다. 조회하는 토큰은 내보내기로 정한 컬럼만 볼 수 있는데, " +
+        "컬럼마다 내보내기를 정하는 기능이 아직 없어서 지금은 볼 수 있는 표가 없습니다. " +
+        "넣기 전용 토큰은 자료를 넣기만 하고, 표를 보거나 바꾸지 못합니다.",
     ),
     issued ? issuedToken(issued) : null,
     tokens.length
       ? grid(
-          ["이름", "표", "기한", "마지막으로 쓴 때", "상태", ""],
+          ["이름", "쓰임", "표", "기한", "마지막으로 쓴 때", "상태", ""],
           tokens.map((token) => [
             token.label,
+            labelOf(USES, token.abilities[0]),
             token.all_tables ? "모든 표" : token.tables.join(", "),
             when(token.expires_at),
             when(token.last_used_at),
@@ -483,14 +519,10 @@ async function showTokens(issued = null) {
       "form",
       { onsubmit: issue },
       field("이름", label),
+      field("쓰임", use),
       field("기한", days),
-      make(
-        "fieldset",
-        {},
-        make("legend", {}, "볼 수 있는 표"),
-        ...tables.map((table, i) => make("label", {}, boxes[i], ` ${table.label} (${table.name})`)),
-        make("label", {}, all, " 모든 표(앞으로 생기는 표도)"),
-      ),
+      readable,
+      fillable,
       make("button", { type: "submit", className: "main" }, "발급"),
     ),
   );

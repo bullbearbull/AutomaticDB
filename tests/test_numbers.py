@@ -19,8 +19,10 @@ from automaticdb.loading.sealing import (
     BatchOpener,
     BatchSeal,
     CannotOpen,
+    PartBox,
     new_private_key,
     open_answer,
+    part_key,
     public_part,
     seal_answer,
 )
@@ -91,6 +93,17 @@ def test_only_the_private_key_opens() -> None:
     with pytest.raises(CannotOpen):
         open_answer(seal.wrapped, private)
     assert open_answer(seal_answer("[]", public_part(private)), private) == "[]"
+
+
+def test_a_part_opens_only_in_its_place() -> None:
+    key = part_key("adb_one")
+    closed = PartBox(key, 1, 2).close(RESIDENT.encode())
+    assert RESIDENT.encode() not in closed
+    assert closed != PartBox(key, 1, 2).close(RESIDENT.encode())
+    assert PartBox(key, 1, 2).open(closed) == RESIDENT.encode()
+    for other in (PartBox(part_key("adb_two"), 1, 2), PartBox(key, 1, 3), PartBox(key, 2, 2)):
+        with pytest.raises(CannotOpen):
+            other.open(closed)
 
 
 @pytest.fixture(scope="module")

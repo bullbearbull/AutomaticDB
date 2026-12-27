@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Annotated, Literal, Self
 
 from pydantic import (
@@ -34,6 +35,7 @@ def _plain(text: str) -> str:
 Label = Annotated[str, Field(max_length=60), AfterValidator(_plain)]
 #: 표와 컬럼의 이름.
 Name = Annotated[str, Field(max_length=63, pattern="^[a-z][a-z0-9_]*$")]
+_NAME = re.compile("[a-z][a-z0-9_]{0,62}")
 
 
 class Strict(BaseModel):
@@ -60,8 +62,10 @@ class IssueToken(Strict):
 
     action: Literal["token.issue"]
     label: Label
-    abilities: Annotated[list[Literal["data:read"]], Field(min_length=1, max_length=1)]
+    #: 조회만 하거나 넣기만 한다. 한 토큰이 둘을 함께 하지 못한다.
+    abilities: Annotated[list[Literal["data:read", "data:load"]], Field(min_length=1, max_length=1)]
     #: 표를 하나 이상 적거나 "모든 표"를 직접 고른다. 둘 다 비우거나 둘 다 고를 수 없다.
+    #: 넣는 토큰이면 프로그램이 부를 이름을 적는다. 아직 없는 표도 된다.
     tables: Annotated[
         list[Annotated[str, Field(max_length=63, pattern=NO_NUL)]], Field(max_length=1000)
     ] = []
@@ -75,7 +79,13 @@ class IssueToken(Strict):
     def _chosen(self) -> Self:
         if self.all_tables == bool(self.tables) or len(set(self.tables)) != len(self.tables):
             raise ValueError("표를 고르거나 모든 표를 고른다")
+        if self.loads and (self.all_tables or not all(map(_NAME.fullmatch, self.tables))):
+            raise ValueError("넣을 표의 이름을 하나하나 적는다")
         return self
+
+    @property
+    def loads(self) -> bool:
+        return self.abilities == ["data:load"]
 
 
 class SetLoginPolicy(Strict):
