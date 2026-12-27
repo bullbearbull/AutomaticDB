@@ -24,7 +24,7 @@ from automaticdb.loading.rows import Target
 from automaticdb.web.caller import Token, out_of_scope
 from automaticdb.web.envelope import ApiError
 from automaticdb.web.group_sql import GroupSql
-from automaticdb.web.load_sql import Column, LoadSql, Table, read_table
+from automaticdb.web.load_sql import Column, LoadSql, Table, hidden_columns, read_table
 from automaticdb.web.staging import (
     GONE_SHARE,
     WRONG_SHARE,
@@ -106,6 +106,9 @@ class _Feed:
     group_by: frozenset[str]
     #: 보내는 쪽이 부르는 이름마다 넣을 컬럼의 번호. 넣지 않기로 했으면 None.
     columns: dict[str, int | None]
+    #: 확정할 때 보내는 쪽이 알린 방법. 사람이 고른 것과 다를 수 있다.
+    sent_mode: str | None
+    confirmed_at: str | None
     #: 사람에게 물어 둔 것. 확정한 것이 같은지 볼 때는 보지 않는다.
     proposal: dict[str, Any] | None = field(compare=False)
 
@@ -303,7 +306,16 @@ async def _answered(conn: psycopg.AsyncConnection, before: dict[str, Any]) -> bo
     """멈춘 까닭에 사람이 답했는가."""
     if before["accepted"] is not None:
         return True
-    if before["report"]["stops"] != ["numbers_found"]:
+    report = before["report"]
+    if "confirmed_at" in report:
+        cursor = await conn.execute(
+            "SELECT confirmed_at FROM load.feed WHERE feed_id = %s", [before["feed_id"]]
+        )
+        row = await cursor.fetchone()
+        if row and _as_text(row[0]) != report["confirmed_at"]:
+            # 넣을 곳을 다시 정했다. 앞의 결과는 이제 맞지 않는다.
+            return True
+    if report["stops"] != ["numbers_found"]:
         return False
     cursor = await conn.execute(
         """
@@ -313,7 +325,7 @@ async def _answered(conn: psycopg.AsyncConnection, before: dict[str, Any]) -> bo
           AND e.replacement IS NULL AND e.hidden_at IS NULL
         LIMIT 1
         """,
-        [before["feed_id"], before["report"]["columns"]],
+        [before["feed_id"], report["columns"]],
     )
     return await cursor.fetchone() is None
 
@@ -322,7 +334,8 @@ async def _find_feed(conn: psycopg.AsyncConnection, told: Announcement) -> _Feed
     """이 조각이 속한 자료. 처음 온 것이면 None."""
     cursor = await conn.execute(
         """
-        SELECT f.feed_id, t.table_id, t.name, f.mode, f.group_by, f.columns, f.proposal
+        SELECT f.feed_id, t.table_id, t.name, f.mode, f.group_by, f.columns, f.sent ->> 'mode',
+               f.confirmed_at, f.proposal
         FROM load.feed f LEFT JOIN catalog.table_entry t USING (table_id)
         WHERE f.service = %s AND f.dataset = %s AND f.target = %s
         """,
@@ -331,8 +344,22 @@ async def _find_feed(conn: psycopg.AsyncConnection, told: Announcement) -> _Feed
     row = await cursor.fetchone()
     if row is None:
         return None
-    feed_id, table_id, table, mode, group_by, columns, proposal = row
-    return _Feed(feed_id, table_id, table, mode, frozenset(group_by), columns, proposal)
+    feed_id, table_id, table, mode, group_by, columns, sent, confirmed_at, proposal = row
+    return _Feed(
+        feed_id,
+        table_id,
+        table,
+        mode,
+        frozenset(group_by),
+        columns,
+        sent,
+        _as_text(confirmed_at),
+        proposal,
+    )
+
+
+def _as_text(moment: datetime | None) -> str | None:
+    return moment.astimezone(UTC).isoformat() if moment else None
 
 
 async def _enter_feed(conn: psycopg.AsyncConnection, sender: Sender, told: Announcement) -> _Feed:
@@ -410,6 +437,9 @@ def _fit(feed: _Feed, table: Table | None, told: AnnouncedTable) -> _Fit:
     fit.columns = new + needed
     if feed.mode == "replace":
         _check_groups(feed, told, fit)
+    elif told.mode == "replace" and feed.sent_mode != "replace":
+        # 사람이 정한 뒤에 통째로 바꾸는 자료가 되었다. 하던 대로 더하면 같은 행이 겹친다.
+        fit.reasons.append("mode_changed")
     return fit
 
 
@@ -564,7 +594,11 @@ async def _work(
     batch_id = await _claim(conn, sender, told, feed, before)
     numbers = await _stage(conn, batch_id, told, fit, rows)
     if numbers:
-        report = _count_nothing(told) | {"stops": ["numbers_found"], "columns": numbers}
+        report = _count_nothing(told) | {
+            "stops": ["numbers_found"],
+            "columns": numbers,
+            "confirmed_at": feed.confirmed_at,
+        }
         return await _settle(conn, told, batch_id, "waiting", report)
 
     held = await hold_table(conn, table.name)
@@ -578,17 +612,25 @@ async def _work(
     if mode == "replace":
         groups = GroupSql(held, fresh.filled, batch_id, fresh.group_by)
         steps: LoadSql = groups
-        report = await _examine_groups(conn, batch_id, groups, held, fresh, told)
+        report = await _examine_groups(conn, batch_id, groups, held, feed, fresh, told)
     else:
         newer = await _find_newer(conn, held, told) if mode == "upsert" else None
         steps = LoadSql(held, fresh.filled, batch_id, newer)
         report = await _examine(conn, batch_id, steps, fresh, mode, told)
+    report["confirmed_at"] = feed.confirmed_at
     if not _accepted(report, before):
         return await _settle(conn, told, batch_id, "waiting", report)
     await put(conn, steps, mode, fresh.filled, fed=True)
     await conn.execute(
-        "UPDATE load.batch SET table_id = %s, table_name = %s, mode = %s WHERE batch_id = %s",
-        [held.table_id, held.name, mode, batch_id],
+        "UPDATE load.batch SET table_id = %s, table_name = %s, mode = %s, group_by = %s"
+        " WHERE batch_id = %s",
+        [
+            held.table_id,
+            held.name,
+            mode,
+            steps.group_ids if isinstance(steps, GroupSql) else None,
+            batch_id,
+        ],
     )
     return await _settle(conn, told, batch_id, "loaded", report)
 
@@ -708,6 +750,7 @@ async def _examine_groups(
     batch_id: int,
     steps: GroupSql,
     table: Table,
+    feed: _Feed,
     fit: _Fit,
     told: Announcement,
 ) -> dict[str, Any]:
@@ -719,41 +762,56 @@ async def _examine_groups(
     await conn.execute(steps.note_groups())
     newer = await _find_newer(conn, table, told)
     if newer:
-        mark, leave = steps.keep_newer(newer)
+        (unlike,) = await read_counts(conn, steps.count_unlike(newer))
+        mark, leave = steps.keep_all() if unlike else steps.keep_newer(newer)
         await conn.execute(mark)
         report["kept_newer"] = (await conn.execute(leave)).rowcount
     await conn.execute(steps.pair_same())
     report["added"], _, report["unchanged"] = await read_counts(conn, steps.compare())
-    report["deleted"], there = await read_counts(conn, steps.count_gone())
+    report["deleted"], there, thinned = await read_counts(
+        conn, steps.count_deleted(GONE_SHARE, _FEW_GONE)
+    )
     report["missing_columns"] = fit.missing
     report = _judge(report)
     if not report["deleted"]:
         return report
 
     stops = report["stops"]
-    if report["deleted"] > max(there * GONE_SHARE, _FEW_GONE):
+    # 묶음을 여럿 보냈으면 하나가 거의 비어도 모두 합친 비율은 작다.
+    if thinned or report["deleted"] > max(there * GONE_SHARE, _FEW_GONE):
         stops.append("too_many_deleted")
     absent = [c for c in table.columns if not c.generated and c not in fit.filled]
-    if absent and (await read_counts(conn, steps.count_lost(absent)))[0]:
-        stops.append("missing_columns")
-        report["columns"] = fit.missing or [c.name for c in absent]
+    hidden = await hidden_columns(conn, table)
+    names = [c.name for c in absent] + hidden
+    if names:
+        counts = await read_counts(conn, steps.count_lost(names))
+        lost = {name for name, count in zip(names, counts, strict=True) if count}
+        if lost:
+            stops.append("missing_columns")
+            # 보내는 쪽에는 그쪽이 부르는 이름만 알린다. 표에만 있는 컬럼은 화면에서 본다.
+            known = feed.columns.values()
+            report["columns"] = [
+                feed.name_of(c) for c in absent if c.name in lost and c.column_id in known
+            ]
+            report["lost"] = [c.label for c in absent if c.name in lost]
+            report["lost_hidden"] = len(lost.intersection(hidden))
     if report["left_out"]:
         # 빠진 행이 어느 묶음의 것인지 알 수 없다. 표에 있던 행이면, 보냈는데도 지워진다.
         stops.append("wrong_and_deleted")
-    siblings = await _find_siblings(conn, batch_id, told)
+    siblings = await _find_siblings(conn, batch_id, table, told)
     if siblings and (await read_counts(conn, steps.count_split(siblings)))[0]:
         stops.append("group_split")
     return report
 
 
 async def _find_siblings(
-    conn: psycopg.AsyncConnection, batch_id: int, told: Announcement
+    conn: psycopg.AsyncConnection, batch_id: int, table: Table, told: Announcement
 ) -> list[int]:
-    """같은 수집에서 먼저 들어간 다른 조각."""
+    """같은 수집에서 이 표에 먼저 들어간 다른 조각."""
     cursor = await conn.execute(
         "SELECT batch_id FROM load.batch WHERE service = %s AND run_id = %s"
-        " AND status = 'loaded' AND batch_id <> %s",
-        [told.source.service, told.source.run_id, batch_id],
+        " AND status = 'loaded' AND batch_id <> %s AND table_id = %s",
+        [told.source.service, told.source.run_id, batch_id, table.table_id],
     )
     return [row[0] for row in await cursor.fetchall()]
 
@@ -777,6 +835,7 @@ def _accepted(report: dict[str, Any], before: dict[str, Any] | None) -> bool:
     seen = before["accepted"] if before else None
     return (
         seen is not None
+        and seen.get("confirmed_at") == report.get("confirmed_at")
         and set(report["stops"]) <= set(seen["stops"])
         and report["left_out"] <= seen["left_out"]
         and report["changed"] <= seen["changed"]

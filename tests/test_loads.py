@@ -388,6 +388,13 @@ def test_rows_of_the_same_table_are_not_counted_as_linked(server: Server) -> Non
     text = "번호,상사\nA,\nC,A\nD,A\nE,A\nF,A\n"
     report = Load(server, text, "staff", mode="replace").run()
     assert (report["deleted"], report["changed"], report["linked"]) == (1, 2, 0)
+    # 표에는 있어도 파일에 없으면 지워진다. 지워질 행을 가리키면 넣지 않는다.
+    text = "번호,상사\nA,\n" + "".join(f"{n},A\n" for n in "CDEFGHIJKLMNOPQRSTUVW") + "X,C\nY,Z\n"
+    report = Load(server, text, "staff", mode="replace").run()
+    assert report["rejected"] == {"fk_orphan": 1}
+    text = text.replace("C,A\n", "").replace("Y,Z\n", "")
+    report = Load(server, text, "staff", mode="replace").run("wrong_and_deleted")
+    assert (report["rejected"], report["deleted"]) == ({"fk_orphan": 1}, 2)
 
 
 def test_a_relation_keeps_out_rows_that_point_nowhere(server: Server) -> None:

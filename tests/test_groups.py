@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import itertools
+import threading
 from collections.abc import Callable
 from typing import Any
 
@@ -60,6 +61,20 @@ def report_of(answer: dict[str, Any], *names: str) -> tuple[Any, ...]:
 
 def undo(office: Office, answer: dict[str, Any]) -> int:
     return office.server.call(f"/v1/loads/{answer['batch_id']}/rollback", b"")[0]
+
+
+def undo_run(office: Office, run_id: str) -> tuple[int, str]:
+    """수집 하나를 되돌린다. 되지 않으면 까닭을 돌려준다."""
+    body = {"service": "collector", "run_id": run_id}
+    status, answer = office.server.call("/v1/feeds/runs/rollback", body)
+    return status, "" if status == 200 else answer["error"]["message"]
+
+
+def into(name: str, group_by: tuple[str, ...] = KEYS, **change: Any) -> dict[str, Any]:
+    """이미 있는 표에 묶음마다 바꾸어 넣는 확정."""
+    columns = [{"name": one, "column": one} for one in COLUMNS]
+    plan = {"table": name, "mode": "replace", "group_by": list(group_by), "columns": columns}
+    return {**plan, **change}
 
 
 def ask_db(office: Office, question: str) -> str:
@@ -165,7 +180,72 @@ def test_a_group_a_later_piece_sent_is_left_alone(
     assert report_of(program.one(deals(name, back, at=10)), "added", "deleted") == (1, 1)
 
 
+def test_a_file_over_the_whole_table_is_newer_than_every_group(
+    office: Office, program: Program, name: str
+) -> None:
+    office.start(program, deals(name, ("종로", "01", "5"), ("중구", "01", "7"), at=1))
+    text = "area,month,price\n중구,01,8\n"
+    Load(office.server, text, name, mode="replace").run("too_many_deleted")
+    # 파일에 없어 지워진 묶음을, 파일보다 앞서 수집한 것이 되살리지 않는다.
+    late = program.one(deals(name, ("종로", "01", "5"), ("중구", "01", "7"), at=2))
+    assert report_of(late, "kept_newer", "added") == (2, 0)
+    assert rows_of(office, name) == [("중구", "01", "8")]
+
+
+def test_groups_cut_another_way_are_not_compared(
+    office: Office, program: Program, name: str
+) -> None:
+    row = ("종로", "01", "5")
+    first = office.start(program, deals(name, row, at=1))
+    same = program.one(deals(name, row, at=9))
+    assert report_of(same, "unchanged") == (1,)
+    # 묶음을 가르는 컬럼을 다시 정한 뒤에, 앞서 수집한 것이 늦게 온다.
+    late = deals(name, ("종로", "01", "옛것"), keys=("area",), at=5)
+    assert program.one(late)["reasons"] == ["keys_changed"]
+    office.confirm(name, into(name, ("area",)))
+    kept = program.one(late)
+    assert report_of(kept, "kept_newer", "added", "deleted") == (1, 0, 0)
+    newest = program.one(deals(name, row, keys=("area",), at=10))
+    assert report_of(newest, "unchanged") == (1,)
+    # 뒤의 것이 있다고 본 행을, 앞의 것을 되돌려 없애지 않는다.
+    assert undo(office, first) == 409
+    for answer in (newest, kept, same, first):
+        assert undo(office, answer) == 200
+    assert rows_of(office, name) == []
+
+
 # 되돌리기
+
+
+def test_a_file_under_later_groups_is_not_undone_first(
+    office: Office, program: Program, name: str
+) -> None:
+    first = [("종로", "01", "5"), ("중구", "01", "7")]
+    office.start(program, deals(name, *first, at=1))
+    text = "area,month,price\n중구,01,8\n"
+    file = Load(office.server, text, name, mode="replace")
+    file.run("too_many_deleted")
+    again = program.one(deals(name, ("종로", "01", "6"), at=hours_from_now(1)))
+    # 파일이 지운 묶음을 뒤의 조각이 새로 넣었다. 파일부터 되돌리면 두 번 들어간다.
+    assert file.undo()[0] == 409
+    assert (undo(office, again), file.undo()[0]) == (200, 200)
+    assert rows_of(office, name) == first
+
+
+def test_runs_that_came_mixed_are_undone(office: Office, program: Program, name: str) -> None:
+    first = [("종로", "01", "0"), ("종로", "02", "0")]
+    office.start(program, deals(name, *first, at=1))
+    one, other = f"{name}_one", f"{name}_other"
+    for run_id, piece_no, month in ((one, 1, "01"), (other, 1, "02"), (one, 2, "02")):
+        piece = deals(name, ("종로", month, run_id), run_id=run_id, piece_no=piece_no, at=9)
+        assert program.one(piece)["state"] == "loaded"
+    # 앞 수집의 뒤 조각이 나중 수집의 묶음을 바꿨다. 까닭에 그 수집의 이름이 있다.
+    status, message = undo_run(office, other)
+    assert status == 409
+    assert f"수집 {one}의 2번 조각" in message
+    assert undo_run(office, one) == (200, "")
+    assert undo_run(office, other) == (200, "")
+    assert rows_of(office, name) == first
 
 
 def test_only_pieces_that_share_a_group_are_undone_in_order(
@@ -227,6 +307,9 @@ def test_deleting_many_rows_waits_for_a_person(office: Office, program: Program,
     answer = program.one(stopped)
     assert (answer["state"], answer["reasons"]) == ("waiting", ["too_many_deleted"])
     assert count_rows(office, name) == 800
+    # 다른 묶음을 함께 보내도, 하나가 거의 비면 멈춘다.
+    mixed = program.one(deals(name, *others, *rows[:50]))
+    assert (mixed["state"], mixed["reasons"]) == ("waiting", ["too_many_deleted"])
     held = f"SELECT count(*) FROM load.batch_group WHERE batch_id = {answer['batch_id']}"
     assert ask_db(office, held) == "0"
 
@@ -271,6 +354,50 @@ def test_a_column_that_stops_coming_waits(office: Office, program: Program, name
     assert ("종로", "01", "5") in rows_of(office, name)
 
 
+def test_values_the_program_does_not_know_wait(office: Office, program: Program, name: str) -> None:
+    extra = [f"extra_{n}" for n in range(110)]
+    names = [*COLUMNS, *extra]
+    filled = ["종로", "01", "5", *["손으로 적음"] * 2, *[""] * 108]
+    text = "\n".join([",".join(names), ",".join(filled), "중구,01,7" + "," * 110]) + "\n"
+    Load(office.server, text, name, new={one: {"type": "text"} for one in names}).run()
+    piece = deals(name, ("종로", "01", "6"), at=hours_from_now(1))
+    program.one(piece)
+    office.confirm(name, into(name))
+    status, _ = office.server.change(
+        office.device, action="schema.hide", table=name, column="extra_1"
+    )
+    assert status == 200
+    answer = program.one(piece)
+    assert (answer["state"], answer["reasons"]) == ("waiting", ["missing_columns"])
+    # 프로그램이 모르는 컬럼은 화면에서만 본다. 숨긴 컬럼은 이름을 적지 않는다.
+    assert answer["columns"] == []
+    (waiting,) = [w for w in office.feeds()["waiting"] if w["batch_id"] == answer["batch_id"]]
+    assert (waiting["report"]["lost"], waiting["report"]["lost_hidden"]) == (["extra_0"], 1)
+    # 잃을 값이 없는 묶음은 그대로 바꾼다.
+    other = program.one(deals(name, ("중구", "01", "8"), at=hours_from_now(1)))
+    assert report_of(other, "deleted", "added") == (1, 1)
+
+
+def test_moving_the_data_forgets_what_was_accepted(
+    office: Office, program: Program, name: str
+) -> None:
+    rows = [("종로", "01", str(n)) for n in range(300)]
+    office.start(program, deals(name, *rows, at=1))
+    piece = deals(name, *rows[:100], at=hours_from_now(1))
+    answer = program.one(piece)
+    office.accept(answer["batch_id"], "too_many_deleted", deleted=200)
+    # 사람이 만든 다른 표로 옮긴다. 넣기로 한 것은 앞의 표를 보고 정한 것이다.
+    made = f"{name}_made"
+    text = "area,month,price\n" + "".join(f"종로,01,손{n}\n" for n in range(150))
+    Load(office.server, text, made, new={one: {"type": "text"} for one in COLUMNS}).run()
+    office.confirm(name, into(made))
+    answer = program.one(piece)
+    assert (answer["state"], answer["reasons"]) == ("waiting", ["too_many_deleted"])
+    assert count_rows(office, made) == 150
+    office.accept(answer["batch_id"], "too_many_deleted", deleted=150)
+    assert report_of(program.one(piece), "added", "deleted") == (100, 150)
+
+
 def test_a_group_split_over_two_pieces_waits(office: Office, program: Program, name: str) -> None:
     office.start(program, deals(name, ("종로", "00", "5")))
     run = f"{name}_run"
@@ -286,6 +413,40 @@ def test_a_group_split_over_two_pieces_waits(office: Office, program: Program, n
     assert (answer["state"], answer["reasons"]) == ("waiting", ["group_split"])
     assert report_of(program.one(part(3, ("종로", "03", "5"))), "added") == (1,)
     assert rows_of(office, name)[1:] == [("종로", f"0{n}", "5") for n in (1, 2, 3)]
+
+
+def test_two_kinds_of_data_in_one_run_do_not_meet(office: Office, name: str) -> None:
+    other = f"{name}_other"
+    program = office.program(name, other)
+    for one in (name, other):
+        office.start(program, deals(one, ("종로", "01", "5"), at=1))
+    run: dict[str, Any] = {"run_id": f"{name}_run", "at": 5}
+    # 표가 다르면 묶음의 값이 같아도 다른 묶음이다.
+    for piece_no, one in enumerate((name, other), 1):
+        piece = deals(one, ("종로", "01", "6"), piece_no=piece_no, **run)
+        assert report_of(program.one(piece), "added", "deleted") == (1, 1)
+
+
+def test_data_that_starts_to_come_whole_is_asked_again(
+    office: Office, program: Program, name: str
+) -> None:
+    rows = [("종로", "01", "5"), ("종로", "01", "6")]
+    office.start(program, Piece(name, COLUMNS, rows, mode="append"))
+    # 하던 대로 더하면 보낼 때마다 같은 행이 쌓인다.
+    whole = deals(name, *rows)
+    answer = program.one(whole)
+    assert (answer["state"], answer["reasons"]) == ("waiting", ["mode_changed"])
+    assert rows_of(office, name) == rows
+    office.confirm(name, into(name))
+    assert report_of(program.one(whole), "unchanged", "added") == (2, 0)
+
+    # 통째로 오는 것을 알고 더하기로 골랐으면 다시 묻지 않는다.
+    append = into(name, (), mode="append")
+    office.confirm(name, append)
+    assert report_of(program.one(deals(name, rows[0])), "added") == (1,)
+    # 물어 둔 것이 없어도, 보내는 쪽이 통째로 보내는 자료이면 다시 바꾸기로 할 수 있다.
+    office.confirm(name, into(name))
+    assert report_of(program.one(deals(name, rows[0])), "unchanged", "deleted") == (1, 2)
 
 
 def test_another_way_of_loading_is_asked_again(office: Office, program: Program, name: str) -> None:
@@ -395,6 +556,12 @@ def test_a_replaced_table_takes_one_kind_of_data(office: Office, name: str) -> N
     program.one(deals(late, ("종로", "01", "5"), target=shared))
     plan = {**into, "table": shared, "mode": "replace", "group_by": list(KEYS)}
     assert confirm(office, late, plan) == (409, "conflict")
+    # 넣던 자료를 다른 표로 옮겨도, 이미 넣은 행이 남아 있다.
+    moved = f"{name}_moved"
+    text = "area,month,price\nx,01,1\n"
+    Load(office.server, text, moved, new={one: {"type": "text"} for one in COLUMNS}).run()
+    assert confirm(office, shared, {**into, "table": moved}) == (200, "")
+    assert confirm(office, late, plan) == (409, "conflict")
 
 
 def test_an_existing_table_is_replaced_by_group(
@@ -423,6 +590,50 @@ def test_an_existing_table_is_replaced_by_group(
     assert sorted(rows) == [["종로", "01", "7"], ["종로", "02", "6"]]
     assert undo(office, answer) == 200
     assert sorted(office.server.rows(**select)) == [["종로", "01", "5"], ["종로", "02", "6"]]
+
+
+def test_no_other_table_points_to_groups(office: Office, program: Program, name: str) -> None:
+    office.start(program, deals(name, ("종로", "01", "5")))
+    child = f"{name}_memo"
+    new: dict[str, dict[str, Any]] = {
+        "id": {"type": "text", "is_key": True},
+        "deal": {"type": "bigint"},
+    }
+    Load(office.server, "id,deal\n1,1\n", child, new=new).run()
+    relation = {"action": "column.relation", "table": child, "column": "deal", "to_table": name}
+    # 행의 번호는 바꿀 때마다 달라진다.
+    status, answer = office.server.call("/v1/changes", relation)
+    assert (status, answer["error"]["code"]) == (409, "conflict")
+    office.confirm(name, into(name, (), mode="append"))
+    assert office.server.call("/v1/changes", relation)[0] == 200
+    assert confirm(office, name, into(name)) == (409, "conflict")
+
+
+def test_the_same_number_written_another_way_is_the_same(
+    office: Office, program: Program, name: str
+) -> None:
+    numbers = {"price": {"type": "numeric"}}
+    first = deals(name, ("종로", "01", "5"), ("종로", "01", "0.50"), types=numbers)
+    office.start(program, first)
+    again = deals(name, ("종로", "01", "5.0"), ("종로", "01", "0.5"), types=numbers)
+    assert report_of(program.one(again), "unchanged", "added", "deleted") == (2, 0, 0)
+
+
+def test_many_rows_go_in_while_another_load_is_checked(
+    office: Office, program: Program, name: str
+) -> None:
+    rows = [(f"구{n % 300}", "01", str(n)) for n in range(3000)]
+    office.start(program, deals(name, ("종로", "01", "5")))
+    # 다른 큰 것을 검사하는 동안에는 행의 수를 어림하지 못한다.
+    hold = (
+        "BEGIN; LOCK TABLE load.staged_row IN SHARE UPDATE EXCLUSIVE MODE;"
+        " SELECT pg_sleep(4); COMMIT"
+    )
+    other = threading.Thread(target=ask_db, args=(office, hold))
+    other.start()
+    for counts in ((3000, 0), (0, 3000)):
+        assert report_of(program.one(deals(name, *rows)), "added", "unchanged") == counts
+    other.join()
 
 
 def test_columns_that_make_groups_stay_as_they_are(

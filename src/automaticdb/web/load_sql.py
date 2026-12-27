@@ -144,13 +144,23 @@ class LoadSql:
 
     # 검사
 
-    def orphans(self) -> list[sql.Composed]:
-        """가리키는 행이 없는 것. 자기 표를 가리키면 함께 온 행도 본다."""
+    def orphans(self, *, whole: bool = False) -> list[sql.Composed]:
+        """가리키는 행이 없는 것. 자기 표를 가리키면 함께 온 행도 본다.
+
+        표를 통째로 바꿀 때(`whole`)는 함께 온 행만 본다. 표에 있던 행은 지워진다.
+        """
         found = []
         for column in self._filled:
             if column.parent is None:
                 continue
             table, key = column.parent
+            there: sql.Composable = sql.SQL(
+                " AND NOT EXISTS (SELECT 1 FROM {} p WHERE {} = {})"
+            ).format(
+                sql.Identifier("business", table), sql.Identifier("p", key), self._cell(column)
+            )
+            if whole and table == self._table.name:
+                there = sql.SQL("")
             here: sql.Composable = sql.SQL("")
             own = next((c for c in self._keys if c.name == key), None)
             if table == self._table.name and own is not None:
@@ -161,16 +171,13 @@ class LoadSql:
             found.append(
                 sql.SQL(
                     "UPDATE {} SET error = 'fk_orphan', error_column = {}"
-                    " WHERE {} AND s.error IS NULL AND {} IS NOT NULL"
-                    " AND NOT EXISTS (SELECT 1 FROM {} p WHERE {} = {}){}"
+                    " WHERE {} AND s.error IS NULL AND {} IS NOT NULL{}{}"
                 ).format(
                     self._staged,
                     sql.Literal(column.name),
                     self._mine,
                     self._cell(column),
-                    sql.Identifier("business", table),
-                    sql.Identifier("p", key),
-                    self._cell(column),
+                    there,
                     here,
                 )
             )
@@ -469,40 +476,65 @@ async def changed_since(
 
     이 묶음의 행을 바꾼 것만이 아니다. 같은 행이 이미 있어서 그대로 두거나 넣지 않은 묶음과, 표를
     통째로 바꾼 묶음도 이 묶음을 되돌리면 넣은 것과 표가 달라진다. 묶음마다 바꾼 조각끼리는 함께
-    건드린 묶음이 있을 때만 그렇다.
+    건드린 묶음이 있을 때만 그렇다. 묶음을 가른 컬럼이 다르면 겹치는지 알 수 없어, 겹친다고 본다.
     """
     cursor = await conn.execute(
         sql.SQL(
             """
-            SELECT b.batch_id FROM (
-                SELECT batch_id FROM load.row_history
-                WHERE table_id = {table_id} AND (before ->> '_batch_id')::bigint = ANY ({batches})
-                UNION
-                -- 가린 값은 같아도 잠근 원래 값을 새로 적은 것.
-                SELECT v.batch_id FROM {table} t JOIN load.sealed_value v ON v.row_ref = t._row_ref
-                WHERE t._batch_id = ANY ({batches})
-                UNION
-                SELECT batch_id FROM load.batch
-                WHERE table_id = {table_id} AND status = 'loaded' AND (
-                    mode = 'replace' AND feed_id IS NULL
-                    OR ((report ->> 'unchanged')::bigint > 0
-                        OR (report ->> 'kept_newer')::bigint > 0
-                        OR report -> 'rejected' ? 'pk_duplicate')
-                    -- 묶음을 적지 않은 것을 되돌릴 때는 겹치는지 알 수 없다.
-                    AND (mode <> 'replace' OR EXISTS (
-                        SELECT 1 FROM load.batch m WHERE m.batch_id = ANY ({batches})
-                          AND (m.mode <> 'replace' OR m.feed_id IS NULL))))
-                UNION
-                SELECT its.batch_id FROM load.batch_group mine
-                JOIN load.batch_group its USING (group_hash)
-                WHERE mine.batch_id = ANY ({batches}) AND NOT mine.kept
-            ) touched JOIN load.batch b USING (batch_id)
-            WHERE b.batch_id <> ALL ({batches}) AND b.table_id = {table_id}
-              AND b.status = 'loaded' AND b.load_order >
-                (SELECT min(load_order) FROM load.batch WHERE batch_id = ANY ({batches}))
-            ORDER BY b.load_order DESC LIMIT 1
+            WITH mine AS (
+                SELECT batch_id, load_order, group_by,
+                       mode = 'replace' AND feed_id IS NULL AS whole
+                FROM load.batch WHERE batch_id = ANY ({batches})
+            ), kinds AS (
+                SELECT group_by, whole, min(load_order) AS since FROM mine GROUP BY group_by, whole
+            )
+            SELECT its.batch_id FROM (
+                SELECT m.load_order AS since, b.batch_id FROM (
+                    SELECT (before ->> '_batch_id')::bigint AS mine, batch_id
+                    FROM load.row_history
+                    WHERE table_id = {table_id}
+                      AND (before ->> '_batch_id')::bigint = ANY ({batches})
+                    UNION
+                    -- 가린 값은 같아도 잠근 원래 값을 새로 적은 것.
+                    SELECT t._batch_id, v.batch_id
+                    FROM {table} t JOIN load.sealed_value v ON v.row_ref = t._row_ref
+                    WHERE t._batch_id = ANY ({batches})
+                    UNION
+                    SELECT one.batch_id, other.batch_id FROM load.batch_group one
+                    JOIN load.batch_group other USING (group_hash)
+                    WHERE one.batch_id = ANY ({batches}) AND NOT one.kept
+                ) b JOIN mine m ON m.batch_id = b.mine
+                UNION ALL
+                SELECT k.since, b.batch_id FROM load.batch b JOIN kinds k ON b.load_order > k.since
+                WHERE b.table_id = {table_id} AND b.status = 'loaded' AND CASE
+                    WHEN b.mode = 'replace' AND b.feed_id IS NULL THEN true
+                    WHEN b.group_by IS NOT NULL AND k.whole THEN true
+                    WHEN b.group_by IS NOT NULL AND k.group_by IS NOT NULL
+                        THEN b.group_by <> k.group_by
+                    ELSE (b.report ->> 'unchanged')::bigint > 0
+                        OR (b.report ->> 'kept_newer')::bigint > 0
+                        OR b.report -> 'rejected' ? 'pk_duplicate'
+                END
+            ) touched JOIN load.batch its USING (batch_id)
+            WHERE its.batch_id <> ALL ({batches}) AND its.table_id = {table_id}
+              AND its.status = 'loaded' AND its.load_order > touched.since
+            ORDER BY its.load_order DESC LIMIT 1
             """
         ).format(table_id=sql.Literal(table.table_id), batches=as_ids(batches), table=table.place)
     )
     row = await cursor.fetchone()
     return row[0] if row else None
+
+
+async def hidden_columns(conn: psycopg.AsyncConnection, table: Table) -> list[str]:
+    """숨겼지만 표에는 값이 남아 있는 컬럼."""
+    cursor = await conn.execute(
+        """
+        SELECT e.name FROM catalog.column_entry e JOIN pg_attribute a ON a.attname = e.name
+        WHERE a.attrelid = %s::regclass AND NOT a.attisdropped
+          AND e.table_id = %s AND e.hidden_at IS NOT NULL
+        ORDER BY e.position
+        """,
+        [f"business.{table.name}", table.table_id],
+    )
+    return [row[0] for row in await cursor.fetchall()]

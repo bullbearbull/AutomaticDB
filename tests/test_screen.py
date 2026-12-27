@@ -502,6 +502,10 @@ def test_groups_are_replaced_through_the_screen(screen: Screen) -> None:
     page.get_by_label("한 줄은 무엇인가").fill("거래 한 건")
     page.get_by_label("누구의 정보인가").select_option("사람의 정보가 없음")
     screen.picture("26-묶음마다 바꾸기")
+    # 다른 방법을 고르면, 보내는 쪽과 다르다고 알린다.
+    page.get_by_label("넣는 방법").select_option("append")
+    expect(page.get_by_text("다시 보낸 행이 겹쳐 쌓일 수 있습니다")).to_be_visible()
+    page.get_by_label("넣는 방법").select_option("replace")
     screen.button("표를 만들고 받기")
     expect(page.get_by_role("status")).to_contain_text("정했습니다")
     row = page.get_by_role("row", name="거래 (deals)")
@@ -512,7 +516,7 @@ def test_groups_are_replaced_through_the_screen(screen: Screen) -> None:
     fewer = deals(100)
     assert program.one(fewer)["reasons"] == ["too_many_deleted"]
     screen.button("프로그램 자료")
-    row = page.get_by_role("row", name="20%가 넘는 200행을 지웁니다")
+    row = page.get_by_role("row", name="모두 200행을 지웁니다")
     row.get_by_role("button", name="자세히").click()
     screen.picture("27-많이 지우는 조각")
     screen.button("그래도 넣기")

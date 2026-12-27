@@ -506,7 +506,7 @@ async def _examine(
 ) -> dict[str, Any]:
     """틀린 행을 빼고, 넣으면 무엇이 달라지는지 센다."""
     steps = LoadSql(table, filled, batch_id)
-    for statement in steps.orphans():
+    for statement in steps.orphans(whole=plan.mode == "replace"):
         await conn.execute(statement)
     if any(c.is_key for c in filled):
         same_twice += await drop_repeats(conn, steps, plan.mode, made=table.table_id != 0)

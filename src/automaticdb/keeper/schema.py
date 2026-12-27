@@ -511,7 +511,9 @@ def _relate(
         return {}
     keys = schema.execute(
         """
-        SELECT e.column_id, e.name, format_type(a.atttypid, a.atttypmod)
+        SELECT e.column_id, e.name, format_type(a.atttypid, a.atttypmod),
+               EXISTS (SELECT 1 FROM load.feed f
+                       WHERE f.table_id = t.table_id AND f.mode = 'replace')
         FROM catalog.table_entry t JOIN catalog.column_entry e USING (table_id)
         JOIN pg_attribute a ON a.attrelid = to_regclass('business.' || t.name)
                            AND a.attname = e.name AND NOT a.attisdropped
@@ -521,8 +523,11 @@ def _relate(
     ).fetchall()
     if len(keys) != 1:
         raise Refusal("no_such_table" if not keys else "relation_not_usable")
-    key_id, key, kind = keys[0]
-    if key_id == column.column_id or column.seals or FROM_DATABASE.get(kind) != column.type:
+    key_id, key, kind, renewed = keys[0]
+    # 묶음마다 바꾸는 표는 행의 번호가 바뀔 때마다 달라진다.
+    if renewed or key_id == column.column_id or column.seals:
+        raise Refusal("relation_not_usable")
+    if FROM_DATABASE.get(kind) != column.type:
         raise Refusal("relation_not_usable")
     schema.execute(
         "INSERT INTO catalog.relation (from_column, to_column) VALUES (%s, %s)",
@@ -552,8 +557,8 @@ def confirm_feed(conn: psycopg.Connection, job: ConfirmFeed) -> dict[str, Any]:
     with writer(conn) as schema, _whole(schema):
         feed = schema.execute(
             # 넣는 중인 조각이 이 행을 가리키고 있어도 된다.
-            "SELECT service, dataset, table_id, columns, mode, proposal ->> 'mode' FROM load.feed"
-            " WHERE feed_id = %s FOR NO KEY UPDATE",
+            "SELECT service, dataset, table_id, columns, coalesce(proposal, sent) ->> 'mode'"
+            " FROM load.feed WHERE feed_id = %s FOR NO KEY UPDATE",
             [job.feed_id],
         ).fetchone()
         if feed is None:
@@ -568,13 +573,15 @@ def confirm_feed(conn: psycopg.Connection, job: ConfirmFeed) -> dict[str, Any]:
         columns = _match_columns(schema, table_id, plan)
         if feed[2] == table_id:
             columns |= _keep_hidden(schema, feed[3], columns)
-        if plan.mode == "replace" and (feed[5] or feed[4]) != "replace":
+        if plan.mode == "replace" and feed[4] != "replace":
             raise Refusal("replace_not_sent")
         _settle_groups(schema, job.feed_id, table_id, plan)
         if feed[2] is not None and feed[2] != table_id:
             _drop_group_index(schema, feed[2])
         schema.execute(
             "UPDATE load.feed SET table_id = %s, mode = %s, group_by = %s, columns = %s,"
+            " sent = CASE WHEN proposal IS NULL THEN sent ELSE jsonb_build_object("
+            "'mode', proposal -> 'mode', 'keys', proposal -> 'keys') END,"
             " proposal = NULL, proposed_at = NULL, confirmed_by = %s, confirmed_at = now()"
             " WHERE feed_id = %s",
             [
@@ -630,12 +637,22 @@ def _match_columns(
 
 def _settle_groups(schema: psycopg.Connection, feed_id: int, table_id: int, plan: FeedPlan) -> None:
     """묶음마다 바꿔도 되는 표인지 보고, 묶음을 찾을 색인을 만든다."""
-    others = schema.execute(
-        "SELECT coalesce(bool_or(mode = 'replace'), false), count(*) FROM load.feed"
-        " WHERE table_id = %s AND feed_id <> %s",
+    replaced, shared, left = fetch_one(
+        schema,
+        """
+        SELECT EXISTS (SELECT 1 FROM load.feed f
+                       WHERE f.table_id = one.id AND f.feed_id <> one.feed AND f.mode = 'replace'),
+               EXISTS (SELECT 1 FROM load.feed f
+                       WHERE f.table_id = one.id AND f.feed_id <> one.feed),
+               -- 다른 곳으로 옮긴 자료의 행도 지우지 않는다.
+               EXISTS (SELECT 1 FROM load.batch b
+                       WHERE b.table_id = one.id AND b.feed_id <> one.feed
+                         AND b.status = 'loaded')
+        FROM (SELECT %s::bigint AS id, %s::bigint AS feed) one
+        """,
         [table_id, feed_id],
-    ).fetchone()
-    if others and (others[0] or (others[1] and plan.mode == "replace")):
+    )
+    if replaced or (plan.mode == "replace" and (shared or left)):
         raise Refusal("table_taken")
     _drop_group_index(schema, table_id)
     if plan.mode != "replace":
@@ -650,7 +667,13 @@ def _settle_groups(schema: psycopg.Connection, feed_id: int, table_id: int, plan
         " WHERE e.table_id = %s AND e.is_key AND a.attidentity = ''",
         [f"business.{plan.table}", table_id],
     ).fetchone()
-    if keyed or any(c.type != "text" or c.seals or c.generated for c in groups):
+    pointed = schema.execute(
+        # 바꿀 때마다 행의 번호가 달라져, 가리키던 행을 잃는다.
+        "SELECT 1 FROM catalog.relation r JOIN catalog.column_entry e ON e.column_id = r.to_column"
+        " WHERE e.table_id = %s",
+        [table_id],
+    ).fetchone()
+    if keyed or pointed or any(c.type != "text" or c.seals or c.generated for c in groups):
         raise Refusal("groups_not_usable")
     # 이름의 앞이 밑줄이라 표와 겹치지 않는다.
     groups.sort(key=lambda column: column.column_id)
@@ -661,6 +684,8 @@ def _settle_groups(schema: psycopg.Connection, feed_id: int, table_id: int, plan
             group_hash([sql.Identifier(c.name) for c in groups]),
         )
     )
+    # 이미 큰 표이면, 묶음의 수를 어림해 두어야 첫 조각부터 색인을 쓴다.
+    schema.execute(sql.SQL("ANALYZE {}").format(table.place))
 
 
 def _drop_group_index(schema: psycopg.Connection, table_id: int) -> None:

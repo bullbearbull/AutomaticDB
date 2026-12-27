@@ -233,7 +233,8 @@ REASONS: dict[Reason, tuple[str, str, str, Retry]] = {
     "relation_not_usable": (
         "conflict",
         "그 표와는 이을 수 없습니다.",
-        "키가 하나이고 타입이 같은 표를 고르세요.",
+        "키가 하나이고 타입이 같은 표를 고르세요. 프로그램이 묶음마다 바꾸는 표는 고를 수"
+        " 없습니다.",
         "after_fix",
     ),
     "hidden_too_recently": (
@@ -281,8 +282,8 @@ REASONS: dict[Reason, tuple[str, str, str, Retry]] = {
     "groups_not_usable": (
         "conflict",
         "이 표에서는 묶음마다 바꿀 수 없습니다.",
-        "줄을 구분하는 키가 없는 표를 고르세요. 묶음을 가르는 컬럼은 글자이고, 번호를 가리지 않는"
-        " 컬럼이어야 합니다.",
+        "줄을 구분하는 키가 없고, 다른 표가 가리키지 않는 표를 고르세요. 묶음을 가르는 컬럼은"
+        " 글자이고, 번호를 가리지 않는 컬럼이어야 합니다.",
         "after_fix",
     ),
     "replace_not_sent": (
@@ -294,7 +295,8 @@ REASONS: dict[Reason, tuple[str, str, str, Retry]] = {
     "table_taken": (
         "conflict",
         "묶음마다 바꾸는 표에는 자료를 하나만 넣을 수 있습니다.",
-        "다른 표를 고르거나 새 표로 만드세요. 함께 넣으면 서로의 행을 지울 수 있습니다.",
+        "다른 표를 고르거나 새 표로 만드세요. 다른 자료가 넣은 행이 있으면 그 행까지 지울 수"
+        " 있습니다.",
         "after_fix",
     ),
 }

@@ -66,7 +66,7 @@ async def list_feeds(request: Request, person: LoggedIn) -> JSONResponse:
             """
             SELECT f.feed_id, f.service, f.dataset, f.target, a.name AS by, f.created_at,
                    t.name AS table, t.label AS table_label, t.hidden_at IS NOT NULL AS table_hidden,
-                   f.mode, f.group_by, f.confirmed_at, f.proposal, f.proposed_at,
+                   f.mode, f.group_by, f.sent, f.confirmed_at, f.proposal, f.proposed_at,
                    (SELECT coalesce(jsonb_object_agg(one.key, e.name), '{}')
                     FROM jsonb_each_text(f.columns) one
                     LEFT JOIN catalog.column_entry e
@@ -170,6 +170,8 @@ async def accept(request: Request, person: LoggedIn, batch_id: Id, body: Seen) -
         seen = body.model_dump(mode="json")
         if seen != {name: report[name] for name in seen}:
             raise conflict("그 사이에 결과가 달라졌습니다.", "목록을 다시 열고 보세요.", "stops")
+        # 넣을 표를 다시 정하면, 앞의 표를 보고 넣기로 한 것은 쓰지 않는다.
+        seen["confirmed_at"] = report.get("confirmed_at")
         await conn.execute(
             "UPDATE load.batch SET accepted = %s WHERE batch_id = %s", [Jsonb(seen), batch_id]
         )

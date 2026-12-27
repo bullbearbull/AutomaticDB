@@ -6,9 +6,17 @@ ALTER TABLE load.feed
     ADD CONSTRAINT feed_mode_check CHECK (mode IN ('append', 'upsert', 'replace')),
     -- 묶음을 가르는 컬럼. 프로그램이 부르는 이름이고, 사람이 확정한다.
     ADD COLUMN group_by text[] NOT NULL DEFAULT '{}',
+    -- 확정할 때 프로그램이 알린 방법과 열쇠. 사람이 고른 것과 다를 수 있다. 뒤에 달라지면 다시 묻는다.
+    ADD COLUMN sent jsonb,
     ADD CONSTRAINT feed_group_by_check CHECK ((mode IS NOT DISTINCT FROM 'replace') = (group_by <> '{}'));
 -- 통째로 바꾸는 표에는 자료를 하나만 넣는다. 다른 자료가 넣은 행까지 지우지 않게 한다.
 CREATE UNIQUE INDEX ON load.feed (table_id) WHERE mode = 'replace';
+
+-- 조각이 묶음을 가른 컬럼. 해시는 이것이 같은 조각끼리만 견준다. 묶음마다 바꾼 조각에만 적는다.
+ALTER TABLE load.batch
+    ADD COLUMN group_by bigint[] CHECK (group_by IS NULL OR mode = 'replace');
+-- 묶음마다 바꿀 표에 다른 자료가 넣은 행이 남아 있는지 본다.
+GRANT SELECT (table_id, feed_id, status) ON load.batch TO schema_writer;
 
 -- 조각마다 바꾼 묶음. 늦게 온 앞의 것이 덮지 않게 하고, 되돌릴 차례를 안다.
 CREATE TABLE load.batch_group (

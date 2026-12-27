@@ -16,7 +16,10 @@ const ASKS = {
   missing_required: ({ missing }) =>
     `${missing.length ? `있어야 하는 컬럼이 오지 않았습니다(${missing.join(", ")})` : "넣을 컬럼이 하나도 오지 않았습니다"}. 보내는 프로그램을 확인하세요.`,
   table_not_available: () => "넣을 표를 숨겨 두었습니다. '표'에서 되살리면 들어갑니다.",
-  mode_changed: () => "묶음마다 바꾸던 자료인데, 이번에는 바뀐 행만 보냈습니다. 넣는 방법을 다시 정하세요.",
+  mode_changed: ({ mode }) =>
+    mode === "replace"
+      ? "이번부터 묶음을 통째로 바꾸라고 보냅니다. 하던 대로 넣으면 같은 행이 겹칩니다. 넣는 방법을 다시 정하세요."
+      : "묶음마다 바꾸던 자료인데, 이번에는 바뀐 행만 보냈습니다. 넣는 방법을 다시 정하세요.",
   keys_changed: ({ keys }) => `묶음을 가르는 컬럼이 달라졌습니다(${keys.join(", ")}). 넣는 방법을 다시 정하세요.`,
 };
 const PIECE_STOPS = {
@@ -24,21 +27,35 @@ const PIECE_STOPS = {
     `주민등록번호나 카드번호 같은 모양이 있습니다(${report.columns.join(", ")}). 표에서 그 컬럼의 번호를 어떻게 할지 고르세요.`,
   too_many_wrong: () => "틀린 행이 5%를 넘습니다. 그 행을 빼고 넣습니다.",
   too_many_superseded: () => "키는 같은데 값이 다른 행이 5%를 넘습니다. 마지막에 나온 행만 넣습니다.",
-  too_many_deleted: (report) => `보낸 묶음에 있던 행의 20%가 넘는 ${count(report.deleted)}행을 지웁니다.`,
-  missing_columns: (report) => `지우는 행에는 값이 있던 컬럼이 오지 않았습니다(${report.columns.join(", ")}).`,
+  too_many_deleted: (report) =>
+    `보낸 묶음 전체나 그 가운데 하나에서, 있던 행의 20%가 넘게 없어집니다. 모두 ${count(report.deleted)}행을 지웁니다.`,
+  missing_columns: ({ lost, lost_hidden }) => {
+    const names = [...lost, ...(lost_hidden ? [`숨긴 컬럼 ${count(lost_hidden)}개`] : [])];
+    return `지우는 행에 있던 값이 새 행에는 없습니다(${names.join(", ")}).`;
+  },
   wrong_and_deleted: (report) =>
     `넣지 않는 행이 ${count(report.left_out)}개 있습니다. 표에 있던 행이면, 보냈는데도 지워집니다.`,
   group_split: () => "같은 수집의 다른 조각이 넣은 행을 지웁니다. 한 묶음을 조각 둘에 나눠 보낸 것일 수 있습니다.",
 };
 
 // 통째로 바꾸는 것은 보내는 쪽이 그렇게 보낸 자료에서만 고른다. 바뀐 행만 보내는 자료이면 나머지가 지워진다.
-const sentMode = (feed) => (feed.proposal ? feed.proposal.mode : feed.mode) || "append";
-const groupsOf = (feed) => {
-  if (sentMode(feed) !== "replace") return [];
-  return feed.proposal ? feed.proposal.keys : feed.group_by;
-};
-const groupNote = (groups) =>
-  make("p", { className: "quiet" }, `${groups.join(", ")}의 값이 같은 행이 한 묶음입니다. 파일로 넣은 행도 묶음이 같으면 바뀝니다.`);
+const sentAs = (feed) => feed.proposal || feed.sent || { mode: feed.mode || "append", keys: [] };
+const groupsOf = (feed) => (sentAs(feed).mode === "replace" ? sentAs(feed).keys : []);
+
+function groupNote(groups, mode) {
+  const note = make("p", {});
+  const settle = () => {
+    const whole = mode.value === "replace";
+    note.className = whole ? "quiet" : "notice";
+    note.hidden = !mode.value;
+    note.textContent = whole
+      ? `${groups.join(", ")}의 값이 같은 행이 한 묶음입니다. 파일로 넣은 행도 묶음이 같으면 바뀝니다.`
+      : "프로그램은 묶음을 통째로 바꾸라고 보냅니다. 이 방법으로 넣으면 다시 보낸 행이 겹쳐 쌓일 수 있습니다.";
+  };
+  mode.addEventListener("change", settle);
+  settle();
+  return note;
+}
 
 const feedName = (feed) => `${feed.dataset} (${feed.service})`;
 
@@ -241,7 +258,7 @@ function feedNew(feed, columns, save) {
   const keys = feed.proposal && !groups.length ? feed.proposal.keys : [];
   const mode = choice(
     FEED_MODES.filter(([one]) => one !== "replace" || groups.length),
-    sentMode(feed),
+    sentAs(feed).mode,
   );
   const rows = columns.map((column) => {
     const named = (control, text) => {
@@ -335,7 +352,7 @@ function feedNew(feed, columns, save) {
     ),
     field("누구의 정보인가", whose),
     field("넣는 방법", mode),
-    groups.length ? groupNote(groups) : null,
+    groups.length ? groupNote(groups, mode) : null,
     make("button", { type: "submit", className: "main" }, "표를 만들고 받기"),
   );
 }
@@ -366,7 +383,7 @@ function feedInto(feed, columns, target, save) {
     return { column, into, level, type, isNew };
   });
   const hasKey = usable.some((c) => c.is_key);
-  const wanted = feed.mode || sentMode(feed);
+  const wanted = feed.mode || sentAs(feed).mode;
   const usableModes = { append: true, upsert: hasKey, replace: groups.length && !hasKey };
   const modes = FEED_MODES.filter(([one]) => usableModes[one]);
   // 쓰던 방법을 쓸 수 없으면 다른 것을 골라 주지 않는다. 덮어쓰던 것을 더하면 같은 행이 겹친다.
@@ -412,7 +429,7 @@ function feedInto(feed, columns, target, save) {
       ]),
     ),
     field("넣는 방법", mode),
-    groups.length && !hasKey ? groupNote(groups) : null,
+    groups.length && !hasKey ? groupNote(groups, mode) : null,
     make("button", { type: "submit", className: "main" }, "이대로 받기"),
   );
 }
