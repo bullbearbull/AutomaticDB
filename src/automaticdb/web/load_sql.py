@@ -122,9 +122,9 @@ class LoadSql:
     def _sealed(self, column: Column) -> sql.Composed:
         return sql.SQL("s.sealed[{}]").format(sql.Literal(self._filled.index(column) + 1))
 
-    def _same_key(self) -> sql.Composed:
+    def _same_key(self, alias: str = "t") -> sql.Composed:
         return sql.SQL(" AND ").join(
-            sql.SQL("{} = {}").format(sql.Identifier("t", c.name), self._cell(c))
+            sql.SQL("{} = {}").format(sql.Identifier(alias, c.name), self._cell(c))
             for c in self._keys
         )
 
@@ -252,23 +252,23 @@ class LoadSql:
             mine=self._mine,
         )
 
-    def _in_slice(self) -> sql.Composable:
+    def _in_slice(self, alias: str = "t") -> sql.Composable:
         """자료의 같은 부분을 앞서 넣은 행. 조각이 아니면 표 전체다."""
         if self._earlier is None:
             return sql.SQL("true")
-        return sql.SQL("t._batch_id = ANY ({})").format(self._earlier)
+        return sql.SQL("{}._batch_id = ANY ({})").format(sql.Identifier(alias), self._earlier)
 
-    def _gone(self) -> sql.Composable:
+    def _gone(self, alias: str = "t") -> sql.Composable:
         """새것에 없는 행."""
         match: sql.Composable
         if self._keys:
-            match = self._same_key()
+            match = self._same_key(alias)
         elif self._earlier is not None:
-            match = sql.SQL("s.same_as = t._row_ref")
+            match = sql.SQL("s.same_as = {}._row_ref").format(sql.Identifier(alias))
         else:
-            return sql.SQL("t._batch_id <> {}").format(self._batch)
+            return sql.SQL("{}._batch_id <> {}").format(sql.Identifier(alias), self._batch)
         return sql.SQL("{} AND NOT EXISTS (SELECT 1 FROM {} WHERE {} AND {})").format(
-            self._in_slice(), self._staged, self._mine, match
+            self._in_slice(alias), self._staged, self._mine, match
         )
 
     def count_gone(self) -> sql.Composed:
@@ -277,6 +277,41 @@ class LoadSql:
             "SELECT (SELECT count(*) FROM {table} t WHERE {gone}),"
             " (SELECT count(*) FROM {table} t WHERE {before})"
         ).format(table=self._table.place, gone=self._gone(), before=self._in_slice())
+
+    def count_linked(self, links: list[tuple[str, str, str]]) -> sql.Composed:
+        """지우려는 행을 가리키는 다른 표의 행 수. 값을 꺼내지 않고 행만 센다.
+
+        `links`는 (가리키는 표, 가리키는 컬럼, 가리켜진 컬럼). 자기 표를 가리키면 함께 지우는
+        행은 남지 않으므로 뺀다.
+        """
+        by_child: dict[str, list[tuple[str, str]]] = {}
+        for child, column, key in links:
+            by_child.setdefault(child, []).append((column, key))
+        counted = []
+        for child, columns in by_child.items():
+            points = sql.SQL(" OR ").join(
+                sql.SQL(
+                    "(c.{column} IS NOT NULL AND EXISTS (SELECT 1 FROM {table} t"
+                    " WHERE t.{key} = c.{column} AND {gone}))"
+                ).format(
+                    column=sql.Identifier(column),
+                    table=self._table.place,
+                    key=sql.Identifier(key),
+                    gone=self._gone(),
+                )
+                for column, key in columns
+            )
+            stay = (
+                sql.SQL(" AND NOT ({})").format(self._gone("c"))
+                if child == self._table.name
+                else sql.SQL("")
+            )
+            counted.append(
+                sql.SQL("(SELECT count(*) FROM {child} c WHERE ({points}){stay})").format(
+                    child=sql.Identifier("business", child), points=points, stay=stay
+                )
+            )
+        return sql.SQL("SELECT {}").format(sql.SQL(" + ").join(counted))
 
     # 넣기
 
