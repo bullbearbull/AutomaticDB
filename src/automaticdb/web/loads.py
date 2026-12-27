@@ -557,6 +557,23 @@ async def _count(conn: psycopg.AsyncConnection, statement: sql.Composed) -> tupl
     return tuple(row or ())
 
 
+async def _pointing_to(conn: psycopg.AsyncConnection, table_id: int) -> list[tuple[str, str, str]]:
+    """이 표의 컬럼을 가리키는 다른 표의 컬럼. (가리키는 표, 가리키는 컬럼, 가리켜진 컬럼)."""
+    cursor = await conn.execute(
+        """
+        SELECT ft.name, fc.name, tc.name
+        FROM catalog.relation r
+        JOIN catalog.column_entry fc ON fc.column_id = r.from_column
+        JOIN catalog.table_entry ft ON ft.table_id = fc.table_id
+        JOIN catalog.column_entry tc ON tc.column_id = r.to_column
+        WHERE tc.table_id = %s
+        ORDER BY ft.name, fc.name
+        """,
+        [table_id],
+    )
+    return [(row[0], row[1], row[2]) for row in await cursor.fetchall()]
+
+
 async def _examine(
     conn: psycopg.AsyncConnection,
     batch_id: int,
@@ -602,6 +619,11 @@ async def _examine(
         staged = sql.SQL("SELECT count(*) FROM load.staged_row WHERE batch_id = {}")
         (added,) = await _count(conn, staged.format(sql.Literal(batch_id)))
     missing = _missing(table, filled)
+    linked = 0
+    if plan.mode == "replace" and gone and table.table_id:
+        links = await _pointing_to(conn, table.table_id)
+        if links:
+            linked = (await _count(conn, steps.count_linked(links)))[0]
     stops: list[Stop] = []
     if sum(rejected.values()) > rows_read * _WRONG_SHARE:
         stops.append("too_many_wrong")
@@ -623,6 +645,7 @@ async def _examine(
         "changed": changed,
         "unchanged": same,
         "deleted": gone if plan.mode == "replace" else 0,
+        "linked": linked,
         "missing_columns": missing,
         # 원래 값은 견줄 수 없어, 가린 컬럼은 늘 새 파일의 것으로 바꾼다.
         "sealed_columns": [c.name for c in filled if _seals(c)],

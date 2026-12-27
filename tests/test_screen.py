@@ -431,3 +431,64 @@ def test_the_whole_way_through_the_screen(screen: Screen) -> None:
     # 위에서 일부러 낸 것 말고는 알린 잘못이 없어야 한다. 내용 보안 정책을 어긴 것도 여기 뜬다.
     seen = [re.findall(r"status of (\d+)", problem) for problem in screen.problems]
     assert seen == [["400"], ["503"], ["503"], ["401"]], screen.problems
+
+
+def test_more_than_a_thousand_wrong_rows_on_screen(screen: Screen) -> None:
+    page = screen.page
+    start(screen)
+    screen.button("넣기")
+
+    # 좋은 행 열 개, 칸 수가 다른 행 1,005개, 좋은 행 열 개를 차례로 둔다.
+    # 제목이 첫 줄이라 틀린 행은 12번째 줄부터 1,016번째 줄까지다.
+    good = [f"{number},이름{number}" for number in range(1, 11)]
+    wrong = ["틀린행"] * 1005
+    rest = [f"{number},이름{number}" for number in range(11, 21)]
+    text = "\n".join(["번호,이름", *good, *wrong, *rest]) + "\n"
+    page.get_by_label("파일").set_input_files(csv("틀린 행.csv", text))
+    screen.button("파일 읽기")
+    screen.title("새 표로 만들기")
+
+    # 검사 전 화면의 개수와 줄 번호가 맞는지 본다. 서버는 앞부분만 보낸다.
+    expect(page.get_by_text("틀린 행.csv: 1,025행, 2열")).to_be_visible()
+    expect(
+        page.get_by_text(
+            "칸 수가 제목과 다른 행이 1,005개 있습니다"
+            "(줄 번호 가운데 처음 10개 12, 13, 14, 15, 16, 17, 18, 19, 20, 21). "
+            "값이 옆 칸으로 밀렸을 수 있어 이 행은 넣지 않습니다. "
+            "아래에는 처음 5개만 보입니다."
+        )
+    ).to_be_visible()
+    shown = page.locator("table").first.locator("tbody tr").all_inner_texts()
+    assert shown == [f"{line}\t틀린행" for line in range(12, 17)]
+
+    page.get_by_label("한 줄은 무엇인가").fill("사람 한 명")
+    page.get_by_label("누구의 정보인가").select_option("사람의 정보가 없음")
+    screen.button("검사하기")
+    screen.title("검사한 결과")
+
+    # 검사한 결과의 개수가 모두 맞는지 본다.
+    report = ["읽은 행", "1,025", "더하는 행", "20", "넣지 않음: 칸 수가 제목과 다른 행", "1,005"]
+    assert page.locator("dl > *").all_inner_texts() == report
+    # 줄 번호는 처음 1,000개만 오고, 12번째 줄부터 1,011번째 줄까지다.
+    page.get_by_text("넣지 않는 행의 줄 번호 1,005개 가운데 처음 1,000개").click()
+    table = page.locator("table")
+    assert table.locator("thead th").all_inner_texts() == ["파일의 줄", "까닭", "컬럼"]
+    lines = table.locator("tbody tr").all_inner_texts()
+    assert lines == [f"{line}\t칸 수가 제목과 다른 행\t-" for line in range(12, 1012)]
+
+    page.get_by_label("틀린 행이 5%를 넘습니다").check()
+    page.get_by_role("button", name="넣기", exact=True).last.click()
+    screen.title("1번: 틀린 행.csv")
+
+    # 넣은 뒤에도 개수와 줄 번호가 같은지 본다.
+    assert page.locator("dl > *").all_inner_texts() == report
+    page.get_by_text("넣지 않는 행의 줄 번호 1,005개 가운데 처음 1,000개").click()
+    assert page.locator("table tbody tr").all_inner_texts() == lines
+
+    # 넣은 기록의 틀린 행 수도 맞는지 본다.
+    screen.button("넣기")
+    screen.title("넣기")
+    cells = page.get_by_role("row", name="틀린 행.csv").locator("td").all_inner_texts()
+    assert cells[0] == "1"
+    assert cells[3:7] == ["20", "0", "0", "1,005"]
+    assert screen.problems == []

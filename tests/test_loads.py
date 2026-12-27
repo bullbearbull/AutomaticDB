@@ -342,6 +342,43 @@ def test_a_table_without_a_key_gets_shuffled_numbers(server: Server) -> None:
     assert problem(upsert.open())[:2] == (400, "invalid_request")
 
 
+def test_replace_tells_how_many_linked_rows_it_leaves(server: Server) -> None:
+    parents = "".join(f"T-{n:02d},상호{n}\n" for n in range(1, 11))
+    Load(
+        server, "거래처번호,이름\n" + parents, "linked_parents", new={"georaecheobeonho": KEY}
+    ).run()
+    # T-04를 가리키는 자식 행이 아홉 개 있다.
+    children = "".join(f"{n},T-{n % 4 + 1:02d}\n" for n in range(1, 29)) + "90,T-04\n91,T-04\n"
+    Load(
+        server,
+        "번호,거래처\n" + children,
+        "linked_children",
+        new={"beonho": KEY, "georaecheo": {"type": "text"}},
+    ).run()
+    made = server.ask(
+        "/v1/changes",
+        {
+            "action": "column.relation",
+            "table": "linked_children",
+            "column": "georaecheo",
+            "to_table": "linked_parents",
+        },
+    )
+    assert made["orphans"] == 0
+    text = "거래처번호,이름\n" + "".join(f"T-{n:02d},상호{n}\n" for n in range(1, 11) if n != 4)
+    load = Load(server, text, "linked_parents", mode="replace")
+    assert load.open()[0] == 200
+    status, answer = load.send()
+    report = answer["data"]["report"]
+    assert (status, report["deleted"], report["linked"]) == (200, 1, 9)
+    # 가리키는 행의 값은 옮기지 않고, 검사는 어느 표도 바꾸지 않는다.
+    assert "T-04" not in str(report)
+    assert len(server.rows(table="linked_parents")) == 10
+    assert len(server.rows(table="linked_children")) == 30
+    assert load.finish()[0] == 200
+    assert load.finish()[1]["data"]["report"]["linked"] == 9
+
+
 def test_a_relation_keeps_out_rows_that_point_nowhere(server: Server) -> None:
     Load(server, "거래처번호,이름\n10,가\n20,나\n", "parents", new={"georaecheobeonho": KEY}).run()
     children = {"beonho": KEY}
