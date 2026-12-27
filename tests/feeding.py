@@ -204,5 +204,7 @@ class Office:
 
     def accept(self, batch_id: int, *stops: str, **counts: int) -> None:
         """멈춘 조각을 보고 넣기로 한다. 적지 않은 수는 0으로 봤다."""
+        (report,) = [w["report"] for w in self.feeds()["waiting"] if w["batch_id"] == batch_id]
         seen = {"stops": stops, "changed": 0, "deleted": 0, "left_out": 0, **counts}
+        seen |= {name: report[name] for name in ("vanished", "losing") if name in report}
         self.server.ask(f"/v1/feeds/pieces/{batch_id}/accept", seen)

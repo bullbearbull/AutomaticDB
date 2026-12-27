@@ -354,6 +354,242 @@ def test_a_column_that_stops_coming_waits(office: Office, program: Program, name
     assert ("종로", "01", "5") in rows_of(office, name)
 
 
+def report_on(office: Office, answer: dict[str, Any]) -> dict[str, Any]:
+    """멈춘 조각에서 화면으로만 보는 것."""
+    (found,) = [w for w in office.feeds()["waiting"] if w["batch_id"] == answer["batch_id"]]
+    report: dict[str, Any] = found["report"]
+    return report
+
+
+#: 고칠 때마다 `receipt`는 모든 행에서 바뀌고, `line`은 앞에 줄이 끼면 밀린다.
+FILED = ("firm", "receipt", "line", "name", "amount")
+
+
+def filed(name: str, receipt: str, lines: list[tuple[str, str | None]], firm: str = "1") -> Piece:
+    rows = [(firm, receipt, str(n), one, amount) for n, (one, amount) in enumerate(lines, 1)]
+    return Piece(name, FILED, rows, ("firm",), "replace")
+
+
+def refiled(name: str, *renewed: str) -> dict[str, Any]:
+    columns = [{"name": one, "column": one} for one in FILED]
+    return into(name, ("firm",), columns=columns, renewed=list(renewed))
+
+
+def test_a_new_number_on_every_row_is_asked_once(
+    office: Office, program: Program, name: str
+) -> None:
+    lines: list[tuple[str, str | None]] = [(f"계정 {n}", str(n * 10)) for n in range(300)]
+    office.start(program, filed(name, "r1", lines))
+    # 한 줄을 고치고 앞에 한 줄을 더했는데, 모든 행이 달라진다.
+    fixed = [("새 계정", "7"), ("계정 0", "고침"), *lines[1:]]
+    second = filed(name, "r2", fixed)
+    answer = program.one(second)
+    assert (answer["state"], answer["reasons"]) == ("waiting", ["too_many_deleted"])
+    assert answer["columns"] == []
+    report = report_on(office, answer)
+    assert (report["deleted"], report["vanished"]) == (300, 1)
+    assert report["renewed"] == ["receipt", "line"]
+
+    # 사람이 그런 컬럼이라고 정하면 들어가고, 다음부터 묻지 않는다.
+    office.confirm(name, refiled(name, "receipt", "line"))
+    assert report_of(program.one(second), "added", "deleted") == (301, 300)
+    assert report_of(program.one(filed(name, "r3", fixed[1:])), "added", "deleted") == (300, 301)
+    # 행이 빠지거나 내용이 통째로 바뀌면 여전히 멈춘다.
+    others: list[tuple[str, str | None]] = [(f"남의 계정 {n}", str(n)) for n in range(300)]
+    for changed, vanished in ((fixed[:150], 151), (others, 300)):
+        answer = program.one(filed(name, "r4", changed))
+        assert (answer["state"], answer["reasons"]) == ("waiting", ["too_many_deleted"])
+        report = report_on(office, answer)
+        assert (report["vanished"], report["renewed"]) == (vanished, [])
+
+
+def test_only_what_a_person_chose_is_left_out(office: Office, program: Program, name: str) -> None:
+    lines: list[tuple[str, str | None]] = [(f"계정 {n}", str(n)) for n in range(300)]
+    office.start(program, filed(name, "r1", lines))
+    office.confirm(name, refiled(name, "line"))
+    answer = program.one(filed(name, "r2", lines))
+    assert answer["reasons"] == ["too_many_deleted"]
+    assert report_on(office, answer)["renewed"] == ["receipt"]
+    # 작은 묶음에서는 모든 값이 우연히 새 번호처럼 보인다. 권하지 않는다.
+    small = f"{name}_small"
+    many = office.program(small)
+    rows = [(str(n), "r1", "1", "이름", str(n)) for n in range(300)]
+    office.start(many, Piece(small, FILED, rows, ("firm",), "replace"))
+    swapped = [(firm, "r2", "1", "다른 이름", "0") for firm, *_ in rows]
+    answer = many.one(Piece(small, FILED, swapped, ("firm",), "replace"))
+    assert answer["reasons"] == ["too_many_deleted"]
+    assert report_on(office, answer)["renewed"] == []
+
+
+def test_a_column_that_changed_in_one_group_is_not_suggested(
+    office: Office, program: Program, name: str
+) -> None:
+    def firms(receipt: str, closed: int) -> Piece:
+        rows = [
+            (str(firm), receipt, "0" if firm == closed else "1", f"계정 {n}", str(n))
+            for firm in range(3)
+            for n in range(200)
+        ]
+        return Piece(name, FILED, rows, ("firm",), "replace")
+
+    office.start(program, firms("r1", closed=9))
+    report = report_on(office, program.one(firms("r2", closed=2)))
+    assert (report["renewed"], report["vanished"]) == (["receipt"], 200)
+    # 정한 뒤에도, 한 묶음이 통째로 달라진 것은 묻는다. 얼마나 달라졌는지도 남긴다.
+    office.confirm(name, refiled(name, "receipt"))
+    answer = program.one(firms("r2", closed=2))
+    assert answer["reasons"] == ["too_many_deleted"]
+    report = report_on(office, answer)
+    assert (report["deleted"], report["vanished"], report["renewed"]) == (600, 200, [])
+
+
+def test_a_wide_piece_can_be_looked_at(office: Office, program: Program, name: str) -> None:
+    columns = ["firm", *[f"c{n}" for n in range(299)]]
+
+    def wide(receipt: str) -> Piece:
+        rows = [("1", receipt, *[str(n * m) for m in range(298)]) for n in range(150)]
+        return Piece(name, columns, rows, ("firm",), "replace")
+
+    office.start(program, wide("r1"))
+    answer = program.one(wide("r2"))
+    assert answer["reasons"] == ["too_many_deleted"]
+    assert report_on(office, answer)["renewed"] == ["c0"]
+
+
+def test_what_a_person_accepted_does_not_cover_more(
+    office: Office, program: Program, name: str
+) -> None:
+    lines: list[tuple[str, str | None]] = [(f"계정 {n}", str(n)) for n in range(300)]
+
+    def at(piece: Piece, minutes: int) -> Piece:
+        piece.collected_at = moment(minutes)
+        return piece
+
+    office.start(program, at(filed(name, "r1", lines), 1000))
+    # 접수번호를 빼면 한 행만 바뀐다고 보고 넣기로 했다.
+    last = at(filed(name, "r3", [("고침", "0"), *lines[1:]]), 3000)
+    answer = program.one(last)
+    assert report_on(office, answer)["vanished"] == 1
+    office.accept(answer["batch_id"], "too_many_deleted", deleted=300)
+    # 그 사이에 표가 달라져, 이제는 모든 행의 내용이 바뀐다.
+    others: list[tuple[str, str | None]] = [(f"남의 계정 {n}", str(n)) for n in range(300)]
+    between = at(filed(name, "r2", others), 2000)
+    answer = program.one(between)
+    office.accept(answer["batch_id"], "too_many_deleted", deleted=300)
+    assert program.one(between)["state"] == "loaded"
+    answer = program.one(last)
+    assert (answer["state"], answer["reasons"]) == ("waiting", ["too_many_deleted"])
+    assert report_on(office, answer)["vanished"] == 300
+
+
+def test_accepting_one_lost_column_does_not_cover_another(
+    office: Office, program: Program, name: str
+) -> None:
+    def at(minutes: int, line: str | None, amount: str | None) -> Piece:
+        rows = [("1", "r1", line, f"계정 {n}", amount) for n in range(5)]
+        return Piece(name, FILED, rows, ("firm",), "replace", collected_at=moment(minutes))
+
+    office.start(program, at(1000, None, "1"))
+    last = at(3000, None, None)
+    answer = program.one(last)
+    assert answer["columns"] == ["amount"]
+    office.accept(answer["batch_id"], "missing_columns", deleted=5)
+    assert report_of(program.one(at(2000, "1", "1")), "added") == (5,)
+    answer = program.one(last)
+    assert (answer["state"], answer["columns"]) == ("waiting", ["line", "amount"])
+    office.accept(answer["batch_id"], "missing_columns", deleted=5)
+    assert program.one(last)["state"] == "loaded"
+
+
+def test_a_hidden_column_keeps_what_was_chosen(office: Office, program: Program, name: str) -> None:
+    office.start(program, filed(name, "r1", [("가", "1")]))
+    office.confirm(name, refiled(name, "receipt"))
+    hide = {"action": "schema.hide", "table": name, "column": "receipt"}
+    assert office.server.change(office.device, **hide)[0] == 200
+    plan = refiled(name)
+    plan["columns"][1]["column"] = None
+    office.confirm(name, plan)
+    restore = {"action": "column.restore", "table": name, "column": "receipt"}
+    office.server.ask("/v1/changes", restore)
+    assert office.feed(name)["columns"]["receipt"] == "receipt"
+    assert office.feed(name)["renewed"] == ["receipt"]
+
+
+#: 지어낸 번호다.
+NUMBER = "900101-1234567"
+
+
+def test_an_answer_about_numbers_stays_only_when_the_plan_does(
+    office: Office, program: Program, name: str
+) -> None:
+    other = f"{name}_other"
+    office.start(program, filed(name, "r1", [("가", "1")]))
+    office.start(office.program(other), filed(other, "r1", [("가", "1")]))
+    bad = filed(name, "r1", [("가", NUMBER)])
+    assert program.one(bad)["reasons"] == ["numbers_found"]
+
+    def answered(table: str, **answers: dict[str, str]) -> dict[str, Any]:
+        columns = [{"name": one, "column": one, **answers.get(one, {})} for one in FILED]
+        return into(table, ("firm",), columns=columns)
+
+    def kept(table: str) -> str:
+        return ask_db(
+            office,
+            "SELECT count(e.replacement) FROM catalog.column_entry e"
+            f" JOIN catalog.table_entry t USING (table_id) WHERE t.name = '{table}'",
+        )
+
+    # 확정이 거절되면 번호의 답도 남지 않는다. 남의 표의 답도 바꾸지 않는다.
+    keep = {"replacement": "keep"}
+    assert confirm(office, other, answered(name, amount=keep))[0] == 409
+    twice = answered(name, amount={"column": "name", **keep})
+    assert confirm(office, name, twice)[0] == 400
+    half = answered(name, name=keep, amount={"replacement": "resident"})
+    assert confirm(office, name, half)[0] == 409
+    assert (kept(name), kept(other)) == ("0", "0")
+    assert program.one(bad)["reasons"] == ["numbers_found"]
+
+    office.confirm(name, answered(name, amount=keep))
+    assert kept(name) == "1"
+    assert program.one(bad)["state"] == "loaded"
+
+
+def test_filling_an_empty_column_loses_nothing(office: Office, program: Program, name: str) -> None:
+    lines: list[tuple[str, str | None]] = [(f"계정 {n}", None) for n in range(300)]
+    office.start(program, filed(name, "r1", lines))
+    filled: list[tuple[str, str | None]] = [(one, str(n)) for n, (one, _) in enumerate(lines)]
+    assert report_of(program.one(filed(name, "r1", filled)), "added", "deleted") == (300, 300)
+
+
+def test_a_column_sent_empty_waits(office: Office, program: Program, name: str) -> None:
+    office.start(program, filed(name, "r1", [("가", "1"), ("나", None)]))
+    # 일부만 비면 고친 것으로 본다.
+    assert report_of(program.one(filed(name, "r1", [("가", None), ("나", "2")])), "added") == (2,)
+    blank = filed(name, "r1", [("가", None), ("나", None)])
+    answer = program.one(blank)
+    assert (answer["state"], answer["reasons"]) == ("waiting", ["missing_columns"])
+    assert answer["columns"] == ["amount"]
+    assert report_on(office, answer)["blank"] == ["amount"]
+    # 비어도 된다고 정한 컬럼은 묻지 않는다. 아예 오지 않으면 묻는다.
+    office.confirm(name, refiled(name, "amount"))
+    gone = Piece(name, FILED[:4], [("1", "r1", "1", "가")], ("firm",), "replace")
+    assert program.one(gone)["reasons"] == ["missing_columns"]
+    assert report_of(program.one(blank), "added") == (1,)
+
+
+def test_columns_left_out_must_be_loaded(office: Office, program: Program, name: str) -> None:
+    program.one(filed(name, "r1", [("가", "1")]))
+    plan = office.plan(name)
+    for change in (
+        {"renewed": ["firm"]},
+        {"renewed": ["없는 컬럼"]},
+        {"renewed": ["receipt"], "mode": "append", "group_by": []},
+    ):
+        assert confirm(office, name, {**plan, **change})[0] == 400, change
+    office.confirm(name, {**plan, "renewed": ["receipt"]})
+    assert office.feed(name)["renewed"] == ["receipt"]
+
+
 def test_values_the_program_does_not_know_wait(office: Office, program: Program, name: str) -> None:
     extra = [f"extra_{n}" for n in range(110)]
     names = [*COLUMNS, *extra]
@@ -533,6 +769,22 @@ def test_only_fitting_tables_take_groups(office: Office, program: Program, name:
     ):
         assert confirm(office, name, bad)[1] == code, bad
     assert confirm(office, name, good) == (200, "")
+
+
+def test_an_answer_cannot_mask_a_group_column(office: Office, name: str) -> None:
+    # 사람이 파일로 만든 표에, 묶음마다 바꾸는 자료를 처음 잇는다.
+    text = "area,month,price\nx,01,1\n"
+    Load(office.server, text, name, new={one: {"type": "text"} for one in COLUMNS}).run()
+    about = {"action": "table.subject", "table": name, "subject": {"answer": "no_column"}}
+    office.server.ask("/v1/changes", about)
+    program = office.program(name)
+    program.one(deals(name, ("종로", "01", "5")))
+    columns = [{"name": one, "column": one, "replacement": "inside"} for one in COLUMNS]
+    assert confirm(office, name, into(name, columns=columns)) == (409, "conflict")
+    for one in columns[:2]:
+        one["replacement"] = "keep"
+    office.confirm(name, into(name, columns=columns))
+    assert program.one(deals(name, ("종로", "01", "5")))["state"] == "loaded"
 
 
 def test_a_replaced_table_takes_one_kind_of_data(office: Office, name: str) -> None:
