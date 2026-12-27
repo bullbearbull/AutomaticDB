@@ -220,7 +220,8 @@ REASONS: dict[Reason, tuple[str, str, str, Retry]] = {
     "column_in_use": (
         "conflict",
         "다른 데에 쓰고 있어 바꿀 수 없는 컬럼입니다.",
-        "줄을 구분하는 키, 누구의 정보인지 알려 주는 컬럼, 다른 표와 이은 컬럼인지 확인하세요.",
+        "줄을 구분하는 키, 누구의 정보인지 알려 주는 컬럼, 다른 표와 이은 컬럼, 프로그램 자료의"
+        " 묶음을 가르는 컬럼인지 확인하세요.",
         "after_fix",
     ),
     "column_has_values": (
@@ -232,7 +233,8 @@ REASONS: dict[Reason, tuple[str, str, str, Retry]] = {
     "relation_not_usable": (
         "conflict",
         "그 표와는 이을 수 없습니다.",
-        "키가 하나이고 타입이 같은 표를 고르세요.",
+        "키가 하나이고 타입이 같은 표를 고르세요. 프로그램이 묶음마다 바꾸는 표는 고를 수"
+        " 없습니다.",
         "after_fix",
     ),
     "hidden_too_recently": (
@@ -275,6 +277,26 @@ REASONS: dict[Reason, tuple[str, str, str, Retry]] = {
         "conflict",
         "줄을 구분하는 키가 없는 표에는 덮어쓸 수 없습니다.",
         "더하기를 고르거나, 새 표로 만들면서 키를 고르세요.",
+        "after_fix",
+    ),
+    "groups_not_usable": (
+        "conflict",
+        "이 표에서는 묶음마다 바꿀 수 없습니다.",
+        "줄을 구분하는 키가 없고, 다른 표가 가리키지 않는 표를 고르세요. 묶음을 가르는 컬럼은"
+        " 글자이고, 번호를 가리지 않는 컬럼이어야 합니다.",
+        "after_fix",
+    ),
+    "replace_not_sent": (
+        "conflict",
+        "보내는 프로그램이 통째로 바꾸라고 한 자료가 아닙니다.",
+        "바뀐 행만 보내는 자료이면 나머지 행이 지워집니다. 더하기나 덮어쓰기를 고르세요.",
+        "after_fix",
+    ),
+    "table_taken": (
+        "conflict",
+        "묶음마다 바꾸는 표에는 자료를 하나만 넣을 수 있습니다.",
+        "다른 표를 고르거나 새 표로 만드세요. 다른 자료가 넣은 행이 있으면 그 행까지 지울 수"
+        " 있습니다.",
         "after_fix",
     ),
 }

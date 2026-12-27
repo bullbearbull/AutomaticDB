@@ -254,7 +254,7 @@ def read_stopped(server: Server, statement: str) -> list[str]:
 
 
 @pytest.fixture(scope="session")
-def new_server() -> Iterator[Callable[[], Server]]:
+def make_server() -> Iterator[Callable[[], Server]]:
     if DEDICATED and os.environ.get("AUTOMATICDB_TEST_DEDICATED") != "1":
         pytest.skip("관리자로 시험하려면 AUTOMATICDB_TEST_DEDICATED=1을 적는다")
     # 소켓의 경로에 한도가 있어 짧은 곳에 둔다.
@@ -268,16 +268,36 @@ def new_server() -> Iterator[Callable[[], Server]]:
         return server
 
     yield make
-    for server in made:
-        if server.process is not None and server.process.poll() is None:
-            server.stop()
+    _stop(made)
     shutil.rmtree(base)
 
 
+@pytest.fixture(scope="module")
+def new_server(make_server: Callable[[], Server]) -> Iterator[Callable[[], Server]]:
+    """새 데이터 폴더의 서버를 만든다. 한 파일의 시험이 끝나면 모두 끈다.
+
+    macOS는 PostgreSQL을 한 번에 서른 개쯤까지만 켤 수 있다.
+    """
+    made: list[Server] = []
+
+    def make() -> Server:
+        made.append(make_server())
+        return made[-1]
+
+    yield make
+    _stop(made)
+
+
+def _stop(servers: list[Server]) -> None:
+    for server in servers:
+        if server.process is not None and server.process.poll() is None:
+            server.stop()
+
+
 @pytest.fixture(scope="session")
-def server(new_server: Callable[[], Server]) -> Server:
+def server(make_server: Callable[[], Server]) -> Server:
     """지어낸 자료를 넣고 로그인해 둔 것. 여러 시험이 함께 쓰므로 끄거나 바꾸지 않는다."""
-    one = new_server()
+    one = make_server()
     one.start()
     one.register()
     added = one.command("sample")

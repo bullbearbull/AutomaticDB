@@ -428,7 +428,7 @@ def test_wrong_rows_are_counted_and_the_rest_go_in(
     # 넣으면 무엇이 달라지는지는 보내는 쪽에 알리지 않는다.
     assert answer["report"] is None
     assert program.one(piece) == answer
-    seen = {"stops": ["too_many_wrong"], "changed": 0, "left_out": 1}
+    seen = {"stops": ["too_many_wrong"], "changed": 0, "deleted": 0, "left_out": 1}
     path = f"/v1/feeds/pieces/{answer['batch_id']}"
     assert office.server.call(f"{path}/accept", {**seen, "changed": 1})[0] == 409
     office.server.ask(f"{path}/accept", seen)
@@ -442,13 +442,13 @@ def test_a_worse_result_than_the_accepted_one_waits_again(
     office.start(program, Piece(name, COLUMNS, [("0", "A", "1")], KEYS))
     rows = [(None if n < 2 else str(n), "B", f"글 {n}") for n in range(20)]
     piece = Piece(name, COLUMNS, rows, KEYS)
-    path = f"/v1/feeds/pieces/{program.one(piece)['batch_id']}/accept"
-    office.server.ask(path, {"stops": ["too_many_wrong"], "changed": 0, "left_out": 2})
+    batch_id = program.one(piece)["batch_id"]
+    office.accept(batch_id, "too_many_wrong", left_out=2)
     change = {"action": "column.type", "table": name, "column": "title", "type": "bigint"}
     office.server.ask("/v1/changes", change)
     # 이제는 모든 행이 틀린다.
     assert program.one(piece)["reasons"] == ["too_many_wrong"]
-    office.server.ask(path, {"stops": ["too_many_wrong"], "changed": 0, "left_out": 20})
+    office.accept(batch_id, "too_many_wrong", left_out=20)
     assert report_of(program.one(piece), "added") == (0,)
 
 
@@ -477,8 +477,7 @@ def test_a_piece_whose_rows_were_all_left_out_waits(
     assert program.one(piece)["reasons"] == ["too_many_wrong"]
     answer = open_split(program, piece)
     assert (answer["state"], answer["reasons"]) == ("waiting", ["too_many_wrong"])
-    path = f"/v1/feeds/pieces/{answer['batch_id']}/accept"
-    office.server.ask(path, {"stops": ["too_many_wrong"], "changed": 0, "left_out": 9})
+    office.accept(answer["batch_id"], "too_many_wrong", left_out=9)
     assert report_of(program.one(piece), "quarantined") == (9,)
 
 
@@ -561,17 +560,8 @@ def test_an_accepted_piece_goes_in_after_the_rest_of_its_run(
     )
     answers = program.send(first, second)
     assert [answer["state"] for answer in answers] == ["waiting", "loaded"]
-    path = f"/v1/feeds/pieces/{answers[0]['batch_id']}/accept"
-    office.server.ask(path, {"stops": ["too_many_wrong"], "changed": 0, "left_out": 1})
+    office.accept(answers[0]["batch_id"], "too_many_wrong", left_out=1)
     assert report_of(program.one(first), "added") == (1,)
-
-
-def test_a_program_cannot_replace_yet(office: Office, program: Program, name: str) -> None:
-    for rows in ([("1", "A", "x")], []):
-        answer = program.one(Piece(name, COLUMNS, rows, KEYS, "replace"))
-        assert answer["error"]["code"] == "invalid_request"
-        assert answer["error"]["where"] == "tables[0].increment_mode"
-    assert name not in [feed["dataset"] for feed in office.feeds()["feeds"]]
 
 
 def test_an_empty_piece_is_done_at_once(office: Office, program: Program, name: str) -> None:
@@ -595,7 +585,7 @@ def test_identity_numbers_wait_for_an_answer(office: Office, program: Program, n
     assert (answer["reasons"], answer["columns"]) == (["numbers_found"], ["title"])
     assert program.one(piece) == answer
     path = f"/v1/feeds/pieces/{answer['batch_id']}/accept"
-    seen = {"stops": ["numbers_found"], "changed": 0, "left_out": 0}
+    seen = {"stops": ["numbers_found"], "changed": 0, "deleted": 0, "left_out": 0}
     assert office.server.call(path, seen)[0] == 409
     subject = {"action": "table.subject", "table": name, "subject": {"answer": "no_column"}}
     office.server.ask("/v1/changes", subject)

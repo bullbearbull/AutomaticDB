@@ -73,7 +73,7 @@ class Piece:
                 {
                     "target_table": self.target or self.dataset,
                     "increment_mode": self.mode,
-                    "primary_key": list(self.keys),
+                    "primary_key": [] if self.mode == "replace" else list(self.keys),
                     "upsert_keys": list(self.keys),
                     "rows_read": len(self.rows),
                     "row_count": len(self.rows),
@@ -164,12 +164,13 @@ class Office:
         """온 모양대로 새 표를 만드는 확정."""
         feed = self.feed(dataset)
         shape = feed["proposal"]
+        whole = shape["mode"] == "replace"
         columns = [
             {
                 "name": c["name"],
                 "label": c["source"],
                 "type": c["type"],
-                "is_key": c["name"] in shape["keys"],
+                "is_key": not whole and c["name"] in shape["keys"],
                 "sensitivity": "L0",
             }
             for c in shape["columns"]
@@ -184,6 +185,7 @@ class Office:
                 "columns": columns,
             },
             "mode": shape["mode"],
+            "group_by": shape["keys"] if whole else [],
             "columns": [{"name": c["name"], "column": c["name"]} for c in shape["columns"]],
             **change,
         }
@@ -199,3 +201,8 @@ class Office:
         answer = program.one(piece)
         assert answer["state"] == "loaded", answer
         return answer
+
+    def accept(self, batch_id: int, *stops: str, **counts: int) -> None:
+        """멈춘 조각을 보고 넣기로 한다. 적지 않은 수는 0으로 봤다."""
+        seen = {"stops": stops, "changed": 0, "deleted": 0, "left_out": 0, **counts}
+        self.server.ask(f"/v1/feeds/pieces/{batch_id}/accept", seen)

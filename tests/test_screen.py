@@ -16,7 +16,8 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import CDPSession, FilePayload, Page, expect, sync_playwright
 
-from tests.conftest import KEEPER, Server, as_account
+from automaticdb.postgres import LOADER_ROLE
+from tests.conftest import KEEPER, WEB, Server, as_account
 from tests.feeding import Piece, Program
 
 BROWSER = os.environ.get("AUTOMATICDB_TEST_BROWSER")
@@ -468,6 +469,79 @@ def test_what_a_program_sends_is_settled_through_the_screen(screen: Screen) -> N
     screen.button("표")
     page.get_by_role("row", name="공시 (filings)").get_by_role("button", name="열기").click()
     expect(page.get_by_text("<b>회사 3</b>")).to_be_visible()
+    assert screen.problems == []
+
+
+def test_groups_are_replaced_through_the_screen(screen: Screen) -> None:
+    page, server = screen.page, screen.server
+    second_device(screen, start(screen))
+    screen.button("토큰")
+    page.get_by_label("이름", exact=True).fill("거래 수집")
+    page.get_by_label("쓰임").select_option("넣기 전용")
+    page.get_by_label("프로그램이 부르는 표의 이름").fill("deals")
+    screen.button("발급")
+    program = Program(server, {"Authorization": f"Bearer {page.locator('#token').inner_text()}"})
+    columns, keys = ("area", "month", "price"), ("area", "month")
+    rows = [("종로", "01", str(n)) for n in range(300)]
+
+    def deals(count: int, mode: str = "replace") -> Piece:
+        return Piece("deals", columns, rows[:count], keys, mode)
+
+    # 묶음을 가르는 컬럼은 키가 아니고, 글자로 꼭 넣는다.
+    first = deals(300)
+    assert program.one(first)["reasons"] == ["new_table"]
+    screen.button("프로그램 자료")
+    page.get_by_role("row", name="deals").get_by_role("button", name="정하기").click()
+    screen.title("deals 넣을 곳 정하기")
+    expect(page.get_by_label("넣는 방법")).to_have_value("replace")
+    expect(page.get_by_text("area, month의 값이 같은 행이 한 묶음입니다")).to_be_visible()
+    expect(page.get_by_label("area 넣기")).to_be_disabled()
+    expect(page.get_by_label("month 타입")).to_be_disabled()
+    expect(page.get_by_label("price 키")).to_be_disabled()
+    page.get_by_label("표의 이름").fill("거래")
+    page.get_by_label("한 줄은 무엇인가").fill("거래 한 건")
+    page.get_by_label("누구의 정보인가").select_option("사람의 정보가 없음")
+    screen.picture("26-묶음마다 바꾸기")
+    # 다른 방법을 고르면, 보내는 쪽과 다르다고 알린다.
+    page.get_by_label("넣는 방법").select_option("append")
+    expect(page.get_by_text("다시 보낸 행이 겹쳐 쌓일 수 있습니다")).to_be_visible()
+    page.get_by_label("넣는 방법").select_option("replace")
+    screen.button("표를 만들고 받기")
+    expect(page.get_by_role("status")).to_contain_text("정했습니다")
+    row = page.get_by_role("row", name="거래 (deals)")
+    expect(row).to_contain_text("묶음마다 바꾸기 (area, month)")
+    assert program.one(first)["state"] == "loaded"
+
+    # 많이 지우는 조각은 멈추고, 몇 행을 지우는지 보고 넣기로 한다.
+    fewer = deals(100)
+    assert program.one(fewer)["reasons"] == ["too_many_deleted"]
+    screen.button("프로그램 자료")
+    row = page.get_by_role("row", name="모두 200행을 지웁니다")
+    row.get_by_role("button", name="자세히").click()
+    screen.picture("27-많이 지우는 조각")
+    screen.button("그래도 넣기")
+    expect(page.get_by_role("status")).to_contain_text("넣기로 했습니다")
+    assert program.one(fewer)["report"]["deleted"] == 200
+    screen.button("프로그램 자료")
+    cells = page.get_by_role("row", name=fewer.run_id).get_by_role("cell")
+    expect(cells.nth(5)).to_have_text("200")
+
+    # 바뀐 행만 보내게 되면, 쓸 수 있는 방법을 골라 주지 않고 묻는다.
+    assert program.one(deals(1, "upsert"))["reasons"] == ["mode_changed"]
+    screen.button("프로그램 자료")
+    row = page.get_by_role("row", name="이번에는 바뀐 행만 보냈습니다")
+    row.get_by_role("button", name="정하기").click()
+    expect(page.get_by_label("넣는 방법")).to_have_value("")
+    screen.button("이대로 받기")
+    expect(page.get_by_role("status")).to_contain_text("넣는 방법을 고르세요")
+    screen.button("프로그램 자료")
+
+    # 되돌리면 지운 행이 돌아온다.
+    page.get_by_role("row", name=fewer.run_id).get_by_role("button", name="되돌리기").click()
+    screen.button("정말 되돌리기")
+    expect(page.get_by_role("status")).to_contain_text("1개를 되돌렸습니다")
+    left = as_account(server, WEB, LOADER_ROLE, "SELECT count(*) FROM business.deals")
+    assert left.stdout.strip() == "300"
     assert screen.problems == []
 
 

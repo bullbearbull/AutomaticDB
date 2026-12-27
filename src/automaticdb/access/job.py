@@ -51,6 +51,9 @@ Reason = Literal[
     "table_not_loadable",
     "columns_needed",
     "keys_needed",
+    "groups_not_usable",
+    "replace_not_sent",
+    "table_taken",
 ]
 
 

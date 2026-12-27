@@ -475,7 +475,10 @@ def _finished(batch: dict[str, Any]) -> ApiError:
 
 
 async def _pointing_to(conn: psycopg.AsyncConnection, table_id: int) -> list[tuple[str, str, str]]:
-    """이 표의 컬럼을 가리키는 다른 표의 컬럼. (가리키는 표, 가리키는 컬럼, 가리켜진 컬럼)."""
+    """이 표의 컬럼을 가리키는 다른 표의 컬럼. (가리키는 표, 가리키는 컬럼, 가리켜진 컬럼).
+
+    자기 표를 가리키는 것은 뺀다. 그 행도 함께 바뀌므로, 지금 있는 값으로 세면 틀린다.
+    """
     cursor = await conn.execute(
         """
         SELECT ft.name, fc.name, tc.name
@@ -483,7 +486,7 @@ async def _pointing_to(conn: psycopg.AsyncConnection, table_id: int) -> list[tup
         JOIN catalog.column_entry fc ON fc.column_id = r.from_column
         JOIN catalog.table_entry ft ON ft.table_id = fc.table_id
         JOIN catalog.column_entry tc ON tc.column_id = r.to_column
-        WHERE tc.table_id = %s
+        WHERE tc.table_id = %s AND fc.table_id <> tc.table_id
         ORDER BY ft.name, fc.name
         """,
         [table_id],
@@ -503,7 +506,7 @@ async def _examine(
 ) -> dict[str, Any]:
     """틀린 행을 빼고, 넣으면 무엇이 달라지는지 센다."""
     steps = LoadSql(table, filled, batch_id)
-    for statement in steps.orphans():
+    for statement in steps.orphans(whole=plan.mode == "replace"):
         await conn.execute(statement)
     if any(c.is_key for c in filled):
         same_twice += await drop_repeats(conn, steps, plan.mode, made=table.table_id != 0)

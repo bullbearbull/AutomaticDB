@@ -165,12 +165,27 @@ async def stage(
                 await copy.write_row((batch_id, *row))
     # DB가 견줄 방법을 고르게 줄 수를 어림한다. 적은 행은 앞에 어림한 것이 클 때만 다시 한다.
     # 그러지 않으면 작은 조각을 넣을 때마다 업무 표를 처음부터 읽을 수 있다.
+    if rows > _FEW_ROWS:
+        return await _estimate(conn)
     cursor = await conn.execute(
         "SELECT reltuples > %s FROM pg_class WHERE oid = 'load.staged_row'::regclass", [_FEW_ROWS]
     )
-    if rows > _FEW_ROWS or await cursor.fetchone() == (True,):
-        # 다른 큰 파일도 검사하는 중이면 기다리지 않고 넘어간다.
+    if await cursor.fetchone() == (True,):
         await conn.execute("ANALYZE (SKIP_LOCKED) load.staged_row")
+
+
+async def _estimate(conn: psycopg.AsyncConnection) -> None:
+    """많은 행을 받은 뒤에 어림한다. 어림하지 못하면 DB가 몇 행뿐인 줄 알고 하나씩 견줘,
+    몇 초면 될 일이 몇 시간이 된다."""
+    try:
+        async with conn.transaction():
+            # DB가 스스로 치우던 것은 1초쯤 기다리면 비켜 준다.
+            await conn.execute("SET LOCAL lock_timeout = '2s'")
+            await conn.execute("ANALYZE load.staged_row")
+            await conn.execute("SET LOCAL lock_timeout = DEFAULT")
+    except psycopg.errors.LockNotAvailable:
+        # 다른 큰 것도 검사하는 중이다. 오래 기다리지 않고, 이번에는 한꺼번에 견주게 한다.
+        await conn.execute("SET LOCAL enable_nestloop = off")
 
 
 async def read_counts(conn: psycopg.AsyncConnection, statement: sql.Composed) -> tuple[int, ...]:
@@ -248,7 +263,8 @@ async def take_back(
         later = await changed_since(conn, table, batches)
         if later is not None:
             raise conflict(
-                f"뒤에 들어온 {later}번이 같은 행을 바꾸거나 그대로 두었습니다.",
+                f"뒤에 들어온 {await _call_batch(conn, later)}이 같은 행을 바꾸거나 그대로"
+                " 두었습니다.",
                 "뒤의 것부터 되돌리세요.",
             )
         for statement in undo(table, batches):
@@ -265,3 +281,12 @@ async def take_back(
             "그 뒤에 표의 모양이나 행이 바뀌어 되돌릴 수 없습니다.",
             "뒤에 한 것을 먼저 되돌리세요.",
         ) from error
+
+
+async def _call_batch(conn: psycopg.AsyncConnection, batch_id: int) -> str:
+    """화면에서 찾을 수 있는 이름. 프로그램이 보낸 조각은 번호가 아니라 수집으로 보인다."""
+    cursor = await conn.execute(
+        "SELECT run_id, piece_no FROM load.batch WHERE batch_id = %s", [batch_id]
+    )
+    run_id, piece_no = await cursor.fetchone() or (None, None)
+    return f"수집 {run_id}의 {piece_no}번 조각" if run_id else f"{batch_id}번"
