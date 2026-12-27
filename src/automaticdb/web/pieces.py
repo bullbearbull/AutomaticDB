@@ -19,41 +19,30 @@ from psycopg.types.json import Jsonb
 from automaticdb.loading.announcement import AnnouncedTable, Announcement
 from automaticdb.loading.csv_file import MOST_COLUMNS
 from automaticdb.loading.lines import NumbersSeen, Rows, UnreadableLines, prepare_lines
-from automaticdb.loading.plan import Mode
+from automaticdb.loading.plan import FeedMode, Mode
 from automaticdb.loading.rows import Target
 from automaticdb.web.caller import Token, out_of_scope
 from automaticdb.web.envelope import ApiError
 from automaticdb.web.load_sql import Column, LoadSql, Table, read_table
 from automaticdb.web.staging import (
-    GONE_SHARE,
     WRONG_SHARE,
     as_checked,
     busy,
     conflict,
     drop_repeats,
+    hold_run,
     hold_table,
     invalid,
     make_seal,
     put,
     read_counts,
-    seals,
     set_aside,
     stage,
 )
 
-Stop = Literal[
-    "numbers_found",
-    "too_many_wrong",
-    "too_many_superseded",
-    "too_many_deleted",
-    "emptied",
-    "missing_columns",
-    "wrong_and_deleted",
-]
+Stop = Literal["numbers_found", "too_many_wrong", "too_many_superseded"]
 
-#: 지워지는 행이 이만큼도 안 되면 몇 퍼센트이든 묻지 않는다.
-_FEW_GONE = 100
-#: 확정하지 않은 자료를 이만큼까지 받는다. 이름만 바꿔 가며 화면을 채우지 못하게 한다.
+#: 사람이 봐야 하는 새 자료를 이만큼까지 받는다. 이름만 바꿔 가며 화면을 채우지 못하게 한다.
 _MOST_UNCONFIRMED = 200
 #: 시계가 조금 어긋난 것은 봐준다. 먼 앞날의 것을 받으면 그 뒤로 온 것이 모두 옛것이 된다.
 _CLOCK_SLACK = timedelta(days=1)
@@ -96,13 +85,14 @@ class _Feed:
     """되풀이해 오는 자료와 사람이 확정한 것."""
 
     feed_id: int
-    #: 확정하지 않았거나 지운 표이면 None.
+    #: 확정하지 않았거나 지운 표이면 표의 번호와 이름이 None.
+    table_id: int | None
     table: str | None
-    hidden: bool
-    mode: Mode | None
+    mode: FeedMode | None
     #: 보내는 쪽이 부르는 이름마다 넣을 컬럼의 번호. 넣지 않기로 했으면 None.
     columns: dict[str, int | None]
-    proposal: dict[str, Any] | None
+    #: 사람에게 물어 둔 것. 확정한 것이 같은지 볼 때는 보지 않는다.
+    proposal: dict[str, Any] | None = field(compare=False)
 
     def name_of(self, column: Column) -> str:
         """보내는 쪽이 부르는 이름."""
@@ -128,10 +118,8 @@ async def take(
     """알림과 행을 함께 받아 넣는다. 번호가 같은 조각은 한 번만 넣는다."""
     _check(sender, told)
     async with conn.transaction():
-        before = await _find(conn, told)
-        if before is not None and (answer := await _known(conn, told, before)) is not None:
-            return answer
-        return await _work(conn, sender, told, rows, before)
+        before, answer = await _look_up(conn, sender, told)
+        return answer or await _work(conn, sender, told, rows, before)
 
 
 async def announce(
@@ -140,13 +128,15 @@ async def announce(
     """행을 나눠 보낼 조각을 알린다. 넣을 수 없는 것이면 행을 받기 전에 답한다."""
     _check(sender, told)
     async with conn.transaction():
-        before = await _find(conn, told)
-        if before is not None and (answer := await _known(conn, told, before)) is not None:
+        before, answer = await _look_up(conn, sender, told)
+        if answer is not None:
             return answer
-        feed = await _find_feed(conn, sender, told)
+        if not told.table.row_count:
+            return await _take_empty(conn, sender, told, Rows([]), before)
+        feed = await _find_feed(conn, told) or await _enter_feed(conn, sender, told)
         table = await read_table(conn, feed.table) if feed.table else None
         fit = _fit(feed, table, told.table)
-        if fit.reasons and told.table.row_count:
+        if fit.reasons:
             return await _ask(conn, feed, told, fit, before)
         batch_id = await _claim(conn, sender, told, feed, before)
         await conn.execute(
@@ -155,7 +145,7 @@ async def announce(
             " WHERE batch_id = %s",
             [Jsonb(told.model_dump(mode="json")), batch_id],
         )
-        return await _open_answer(conn, told, batch_id)
+        return await answer_for(conn, sender, await read_piece(conn, sender, batch_id))
 
 
 async def finish(
@@ -175,8 +165,8 @@ async def read_piece(
     cursor = await conn.cursor(row_factory=dict_row).execute(
         sql.SQL(
             """
-            SELECT b.batch_id, b.run_id, b.piece_no, b.status, b.report, b.accepted, b.feed_id,
-                   b.announced, b.plan::text AS plan
+            SELECT b.batch_id, b.service, b.run_id, b.piece_no, b.status, b.report, b.accepted,
+                   b.feed_id, b.announced, b.plan::text AS plan
             FROM load.batch b JOIN load.feed f USING (feed_id)
             WHERE b.batch_id = %s AND f.target = ANY (%s) {}
             """
@@ -195,27 +185,40 @@ async def read_piece(
     return batch
 
 
-async def answer_for(conn: psycopg.AsyncConnection, batch: dict[str, Any]) -> dict[str, Any]:
+async def answer_for(
+    conn: psycopg.AsyncConnection, sender: Sender, batch: dict[str, Any]
+) -> dict[str, Any]:
     """적어 둔 조각의 답."""
-    received = None
+    answer = _answer(batch, batch["batch_id"], batch["status"], batch["report"])
     if batch["status"] == "open":
         cursor = await conn.execute(
-            "SELECT part_no FROM load.part WHERE batch_id = %s ORDER BY part_no",
-            [batch["batch_id"]],
+            # 다른 토큰으로 보낸 것은 열 수 없으니 받지 않은 것으로 알린다.
+            "SELECT part_no FROM load.part WHERE batch_id = %s AND token_id = %s ORDER BY part_no",
+            [batch["batch_id"], sender.token.token_id],
         )
-        received = [row[0] for row in await cursor.fetchall()]
-    report = batch["report"]
-    waiting = batch["status"] == "waiting"
-    answer = {
-        "run_id": batch["run_id"],
-        "piece_no": batch["piece_no"],
-        "batch_id": batch["batch_id"],
-        "state": batch["status"],
-        "reasons": report["stops"] if waiting else [],
-        "columns": report["columns"] if waiting else [],
-        "report": {name: report[name] for name in _COUNTS} if report else None,
+        answer["received_parts"] = [row[0] for row in await cursor.fetchall()]
+    return answer
+
+
+def _answer(
+    piece: dict[str, Any], batch_id: int | None, state: str, report: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    asked = report if report and state == "waiting" else {"stops": [], "columns": []}
+    # 넣지 않은 조각을 넣으면 무엇이 달라지는지는 화면에서만 본다.
+    done = report if report and state in ("loaded", "rolled_back") else None
+    return {
+        "run_id": piece["run_id"],
+        "piece_no": piece["piece_no"],
+        "batch_id": batch_id,
+        "state": state,
+        "reasons": asked["stops"],
+        "columns": asked["columns"],
+        "report": {name: done[name] for name in _COUNTS} if done else None,
     }
-    return answer if received is None else {**answer, "received_parts": received}
+
+
+def _named(told: Announcement) -> dict[str, Any]:
+    return {"run_id": told.source.run_id, "piece_no": told.source.piece_no}
 
 
 def _check(sender: Sender, told: Announcement) -> None:
@@ -226,6 +229,23 @@ def _check(sender: Sender, told: Announcement) -> None:
             "보내는 컴퓨터와 서버의 시계를 확인하세요.",
             "source.collected_at",
         )
+    if told.table.mode == "replace":
+        raise invalid(
+            "앞의 것을 지우고 바꾸는 자료는 아직 받지 않습니다.",
+            "더하기만 하는 자료는 append로, 키가 같은 행을 바꾸는 자료는 upsert로 보내세요.",
+            "tables[0].increment_mode",
+        )
+
+
+async def _look_up(
+    conn: psycopg.AsyncConnection, sender: Sender, told: Announcement
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """전에 받은 조각과, 이제 할 일이 없으면 그 답."""
+    undone = await hold_run(conn, told.source.service, told.source.run_id)
+    before = await _find(conn, told)
+    if before is not None:
+        return before, await _known(conn, sender, told, before)
+    return None, _answer(_named(told), None, "rolled_back") if undone else None
 
 
 async def _find(conn: psycopg.AsyncConnection, told: Announcement) -> dict[str, Any] | None:
@@ -240,7 +260,7 @@ async def _find(conn: psycopg.AsyncConnection, told: Announcement) -> dict[str, 
 
 
 async def _known(
-    conn: psycopg.AsyncConnection, told: Announcement, before: dict[str, Any]
+    conn: psycopg.AsyncConnection, sender: Sender, told: Announcement, before: dict[str, Any]
 ) -> dict[str, Any] | None:
     """전에 받은 조각의 답. 이제 넣을 수 있는 것이면 None."""
     if before["announced"] != told.digest():
@@ -253,7 +273,7 @@ async def _known(
         before["status"] == "waiting" and await _answered(conn, before)
     ):
         return None
-    return await answer_for(conn, before)
+    return await answer_for(conn, sender, before)
 
 
 async def _answered(conn: psycopg.AsyncConnection, before: dict[str, Any]) -> bool:
@@ -275,35 +295,49 @@ async def _answered(conn: psycopg.AsyncConnection, before: dict[str, Any]) -> bo
     return await cursor.fetchone() is None
 
 
-async def _find_feed(conn: psycopg.AsyncConnection, sender: Sender, told: Announcement) -> _Feed:
-    """이 조각이 속한 자료. 처음 온 것이면 적어 둔다."""
-    named = [told.source.service, told.source.dataset, told.table.target_table]
-    for _ in range(2):
-        cursor = await conn.execute(
-            """
-            SELECT f.feed_id, t.name, t.hidden_at IS NOT NULL, f.mode, f.columns, f.proposal
-            FROM load.feed f LEFT JOIN catalog.table_entry t USING (table_id)
-            WHERE f.service = %s AND f.dataset = %s AND f.target = %s
-            """,
-            named,
-        )
-        row = await cursor.fetchone()
-        if row is not None:
-            return _Feed(*row)
-        cursor = await conn.execute(
-            """
-            INSERT INTO load.feed (service, dataset, target, account_id)
-            SELECT %s, %s, %s, %s
-            WHERE (SELECT count(*) FROM load.feed WHERE table_id IS NULL) < %s
-            ON CONFLICT DO NOTHING
-            """,
-            [*named, sender.token.account_id, _MOST_UNCONFIRMED],
-        )
-    raise conflict(
-        "확정하지 않은 자료가 너무 많아 새 자료를 받지 않습니다.",
-        "화면의 프로그램 자료에서 앞의 것을 먼저 확정하세요.",
-        "source.dataset",
+async def _find_feed(conn: psycopg.AsyncConnection, told: Announcement) -> _Feed | None:
+    """이 조각이 속한 자료. 처음 온 것이면 None."""
+    cursor = await conn.execute(
+        """
+        SELECT f.feed_id, t.table_id, t.name, f.mode, f.columns, f.proposal
+        FROM load.feed f LEFT JOIN catalog.table_entry t USING (table_id)
+        WHERE f.service = %s AND f.dataset = %s AND f.target = %s
+        """,
+        [told.source.service, told.source.dataset, told.table.target_table],
     )
+    row = await cursor.fetchone()
+    return _Feed(*row) if row else None
+
+
+async def _enter_feed(conn: psycopg.AsyncConnection, sender: Sender, told: Announcement) -> _Feed:
+    """처음 온 자료를 적어 둔다."""
+    await conn.execute(
+        """
+        INSERT INTO load.feed (service, dataset, target, account_id)
+        SELECT %s, %s, %s, %s
+        WHERE (SELECT count(*) FROM load.feed f
+               WHERE f.table_id IS NULL
+                 AND (f.proposal IS NOT NULL
+                      OR EXISTS (SELECT 1 FROM load.batch b
+                                 WHERE b.feed_id = f.feed_id AND b.status = 'waiting'))) < %s
+        ON CONFLICT DO NOTHING
+        """,
+        [
+            told.source.service,
+            told.source.dataset,
+            told.table.target_table,
+            sender.token.account_id,
+            _MOST_UNCONFIRMED,
+        ],
+    )
+    feed = await _find_feed(conn, told)
+    if feed is None:
+        raise conflict(
+            "확정하지 않은 자료가 너무 많아 새 자료를 받지 않습니다.",
+            "화면의 프로그램 자료에서 앞의 것을 먼저 확정하거나 치우세요.",
+            "source.dataset",
+        )
+    return feed
 
 
 def _fit(feed: _Feed, table: Table | None, told: AnnouncedTable) -> _Fit:
@@ -313,9 +347,6 @@ def _fit(feed: _Feed, table: Table | None, told: AnnouncedTable) -> _Fit:
     if table is None:
         return _Fit(reasons=["table_not_available"])
     fit = _Fit()
-    if not told.row_count:
-        # 행이 없으면 컬럼도 맞출 것이 없다.
-        return fit
     names = [column.target_column for column in told.columns]
     new = [name for name in names if name not in feed.columns]
     by_id = {c.column_id: c for c in table.columns if not c.generated}
@@ -343,7 +374,10 @@ def _fit(feed: _Feed, table: Table | None, told: AnnouncedTable) -> _Fit:
     needed = [feed.name_of(c) for c in by_id.values() if c.required and c not in fit.filled]
     if new:
         fit.reasons.append("new_columns")
-    if needed:
+    elif not fit.filled:
+        # 넣기로 한 것이 하나도 오지 않았다.
+        needed = needed or fit.missing
+    if needed or not (new or fit.filled):
         fit.reasons.append("missing_required")
     fit.columns = new + needed
     return fit
@@ -374,15 +408,8 @@ async def _ask(
             "UPDATE load.feed SET proposal = %s, proposed_at = now() WHERE feed_id = %s",
             [Jsonb(wanted), feed.feed_id],
         )
-    return {
-        "run_id": told.source.run_id,
-        "piece_no": told.source.piece_no,
-        "batch_id": before["batch_id"] if before else None,
-        "state": "waiting",
-        "reasons": fit.reasons,
-        "columns": fit.columns,
-        "report": None,
-    }
+    asked = {"stops": fit.reasons, "columns": fit.columns}
+    return _answer(_named(told), before["batch_id"] if before else None, "waiting", asked)
 
 
 def _merge(shown: list[dict[str, Any]], told: AnnouncedTable) -> list[dict[str, Any]]:
@@ -446,19 +473,25 @@ async def _claim(
     return int(row[0])
 
 
-async def _open_answer(
-    conn: psycopg.AsyncConnection, told: Announcement, batch_id: int
+async def _take_empty(
+    conn: psycopg.AsyncConnection,
+    sender: Sender,
+    told: Announcement,
+    rows: Rows,
+    before: dict[str, Any] | None,
 ) -> dict[str, Any]:
-    return await answer_for(
-        conn,
-        {
-            "run_id": told.source.run_id,
-            "piece_no": told.source.piece_no,
-            "batch_id": batch_id,
-            "status": "open",
-            "report": {},
-        },
-    )
+    """행이 없는 조각. 넣을 것은 없어도, 보내는 쪽이 빼고 보낸 행이 많으면 사람이 본다."""
+    await _read_all(rows, told)
+    report = _judge(_count_nothing(told))
+    state = "loaded" if _accepted(report, before) else "waiting"
+    feed = await _find_feed(conn, told)
+    if feed is None:
+        if state == "loaded":
+            # 처음 보는 자료인데 볼 것도 없다. 적어 두지 않는다.
+            return _answer(_named(told), None, state, report)
+        feed = await _enter_feed(conn, sender, told)
+    batch_id = await _claim(conn, sender, told, feed, before)
+    return await _settle(conn, told, batch_id, state, report)
 
 
 async def _work(
@@ -469,16 +502,12 @@ async def _work(
     before: dict[str, Any] | None,
 ) -> dict[str, Any]:
     """행을 검사하고, 멈출 까닭이 없으면 넣는다."""
-    feed = await _find_feed(conn, sender, told)
-    mode = feed.mode or told.table.mode
+    if not told.table.row_count:
+        return await _take_empty(conn, sender, told, rows, before)
+    feed = await _find_feed(conn, told) or await _enter_feed(conn, sender, told)
+    mode: Mode = feed.mode or told.table.mode
     table = await read_table(conn, feed.table) if feed.table else None
     fit = _fit(feed, table, told.table)
-    nothing = not told.table.row_count
-    if nothing and (mode != "replace" or feed.table is None):
-        # 넣을 것도 지울 것도 없다.
-        await _read_all(rows, told)
-        batch_id = await _claim(conn, sender, told, feed, before)
-        return await _settle(conn, told, batch_id, "loaded", _count_nothing(told))
     if table is None or fit.reasons:
         return await _ask(conn, feed, told, fit, before)
     if feed.proposal is not None and "new_columns" not in feed.proposal["reasons"]:
@@ -493,24 +522,20 @@ async def _work(
         report = _count_nothing(told) | {"stops": ["numbers_found"], "columns": numbers}
         return await _settle(conn, told, batch_id, "waiting", report)
 
-    held = await hold_table(conn, table.name, "tables[0].target_table")
+    held = await hold_table(conn, table.name)
+    if held is None or held.table_id != feed.table_id or await _find_feed(conn, told) != feed:
+        # 검사하는 사이에 사람이 자료를 넣을 곳을 바꿨거나 표를 숨겼다.
+        raise busy()
     fresh = _fit(feed, held, told.table)
-    if as_checked(fresh.filled) != as_checked(fit.filled):
+    if fresh.reasons or as_checked(fresh.filled) != as_checked(fit.filled):
         # 검사하는 사이에 컬럼의 설정이 바뀌었다.
         raise busy()
-    if mode != "append" and await _has_newer(conn, feed, held, told):
-        return await _settle(conn, told, batch_id, "outdated", _count_nothing(told))
-    steps = LoadSql(
-        held,
-        fresh.filled,
-        batch_id,
-        earlier=await _find_earlier(conn, feed, held, told) if mode == "replace" else None,
-        newer=await _find_newer(conn, held, told) if mode != "append" else None,
-    )
-    report = await _examine(conn, batch_id, steps, held, fresh, mode, told)
-    if not _accepted(report, before["accepted"] if before else None):
+    newer = await _find_newer(conn, held, told) if mode == "upsert" else None
+    steps = LoadSql(held, fresh.filled, batch_id, newer)
+    report = await _examine(conn, batch_id, steps, fresh, mode, told)
+    if not _accepted(report, before):
         return await _settle(conn, told, batch_id, "waiting", report)
-    await put(conn, steps, mode, fresh.filled)
+    await put(conn, steps, mode, fresh.filled, fed=True)
     await conn.execute(
         "UPDATE load.batch SET table_id = %s, table_name = %s, mode = %s WHERE batch_id = %s",
         [held.table_id, held.name, mode, batch_id],
@@ -570,33 +595,11 @@ def _verify(rows: Rows, told: Announcement) -> None:
         )
 
 
-async def _has_newer(
-    conn: psycopg.AsyncConnection, feed: _Feed, table: Table, told: Announcement
-) -> bool:
-    """자료의 같은 부분에 더 나중에 수집한 것이 이미 들어 있는가."""
-    cursor = await conn.execute(
-        "SELECT 1 FROM load.batch WHERE feed_id = %s AND slice = %s AND status = 'loaded'"
-        " AND collected_at > %s AND table_id = %s LIMIT 1",
-        [feed.feed_id, told.source.slice, told.source.collected_at, table.table_id],
-    )
-    return await cursor.fetchone() is not None
-
-
-async def _find_earlier(
-    conn: psycopg.AsyncConnection, feed: _Feed, table: Table, told: Announcement
-) -> list[int]:
-    cursor = await conn.execute(
-        "SELECT batch_id FROM load.batch WHERE feed_id = %s AND slice = %s AND status = 'loaded'"
-        " AND table_id = %s",
-        [feed.feed_id, told.source.slice, table.table_id],
-    )
-    return [row[0] for row in await cursor.fetchall()]
-
-
 async def _find_newer(conn: psycopg.AsyncConnection, table: Table, told: Announcement) -> list[int]:
+    """이 조각을 수집한 뒤에 수집했거나, 사람이 파일로 넣은 묶음."""
     cursor = await conn.execute(
-        "SELECT batch_id FROM load.batch"
-        " WHERE table_id = %s AND status = 'loaded' AND collected_at > %s",
+        "SELECT batch_id FROM load.batch WHERE table_id = %s AND status = 'loaded'"
+        " AND coalesce(collected_at, loaded_at) > %s",
         [table.table_id, told.source.collected_at],
     )
     return [row[0] for row in await cursor.fetchall()]
@@ -618,6 +621,7 @@ def _count_nothing(told: Announcement) -> dict[str, Any]:
         "superseded": table.superseded,
         "same_twice": 0,
         "missing_columns": [],
+        "left_out": table.quarantined.count + table.superseded,
         "stops": [],
         "columns": [],
     }
@@ -627,7 +631,6 @@ async def _examine(
     conn: psycopg.AsyncConnection,
     batch_id: int,
     steps: LoadSql,
-    table: Table,
     fit: _Fit,
     mode: Mode,
     told: Announcement,
@@ -642,61 +645,36 @@ async def _examine(
     rejected = await set_aside(conn, batch_id)
     report["superseded"] += rejected.pop("superseded", 0)
     report["rejected"] = rejected
-    if mode == "replace" and fit.filled and not keyed and not any(seals(c) for c in fit.filled):
-        # 잠근 원래 값은 견줄 수 없다. 그런 표는 모두 새로 넣는다.
-        # 견줄 글자에는 색인이 없어, 행마다 하나씩 찾으면 끝나지 않을 수 있다.
-        await conn.execute("SET LOCAL enable_nestloop = off")
-        await conn.execute(steps.pair_same())
-        await conn.execute("SET LOCAL enable_nestloop = on")
-    added, changed, same = await read_counts(conn, steps.compare())
-    if keyed and mode != "append":
+    report["added"], report["changed"], same = await read_counts(conn, steps.compare())
+    if keyed and mode == "upsert":
         (report["kept_newer"],) = await read_counts(conn, steps.count_kept())
-    report["added"], report["changed"] = added, changed
     report["unchanged"] = same - report["kept_newer"]
     report["missing_columns"] = fit.missing
-    there = lost = 0
-    if mode == "replace":
-        report["deleted"], there = await read_counts(conn, steps.count_gone())
-        absent = [c.name for c in table.columns if not c.generated and c not in fit.filled]
-        if absent and there and fit.filled:
-            (lost,) = await read_counts(conn, steps.count_lost(absent))
-    report["stops"] = _find_stops(report, there, lost)
-    if "missing_columns" in report["stops"]:
-        report["columns"] = fit.missing
-    return report
+    return _judge(report)
 
 
-def _find_stops(report: dict[str, Any], there: int, lost: int) -> list[Stop]:
-    """사람에게 물어야 하는 까닭. `there`는 바꾸려는 부분에 지금 있는 행의 수다."""
-    stops: list[Stop] = []
+def _judge(report: dict[str, Any]) -> dict[str, Any]:
+    """빼고 넣는 행을 세고, 사람에게 물어야 하는 까닭을 적는다."""
     allowed = report["rows_read"] * WRONG_SHARE
     wrong = sum(report["rejected"].values()) + report["quarantined"]
-    gone = report["deleted"]
+    stops: list[Stop] = []
     if wrong > allowed:
         stops.append("too_many_wrong")
     if report["superseded"] > allowed:
         stops.append("too_many_superseded")
-    if there and not report["added"] + report["changed"] + report["unchanged"]:
-        stops.append("emptied")
-    elif gone > max(there * GONE_SHARE, _FEW_GONE):
-        stops.append("too_many_deleted")
-    if lost:
-        stops.append("missing_columns")
-    # 틀린 행이 표에 이미 있던 행인지는 알 수 없다. 그랬다면 보냈는데도 지워진다.
-    if gone and wrong:
-        stops.append("wrong_and_deleted")
-    return stops
+    return report | {"left_out": wrong + report["superseded"], "stops": stops}
 
 
-def _accepted(report: dict[str, Any], accepted: dict[str, Any] | None) -> bool:
+def _accepted(report: dict[str, Any], before: dict[str, Any] | None) -> bool:
     """멈출 까닭이 없거나, 사람이 그것을 보고 넣기로 했는가."""
     if not report["stops"]:
         return True
+    seen = before["accepted"] if before else None
     return (
-        accepted is not None
-        and set(report["stops"]) <= set(accepted["stops"])
-        and report["deleted"] <= accepted["deleted"]
-        and report["changed"] <= accepted["changed"]
+        seen is not None
+        and set(report["stops"]) <= set(seen["stops"])
+        and report["left_out"] <= seen["left_out"]
+        and report["changed"] <= seen["changed"]
     )
 
 
@@ -728,16 +706,7 @@ async def _settle(
             "batch": batch_id,
         },
     )
-    return await answer_for(
-        conn,
-        {
-            "run_id": told.source.run_id,
-            "piece_no": told.source.piece_no,
-            "batch_id": batch_id,
-            "status": status,
-            "report": report,
-        },
-    )
+    return _answer(_named(told), batch_id, status, report)
 
 
 async def refresh_counts(conn: psycopg.AsyncConnection, answers: Sequence[dict[str, Any]]) -> None:
@@ -745,7 +714,7 @@ async def refresh_counts(conn: psycopg.AsyncConnection, answers: Sequence[dict[s
 
     DB가 스스로 하기도 하지만, 조각이 쉬지 않고 오면 표가 늘 잠겨 있어 하지 못한다.
     """
-    batches = [answer["batch_id"] for answer in answers if answer.get("state") == "loaded"]
+    batches = [a["batch_id"] for a in answers if a.get("state") == "loaded" and a["batch_id"]]
     cursor = await conn.execute(
         """
         SELECT t.name FROM catalog.table_entry t

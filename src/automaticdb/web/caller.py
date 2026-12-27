@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from typing import Annotated, Any
 
@@ -13,6 +13,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from automaticdb.access import limits
 from automaticdb.access.permission import ROLES
 from automaticdb.access.secret import digest
+from automaticdb.loading.sealing import part_key
 from automaticdb.web.catalog import TABLE_NAME
 from automaticdb.web.envelope import ApiError
 from automaticdb.web.services import services
@@ -49,6 +50,8 @@ class Token:
     all_tables: bool
     #: 기한이 얼마 남지 않았으면 그 날. 넣는 토큰의 답에 알린다.
     ends_soon: date | None
+    #: 나누어 보낸 덩어리를 잠그는 열쇠.
+    part_key: bytes = field(repr=False)
 
     def require(self, permission: str) -> None:
         if permission not in self.abilities:
@@ -152,7 +155,7 @@ async def _read_token(conn: psycopg.AsyncConnection, text: str) -> Token:
     await _count(conn, token_id, per_minute, per_day)
     # 토큰은 발급한 사람보다 많은 일을 할 수 없다. 그 사람의 권한이 줄면 토큰도 준다.
     allowed = ROLES[role] & set(abilities)
-    return Token(token_id, account_id, frozenset(allowed), all_tables, ends_soon)
+    return Token(token_id, account_id, frozenset(allowed), all_tables, ends_soon, part_key(text))
 
 
 async def _count(

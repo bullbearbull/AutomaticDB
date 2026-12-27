@@ -26,6 +26,11 @@ def moment(minutes: int) -> str:
     return (_START + timedelta(minutes=minutes)).isoformat()
 
 
+def hours_from_now(hours: int) -> str:
+    """지금 넣는 파일보다 앞이나 뒤에 수집한 때."""
+    return (datetime.now(UTC) + timedelta(hours=hours)).isoformat()
+
+
 @dataclass
 class Piece:
     """조각 하나. 적지 않은 것은 흔한 모양으로 채운다."""

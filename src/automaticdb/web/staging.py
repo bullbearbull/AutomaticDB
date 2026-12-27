@@ -105,15 +105,31 @@ def as_checked(filled: list[Column]) -> list[list[Any]]:
     return [[c.column_id, c.name, c.type, c.replacement, c.is_key, c.required] for c in filled]
 
 
-async def hold_table(conn: psycopg.AsyncConnection, name: str, where: str) -> Table:
+async def hold_run(
+    conn: psycopg.AsyncConnection, service: str, run_id: str, *, undo: bool = False
+) -> bool:
+    """이미 되돌린 수집인가. 되돌리는 동안에는 그 수집의 조각이 새로 들어오지 못한다."""
+    lock = "pg_advisory_xact_lock" if undo else "pg_advisory_xact_lock_shared"
+    try:
+        await conn.execute(
+            sql.SQL("SELECT {}(hashtextextended(%s, 0))").format(sql.Identifier(lock)),
+            [f"{service}/{run_id}"],
+        )
+    except psycopg.errors.LockNotAvailable as error:
+        raise busy() from error
+    cursor = await conn.execute(
+        "SELECT 1 FROM load.undone_run WHERE service = %s AND run_id = %s", [service, run_id]
+    )
+    return await cursor.fetchone() is not None
+
+
+async def hold_table(conn: psycopg.AsyncConnection, name: str) -> Table | None:
     """표를 잠그고 읽는다. 잠그는 사이에 컬럼의 설정이 바뀌었을 수 있어 잠근 뒤에 다시 읽는다."""
     table = await read_table(conn, name)
-    if table is not None:
-        await conn.execute(LoadSql(table, [], 0).lock())
-        table = await read_table(conn, name)
     if table is None:
-        raise no_table(where)
-    return table
+        return None
+    await conn.execute(LoadSql(table, [], 0).lock())
+    return await read_table(conn, name)
 
 
 async def make_seal(
@@ -204,9 +220,9 @@ async def set_aside(conn: psycopg.AsyncConnection, batch_id: int) -> dict[str, i
 
 
 async def put(
-    conn: psycopg.AsyncConnection, steps: LoadSql, mode: Mode, filled: list[Column]
+    conn: psycopg.AsyncConnection, steps: LoadSql, mode: Mode, filled: list[Column], *, fed: bool
 ) -> None:
-    """검사를 마친 행을 업무 표에 넣는다."""
+    """검사를 마친 행을 업무 표에 넣는다. `fed`는 프로그램이 넣는 표인가다."""
     if mode == "replace":
         for statement in steps.delete_gone():
             await conn.execute(statement)
@@ -217,6 +233,8 @@ async def put(
         await conn.execute(steps.insert_new())
     for statement in steps.store_sealed():
         await conn.execute(statement)
+    if fed and mode != "append" and any(c.is_key for c in filled):
+        await conn.execute(steps.note_seen())
 
 
 async def take_back(
@@ -224,7 +242,9 @@ async def take_back(
 ) -> None:
     """이 묶음들이 표에 넣은 것을 되돌린다."""
     try:
-        table = await hold_table(conn, name, "batch_id")
+        table = await hold_table(conn, name)
+        if table is None:
+            raise no_table("batch_id")
         later = await changed_since(conn, table, batches)
         if later is not None:
             raise conflict(

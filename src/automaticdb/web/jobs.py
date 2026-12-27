@@ -274,7 +274,7 @@ REASONS: dict[Reason, tuple[str, str, str, Retry]] = {
     "keys_needed": (
         "conflict",
         "줄을 구분하는 키가 없는 표에는 덮어쓸 수 없습니다.",
-        "더하기나 통째로 바꾸기를 고르거나, 새 표로 만들면서 키를 고르세요.",
+        "더하기를 고르거나, 새 표로 만들면서 키를 고르세요.",
         "after_fix",
     ),
 }

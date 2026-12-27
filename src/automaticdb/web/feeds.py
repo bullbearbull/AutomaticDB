@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Any
 
+import psycopg
 from fastapi import APIRouter, Path, Request
 from fastapi.responses import JSONResponse
 from psycopg.rows import dict_row
@@ -16,12 +17,12 @@ from automaticdb.access.change import NO_NUL, Strict
 from automaticdb.access.job import ConfirmFeed
 from automaticdb.access.permission import DATA_LOAD, SCHEMA_APPROVE
 from automaticdb.loading.plan import FeedPlan
-from automaticdb.web.caller import LoggedIn
+from automaticdb.web.caller import LoggedIn, Person
 from automaticdb.web.envelope import ApiError, success
 from automaticdb.web.jobs import hand_over
 from automaticdb.web.pieces import Stop
 from automaticdb.web.services import services
-from automaticdb.web.staging import conflict, take_back
+from automaticdb.web.staging import conflict, hold_run, take_back
 
 router = APIRouter(prefix="/v1/feeds", tags=["프로그램 자료"])
 
@@ -36,8 +37,9 @@ class Seen(Strict):
     """화면에서 보고 넣기로 한 결과. 그 사이에 달라졌으면 받지 않는다."""
 
     stops: Annotated[list[Stop], Field(max_length=10)]
-    deleted: Annotated[int, Field(ge=0)]
     changed: Annotated[int, Field(ge=0)]
+    #: 틀렸거나 겹쳐서 빼는 행.
+    left_out: Annotated[int, Field(ge=0)]
 
 
 class Run(Strict):
@@ -67,7 +69,12 @@ async def list_feeds(request: Request, person: LoggedIn) -> JSONResponse:
                    (SELECT coalesce(jsonb_object_agg(one.key, e.name), '{}')
                     FROM jsonb_each_text(f.columns) one
                     LEFT JOIN catalog.column_entry e
-                        ON e.column_id = one.value::bigint AND e.hidden_at IS NULL) AS columns
+                        ON e.column_id = one.value::bigint AND e.hidden_at IS NULL) AS columns,
+                   -- 숨긴 컬럼에 넣던 것. 되살리면 다시 들어간다.
+                   (SELECT coalesce(jsonb_agg(one.key), '[]')
+                    FROM jsonb_each_text(f.columns) one
+                    JOIN catalog.column_entry e ON e.column_id = one.value::bigint
+                    WHERE e.hidden_at IS NOT NULL) AS hidden
             FROM load.feed f JOIN access.account a USING (account_id)
             LEFT JOIN catalog.table_entry t USING (table_id)
             -- 물을 것이 있는 자료를 앞에 둔다.
@@ -97,13 +104,9 @@ async def list_feeds(request: Request, person: LoggedIn) -> JSONResponse:
                        AS added,
                    sum((report ->> 'changed')::bigint) FILTER (WHERE status = 'loaded')::bigint
                        AS changed,
-                   sum((report ->> 'deleted')::bigint) FILTER (WHERE status = 'loaded')::bigint
-                       AS deleted,
                    -- 묻지 않고 넣었어도 빠진 것이 있으면 사람이 알아야 한다.
-                   sum((report ->> 'superseded')::bigint + (report ->> 'quarantined')::bigint
-                       + (SELECT coalesce(sum(n::bigint), 0)
-                          FROM jsonb_each_text(report -> 'rejected') one(error, n)))
-                       FILTER (WHERE status = 'loaded')::bigint AS left_out,
+                   sum((report ->> 'left_out')::bigint) FILTER (WHERE status = 'loaded')::bigint
+                       AS left_out,
                    jsonb_agg(DISTINCT report -> 'missing_columns')
                        FILTER (WHERE status = 'loaded') AS missing
             FROM (SELECT * FROM load.batch WHERE feed_id IS NOT NULL AND status <> 'open'
@@ -126,6 +129,21 @@ async def confirm(request: Request, person: LoggedIn, feed_id: Id, body: FeedPla
         limits.SCHEMA_WAIT,
     )
     return success(request.state.request_id, {"feed_id": feed_id, **made})
+
+
+@router.post("/{feed_id}/dismiss", summary="물어 둔 것을 치운다. 다시 오면 다시 묻는다")
+async def dismiss(request: Request, person: LoggedIn, feed_id: Id) -> JSONResponse:
+    person.require(DATA_LOAD)
+    person.require(SCHEMA_APPROVE)
+    async with services(request).loader.connection() as conn:
+        cursor = await conn.execute(
+            "UPDATE load.feed SET proposal = NULL, proposed_at = NULL"
+            " WHERE feed_id = %s AND proposal IS NOT NULL",
+            [feed_id],
+        )
+        if not cursor.rowcount:
+            raise conflict("물어 둔 것이 없는 자료입니다.", "목록을 다시 여세요.", "feed_id")
+    return success(request.state.request_id, {"feed_id": feed_id, "dismissed": True})
 
 
 @router.post("/pieces/{batch_id}/accept", summary="멈춘 조각을 그래도 넣기로 한다")
@@ -173,10 +191,14 @@ def _not_waiting() -> ApiError:
     return conflict("멈춰 있는 조각이 아닙니다.", "목록을 다시 여세요.", "batch_id")
 
 
-@router.post("/runs/rollback", summary="수집 하나로 넣은 것을 모두 되돌린다")
+@router.post(
+    "/runs/rollback",
+    summary="수집 하나로 넣은 것을 모두 되돌린다. 그 수집의 남은 조각도 받지 않는다",
+)
 async def roll_back_run(request: Request, person: LoggedIn, body: Run) -> JSONResponse:
     person.require(DATA_LOAD)
     async with services(request).loader.connection() as conn, conn.transaction():
+        await hold_run(conn, body.service, body.run_id, undo=True)
         cursor = await conn.execute(
             """
             SELECT t.name, array_agg(b.batch_id) FROM (
@@ -204,4 +226,21 @@ async def roll_back_run(request: Request, person: LoggedIn, body: Run) -> JSONRe
                 " rolled_back_by = %s WHERE batch_id = ANY (%s)",
                 [person.account_id, batches],
             )
+        await _close_run(conn, body, person)
     return success(request.state.request_id, {"run_id": body.run_id, "rolled_back": count})
+
+
+async def _close_run(conn: psycopg.AsyncConnection, run: Run, person: Person) -> None:
+    """아직 넣지 않은 조각과 뒤늦게 올 조각도 넣지 않는다."""
+    cursor = await conn.execute(
+        "UPDATE load.batch SET status = 'rolled_back', rolled_back_at = now(),"
+        " rolled_back_by = %s, report = '{}', accepted = NULL, plan = NULL"
+        " WHERE service = %s AND run_id = %s AND status IN ('open', 'waiting') RETURNING batch_id",
+        [person.account_id, run.service, run.run_id],
+    )
+    closed = [row[0] for row in await cursor.fetchall()]
+    await conn.execute("DELETE FROM load.part WHERE batch_id = ANY (%s)", [closed])
+    await conn.execute(
+        "INSERT INTO load.undone_run (service, run_id, undone_by) VALUES (%s, %s, %s)",
+        [run.service, run.run_id, person.account_id],
+    )

@@ -544,7 +544,8 @@ def confirm_feed(conn: psycopg.Connection, job: ConfirmFeed) -> dict[str, Any]:
     with writer(conn) as schema, _whole(schema):
         feed = schema.execute(
             # 넣는 중인 조각이 이 행을 가리키고 있어도 된다.
-            "SELECT service, dataset FROM load.feed WHERE feed_id = %s FOR NO KEY UPDATE",
+            "SELECT service, dataset, table_id, columns FROM load.feed WHERE feed_id = %s"
+            " FOR NO KEY UPDATE",
             [job.feed_id],
         ).fetchone()
         if feed is None:
@@ -557,12 +558,8 @@ def confirm_feed(conn: psycopg.Connection, job: ConfirmFeed) -> dict[str, Any]:
                 _add_column(schema, table, new)
             table_id = table.table_id
         columns = _match_columns(schema, table_id, plan)
-        # 자료의 한 부분만 바꿀 때 그 부분의 행을 찾는다. 이름의 앞이 밑줄이라 표와 겹치지 않는다.
-        schema.execute(
-            sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (_batch_id)").format(
-                sql.Identifier(f"_batch_{table_id}"), sql.Identifier("business", plan.table)
-            )
-        )
+        if feed[2] == table_id:
+            columns |= _keep_hidden(schema, feed[3], columns)
         schema.execute(
             "UPDATE load.feed SET table_id = %s, mode = %s, columns = %s, proposal = NULL,"
             " proposed_at = NULL, confirmed_by = %s, confirmed_at = now() WHERE feed_id = %s",
@@ -607,6 +604,20 @@ def _match_columns(
     if plan.mode == "upsert" and not any(key for _, _, key, _, _ in usable.values()):
         raise Refusal("keys_needed")
     return {c.name: usable[c.column][1] if c.column else None for c in plan.columns}
+
+
+def _keep_hidden(
+    schema: psycopg.Connection, before: dict[str, int | None], now: dict[str, int | None]
+) -> dict[str, int | None]:
+    """숨긴 컬럼은 화면에서 고를 수 없다. 앞에 정한 짝을 남겨 두어, 되살리면 다시 들어가게 한다."""
+    left = {name: before[name] for name, chosen in now.items() if not chosen and name in before}
+    rows = schema.execute(
+        "SELECT column_id FROM catalog.column_entry"
+        " WHERE column_id = ANY (%s) AND hidden_at IS NOT NULL",
+        [list(left.values())],
+    ).fetchall()
+    hidden = {column_id for (column_id,) in rows}
+    return {name: column_id for name, column_id in left.items() if column_id in hidden}
 
 
 def check_hide_or_drop(conn: psycopg.Connection, wanted: HideOrDrop) -> None:

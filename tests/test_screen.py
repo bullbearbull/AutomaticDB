@@ -12,12 +12,11 @@ import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
 
 import pytest
 from playwright.sync_api import CDPSession, FilePayload, Page, expect, sync_playwright
 
-from tests.conftest import Server
+from tests.conftest import KEEPER, Server, as_account
 from tests.feeding import Piece, Program
 
 BROWSER = os.environ.get("AUTOMATICDB_TEST_BROWSER")
@@ -339,7 +338,7 @@ def test_what_a_program_sends_is_settled_through_the_screen(screen: Screen) -> N
         "corp_name": {"source_column": "회사 이름"},
         "rcept_dt": {"source_column": "접수일"},
     }
-    first = Piece("filings", columns, rows, ["rcept_no"], types=types, mode="replace")
+    first = Piece("filings", columns, rows, ["rcept_no"], types=types)
     assert program.one(first)["state"] == "waiting"
     screen.button("프로그램 자료")
     row = page.get_by_role("row", name="filings")
@@ -349,7 +348,7 @@ def test_what_a_program_sends_is_settled_through_the_screen(screen: Screen) -> N
     screen.title("filings 넣을 곳 정하기")
     expect(page.get_by_label("rcept_no 키")).to_be_checked()
     expect(page.get_by_label("rcept_no 이름")).to_have_value("접수번호")
-    expect(page.get_by_label("넣는 방법")).to_have_value("replace")
+    expect(page.get_by_label("넣는 방법")).to_have_value("upsert")
     page.get_by_label("표의 이름").fill("공시")
     page.get_by_label("한 줄은 무엇인가").fill("공시 한 건")
     page.get_by_label("note 넣기").uncheck()
@@ -366,10 +365,17 @@ def test_what_a_program_sends_is_settled_through_the_screen(screen: Screen) -> N
     page.get_by_role("row", name="공시 (filings)").get_by_role("button", name="열기").click()
     expect(page.get_by_text("<b>회사 3</b>")).to_be_visible()
 
+    # 쓰지 않을 자료의 물음은 치운다.
+    program.one(Piece("companies", ["corp_code"], [("1",)], ["corp_code"]))
+    screen.button("프로그램 자료")
+    row = page.get_by_role("row", name="companies")
+    row.get_by_role("button", name="치우기").click()
+    expect(page.get_by_role("status")).to_contain_text("치웠습니다")
+    expect(page.get_by_role("heading", name="정해야 하는 자료")).to_have_count(0)
+
     # 처음 보는 컬럼이 오면 멈추고, 정하면 이어진다.
-    fields: dict[str, Any] = {"types": types, "mode": "replace"}
     wider = Piece(
-        "filings", [*columns, "market"], [(*r, "K") for r in rows], ["rcept_no"], **fields
+        "filings", [*columns, "market"], [(*r, "K") for r in rows], ["rcept_no"], types=types
     )
     assert program.one(wider)["reasons"] == ["new_columns"]
     screen.button("프로그램 자료")
@@ -387,17 +393,34 @@ def test_what_a_program_sends_is_settled_through_the_screen(screen: Screen) -> N
     answer = program.one(wider)
     assert (answer["state"], answer["report"]["changed"]) == ("loaded", 200)
 
-    # 많이 지우는 조각은 멈추고, 사람이 보고 넣기로 한다.
-    short = [*wider.rows[:5], (None, "키 없음", "20260101", None, "K")]
-    shrunk = Piece("filings", wider.columns, short, ["rcept_no"], **fields)
-    assert program.one(shrunk)["reasons"] == [
-        "too_many_wrong",
-        "too_many_deleted",
-        "wrong_and_deleted",
-    ]
+    # 숨긴 컬럼은 그대로 두면 자리가 남는다.
+    def set_hidden(when: str) -> None:
+        change = f"UPDATE catalog.column_entry SET hidden_at = {when} WHERE name = 'market'"
+        assert as_account(server, KEEPER, "schema_writer", change).returncode == 0
+
+    set_hidden("now()")
     screen.button("프로그램 자료")
-    row = page.get_by_role("row", name="195행을 지웁니다")
-    expect(row).to_contain_text("틀린 행이 5%를 넘습니다")
+    page.get_by_role("row", name="공시 (filings)").get_by_role("button", name="바꾸기").click()
+    expect(page.get_by_text("숨긴 컬럼에 넣던 것입니다")).to_have_count(1)
+    screen.button("이대로 받기")
+    expect(page.get_by_role("status")).to_contain_text("정했습니다")
+    set_hidden("NULL")
+    screen.button("프로그램 자료")
+    page.get_by_role("row", name="공시 (filings)").get_by_role("button", name="바꾸기").click()
+    expect(page.get_by_label("market 넣을 컬럼")).to_have_value("market")
+
+    # 틀린 행이 많은 조각은 멈추고, 사람이 보고 넣기로 한다.
+    some = [(r[0], "고친 이름", *r[2:]) for r in wider.rows[:5]]
+    wrong = Piece(
+        "filings",
+        wider.columns,
+        [*some, (None, "키 없음", "20260101", None, "K")],
+        ["rcept_no"],
+        types=types,
+    )
+    assert program.one(wrong)["reasons"] == ["too_many_wrong"]
+    screen.button("프로그램 자료")
+    row = page.get_by_role("row", name="틀린 행이 5%를 넘습니다")
     screen.picture("23-멈춘 조각")
     row.get_by_role("button", name="자세히").click()
     screen.title("3번 조각: filings")
@@ -407,7 +430,7 @@ def test_what_a_program_sends_is_settled_through_the_screen(screen: Screen) -> N
     screen.button("그래도 넣기")
     expect(page.get_by_role("status")).to_contain_text("넣기로 했습니다")
     expect(page.get_by_text("다시 보내면 들어갑니다")).to_have_count(2)
-    assert program.one(shrunk)["state"] == "loaded"
+    assert program.one(wrong)["state"] == "loaded"
 
     # 번호가 있으면 그 컬럼에서 정하게 한다. 번호는 지어낸 것이다.
     numbers = Piece(
@@ -415,8 +438,7 @@ def test_what_a_program_sends_is_settled_through_the_screen(screen: Screen) -> N
         columns,
         [("1", "900101-1234567", "20260102", None)],
         ["rcept_no"],
-        slice="2",
-        **fields,
+        types=types,
     )
     assert program.one(numbers)["reasons"] == ["numbers_found"]
     screen.button("프로그램 자료")
@@ -433,20 +455,19 @@ def test_what_a_program_sends_is_settled_through_the_screen(screen: Screen) -> N
 
     # 수집 하나를 통째로 되돌린다.
     # `note`는 넣지 않기로 했으니 오지 않아도 알리지 않는다.
-    program.one(
-        Piece("filings", columns, [("2", "나라", None, None)], ["rcept_no"], slice="3", **fields)
-    )
+    last = Piece("filings", columns, [("2", "나라", None, None)], ["rcept_no"], types=types)
+    assert program.one(last)["state"] == "loaded"
     screen.button("프로그램 자료")
     expect(page.get_by_text("오지 않은 컬럼: market")).to_be_visible()
-    row = page.get_by_role("row", name=shrunk.run_id)
+    row = page.get_by_role("row", name=wrong.run_id)
     row.get_by_role("button", name="되돌리기").click()
     screen.picture("25-최근의 수집")
     screen.button("정말 되돌리기")
     expect(page.get_by_role("status")).to_contain_text("1개를 되돌렸습니다")
-    expect(page.get_by_role("row", name=shrunk.run_id)).to_contain_text("되돌림 1")
+    expect(page.get_by_role("row", name=wrong.run_id)).to_contain_text("되돌림 1")
     screen.button("표")
     page.get_by_role("row", name="공시 (filings)").get_by_role("button", name="열기").click()
-    expect(page.get_by_text("<b>회사 19</b>")).to_be_visible()
+    expect(page.get_by_text("<b>회사 3</b>")).to_be_visible()
     assert screen.problems == []
 
 

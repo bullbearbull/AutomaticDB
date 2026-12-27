@@ -620,7 +620,9 @@ async def _load(
     if batch["status"] == "open" or await _lost_rows(conn, batch_id, before):
         raise conflict("검사한 행이 없습니다.", "파일을 다시 보내세요.")
     plan = LoadPlan.model_validate(batch["plan"])
-    table = await hold_table(conn, batch["table"], "table")
+    table = await hold_table(conn, batch["table"])
+    if table is None:
+        raise no_table("table")
     filled = _fill(plan, table)
     if not _still_as_checked(filled, batch["checked_as"]):
         raise conflict("검사한 뒤에 컬럼의 설정이 바뀌었습니다.", _CHECK_AGAIN)
@@ -644,7 +646,11 @@ async def _load(
     _accepted(report["stops"], accept)
     if not report["added"] + report["changed"] + report["unchanged"]:
         raise invalid("넣을 행이 없습니다.", "틀린 행을 고쳐서 다시 올리세요.")
-    await put(conn, steps, plan.mode, filled)
+    cursor = await conn.execute(
+        "SELECT EXISTS (SELECT 1 FROM load.feed WHERE table_id = %s)", [table.table_id]
+    )
+    fed = await cursor.fetchone() == (True,)
+    await put(conn, steps, plan.mode, filled, fed=fed)
     await conn.execute("DELETE FROM load.staged_row WHERE batch_id = %s", [batch_id])
     await conn.execute(
         "UPDATE load.batch SET status = 'loaded', loaded_at = now(),"

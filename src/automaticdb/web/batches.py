@@ -17,6 +17,7 @@ from automaticdb.access.change import Strict
 from automaticdb.access.permission import DATA_LOAD
 from automaticdb.loading.announcement import Announcement, Sha256, describe_shape
 from automaticdb.loading.lines import Body, Rows, UnreadableLines
+from automaticdb.loading.sealing import PartBox
 from automaticdb.web.caller import AnyCaller, Token, out_of_scope
 from automaticdb.web.envelope import ApiError, describe, note, success
 from automaticdb.web.invalid import explain
@@ -31,7 +32,7 @@ from automaticdb.web.pieces import (
     unreadable_rows,
 )
 from automaticdb.web.services import services
-from automaticdb.web.staging import busy, conflict, invalid, read_body
+from automaticdb.web.staging import busy, conflict, hold_run, invalid, read_body
 
 router = APIRouter(prefix="/v1/batches", tags=["프로그램이 넣는 자료"])
 
@@ -163,7 +164,11 @@ async def send_pieces(request: Request, sender: LoadToken) -> JSONResponse:
 async def _take_all(
     conn: psycopg.AsyncConnection, sender: Sender, body: Body, request_id: str
 ) -> tuple[list[dict[str, Any]], bool]:
-    """조각을 차례로 넣는다. 하나가 틀려도 다음 것은 이어서 한다."""
+    """조각을 차례로 넣는다. 하나가 틀려도 다음 것은 이어서 한다.
+
+    잠시 뒤에 다시 보내야 하는 것이 나오면 거기서 멈춘다. 다음 것도 그럴 때가 많고, 그동안 다른
+    프로그램이 기다린다.
+    """
     answers: list[dict[str, Any]] = []
     while True:
         try:
@@ -179,9 +184,9 @@ async def _take_all(
         if not line.startswith(b"{"):
             raise invalid("첫 줄이 조각의 알림이 아닙니다.", "행의 앞에 알림을 한 줄로 적으세요.")
         rows = Rows([body])
-        answer = await _take_one(conn, sender, line, rows, request_id)
+        answer, go_on = await _take_one(conn, sender, line, rows, request_id)
         answers.append({"index": len(answers), **answer})
-        if conn.closed:
+        if not go_on or conn.closed:
             return answers, False
         try:
             await asyncio.to_thread(rows.skip)
@@ -194,29 +199,34 @@ async def _take_all(
 
 async def _take_one(
     conn: psycopg.AsyncConnection, sender: Sender, line: bytes, rows: Rows, request_id: str
-) -> dict[str, Any]:
+) -> tuple[dict[str, Any], bool]:
+    """조각 하나의 답과, 다음 것을 이어서 해도 되는가."""
     named: dict[str, Any] = {"run_id": None, "piece_no": None}
     try:
         told = _read_announcement(line)
         named = {"run_id": told.source.run_id, "piece_no": told.source.piece_no}
-        return await take(conn, sender, told, rows)
-    except ApiError as error:
-        return {**named, "error": describe(error)}
-    except psycopg.Error as error:
+        return await take(conn, sender, told, rows), True
+    except Exception as error:
+        reason = _explain(error, request_id)
+        return {**named, "error": describe(reason)}, reason.retry != "later"
+
+
+def _explain(error: Exception, request_id: str) -> ApiError:
+    if isinstance(error, ApiError):
+        return error
+    if isinstance(error, psycopg.Error):
         known = _known_failure(error)
-        if known is None and isinstance(error, psycopg.OperationalError):
-            known = ApiError(
+        if known is not None:
+            return known
+        if isinstance(error, psycopg.OperationalError):
+            return ApiError(
                 "unavailable",
                 "DB가 답하지 않습니다.",
                 where=None,
                 what_to_do="잠시 뒤에 다시 보내세요.",
                 retry="later",
             )
-        if known is None:
-            known = _unexpected(error, request_id)
-        return {**named, "error": describe(known)}
-    except Exception as error:
-        return {**named, "error": describe(_unexpected(error, request_id))}
+    return _unexpected(error, request_id)
 
 
 def _unexpected(error: Exception, request_id: str) -> ApiError:
@@ -266,9 +276,11 @@ async def send_part(
     gzipped = _gzipped(request)
     async with _one_body:
         body = await _receive(request)
-        digest = await asyncio.to_thread(lambda: hashlib.sha256(body).digest())
-        if digest.hex() != sha256:
+        digest = await asyncio.to_thread(lambda: hashlib.sha256(body).hexdigest())
+        if digest != sha256:
             raise invalid("받은 본문의 해시가 다릅니다.", "같은 덩어리를 다시 보내세요.", "sha256")
+        box = PartBox(sender.token.part_key, batch_id, part_no)
+        body = await asyncio.to_thread(box.close, body)
         try:
             async with services(request).loader.connection() as conn, conn.transaction():
                 batch = await read_piece(conn, sender, batch_id, lock=True)
@@ -276,12 +288,12 @@ async def send_part(
                     raise _not_open()
                 await conn.execute(
                     """
-                    INSERT INTO load.part (batch_id, part_no, sha256, gzipped, body)
+                    INSERT INTO load.part (batch_id, part_no, token_id, gzipped, body)
                     VALUES (%s, %s, %s, %s, %b)
-                    ON CONFLICT (batch_id, part_no) DO UPDATE SET
-                        sha256 = excluded.sha256, gzipped = excluded.gzipped, body = excluded.body
+                    ON CONFLICT (batch_id, part_no) DO UPDATE SET token_id = excluded.token_id,
+                        gzipped = excluded.gzipped, body = excluded.body
                     """,
-                    [batch_id, part_no, digest, gzipped, body],
+                    [batch_id, part_no, sender.token.token_id, gzipped, body],
                 )
                 cursor = await conn.execute("SELECT sum(octet_length(body)) FROM load.part")
                 if ((await cursor.fetchone()) or (0,))[0] > _MOST_HELD:
@@ -293,7 +305,7 @@ async def send_part(
                         "지워집니다.",
                         retry="later",
                     )
-                answer = await answer_for(conn, batch)
+                answer = await answer_for(conn, sender, batch)
         except psycopg.Error as error:
             raise _known_failure(error) or error from error
     return _answer(request, sender, {"index": 0, **answer})
@@ -324,12 +336,16 @@ async def finish_batch(
 
         async def read_part(part_no: int) -> Body:
             cursor = await side.execute(
-                "SELECT body, gzipped FROM load.part WHERE batch_id = %s AND part_no = %s",
-                [batch_id, part_no],
+                "SELECT body, gzipped FROM load.part"
+                " WHERE batch_id = %s AND part_no = %s AND token_id = %s",
+                [batch_id, part_no, sender.token.token_id],
                 binary=True,
             )
             row = await cursor.fetchone()
-            return Body(bytes(row[0]), gzipped=row[1]) if row else Body(b"", gzipped=False)
+            if row is None:
+                return Body(b"", gzipped=False)
+            box = PartBox(sender.token.part_key, batch_id, part_no)
+            return Body(await asyncio.to_thread(box.open, row[0]), gzipped=row[1])
 
         def bodies() -> Iterator[Body]:
             for part_no in range(1, body.parts + 1):
@@ -337,9 +353,11 @@ async def finish_batch(
 
         try:
             async with conn.transaction():
+                batch = await read_piece(conn, sender, batch_id)
+                await hold_run(conn, batch["service"], batch["run_id"])
                 batch = await read_piece(conn, sender, batch_id, lock=True)
                 if batch["status"] == "open":
-                    received = (await answer_for(conn, batch))["received_parts"]
+                    received = (await answer_for(conn, sender, batch))["received_parts"]
                     if received != list(range(1, body.parts + 1)):
                         raise conflict(
                             "보냈다고 한 덩어리의 수와 받은 것이 다릅니다.",
@@ -350,7 +368,7 @@ async def finish_batch(
                     answer = await finish(conn, sender, batch, Rows(bodies()))
                 else:
                     # 답이 끊겨 다시 부른 것이다. 처음의 답을 돌려준다.
-                    answer = await answer_for(conn, batch)
+                    answer = await answer_for(conn, sender, batch)
         except psycopg.Error as error:
             raise _known_failure(error) or error from error
         await refresh_counts(conn, [answer])
@@ -360,5 +378,5 @@ async def finish_batch(
 @router.get("/{batch_id}", summary="알린 조각의 상태와 결과")
 async def read_batch(request: Request, sender: LoadToken, batch_id: BatchId) -> JSONResponse:
     async with services(request).loader.connection() as conn:
-        answer = await answer_for(conn, await read_piece(conn, sender, batch_id))
+        answer = await answer_for(conn, sender, await read_piece(conn, sender, batch_id))
     return _answer(request, sender, {"index": 0, **answer})

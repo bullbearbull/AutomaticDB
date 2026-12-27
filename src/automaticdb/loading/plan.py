@@ -20,6 +20,8 @@ BAD_TABLE = "bad_table"
 
 Sensitivity = Literal["L0", "L1", "L2", "L3"]
 Mode = Literal["append", "upsert", "replace"]
+#: 프로그램이 보내는 자료를 넣는 방법.
+FeedMode = Literal["append", "upsert"]
 
 
 def _usable(text: str) -> str:
@@ -206,7 +208,7 @@ class FeedPlan(Strict):
     new_table: NewTable | None = None
     #: 이미 있는 표에 더할 컬럼.
     add: Annotated[tuple[NewColumn, ...], Field(max_length=MOST_COLUMNS, strict=False)] = ()
-    mode: Mode
+    mode: FeedMode
     columns: Annotated[list[FeedColumn], Field(min_length=1, max_length=MOST_COLUMNS)]
 
     @model_validator(mode="after")

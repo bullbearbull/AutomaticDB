@@ -5,7 +5,6 @@
 const FEED_MODES = [
   ["append", "더하기: 새 행만 넣고, 키가 이미 있는 행은 넣지 않습니다"],
   ["upsert", "덮어쓰기: 키가 같은 행은 바꾸고, 없는 행은 더합니다"],
-  ["replace", "부분을 통째로 바꾸기: 자료의 같은 부분을 다시 보내면, 새것에 없는 행은 지웁니다"],
 ];
 const ASKS = {
   new_table: () => "처음 온 자료입니다. 넣을 표를 정하세요.",
@@ -13,8 +12,8 @@ const ASKS = {
     const names = proposal.columns.map((c) => c.name).filter((name) => !(name in known));
     return `처음 보는 컬럼이 왔습니다(${names.join(", ")}). 넣을 곳을 정하세요.`;
   },
-  missing_required: (proposal) =>
-    `비면 안 되는 컬럼이 오지 않았습니다(${proposal.missing.join(", ")}). 보내는 프로그램을 확인하세요.`,
+  missing_required: ({ missing }) =>
+    `${missing.length ? `있어야 하는 컬럼이 오지 않았습니다(${missing.join(", ")})` : "넣을 컬럼이 하나도 오지 않았습니다"}. 보내는 프로그램을 확인하세요.`,
   table_not_available: () => "넣을 표를 숨겨 두었습니다. '표'에서 되살리면 들어갑니다.",
 };
 const PIECE_STOPS = {
@@ -22,11 +21,6 @@ const PIECE_STOPS = {
     `주민등록번호나 카드번호 같은 모양이 있습니다(${report.columns.join(", ")}). 표에서 그 컬럼의 번호를 어떻게 할지 고르세요.`,
   too_many_wrong: () => "틀린 행이 5%를 넘습니다. 그 행을 빼고 넣습니다.",
   too_many_superseded: () => "키는 같은데 값이 다른 행이 5%를 넘습니다. 마지막에 나온 행만 넣습니다.",
-  too_many_deleted: (report) => `앞에 넣은 행의 20%가 넘는 ${count(report.deleted)}행을 지웁니다.`,
-  emptied: (report) => `새로 온 것이 비어 있습니다. 앞에 넣은 ${count(report.deleted)}행을 모두 지웁니다.`,
-  missing_columns: (report) => `앞에는 값이 있던 컬럼이 오지 않았습니다(${report.columns.join(", ")}).`,
-  wrong_and_deleted: (report) =>
-    `넣지 않는 행이 ${count(wrongRows(report) + report.quarantined)}개 있습니다. 앞에 넣은 행이면, 보냈는데도 지워집니다.`,
 };
 
 const feedName = (feed) => `${feed.dataset} (${feed.service})`;
@@ -52,7 +46,9 @@ async function showFeeds() {
             feedName(feed),
             feed.proposal.reasons.map((reason) => ASKS[reason](feed.proposal, feed.columns)).join(" "),
             when(feed.proposed_at),
-            person.role === "admin" ? button("정하기", () => showFeed(feed)) : "관리자가 정합니다",
+            person.role === "admin"
+              ? make("span", {}, button("정하기", () => showFeed(feed)), " ", button("치우기", () => dismissFeed(feed)))
+              : "관리자가 정합니다",
           ]),
         )
       : null,
@@ -89,9 +85,15 @@ async function showFeeds() {
   );
 }
 
+async function dismissFeed(feed) {
+  await call(`/v1/feeds/${feed.feed_id}/dismiss`, {});
+  await showFeeds();
+  tell("치웠습니다. 프로그램이 다시 보내면 다시 묻습니다.");
+}
+
 function runList(runs) {
   return grid(
-    ["수집", "자료", "조각", "더함", "바뀜", "지움", "뺀 행", "수집한 때", ""],
+    ["수집", "자료", "조각", "더함", "바뀜", "뺀 행", "수집한 때", ""],
     runs.map((run) => {
       const missing = [...new Set((run.missing || []).flat())];
       const undo = async () => {
@@ -101,7 +103,7 @@ function runList(runs) {
       };
       // 한 번 잘못 누른 것으로 되돌리지 않게 다시 묻는다.
       const ask = make("span", {}, button("되돌리기", () => ask.replaceChildren(
-        "이 수집이 넣은 것을 모두 되돌립니다. ",
+        "이 수집이 넣은 것을 모두 되돌리고, 남은 조각도 받지 않습니다. ",
         button("정말 되돌리기", undo),
         " ",
         button("그만두기", showFeeds),
@@ -122,7 +124,6 @@ function runList(runs) {
         states.filter(([n]) => n).map(([n, text]) => `${text} ${count(n)}`).join(", ") || "넣지 않음",
         count(run.added || 0),
         count(run.changed || 0),
-        count(run.deleted || 0),
         count(run.left_out || 0),
         when(run.collected_at),
         run.loaded ? ask : "",
@@ -137,8 +138,8 @@ async function showPiece(piece, feeds) {
   const path = `/v1/feeds/pieces/${piece.batch_id}`;
   const numbers = report.stops.includes("numbers_found");
   const accept = async () => {
-    const { stops, deleted, changed } = report;
-    await call(`${path}/accept`, { stops, deleted, changed });
+    const { stops, changed, left_out } = report;
+    await call(`${path}/accept`, { stops, changed, left_out });
     await showFeeds();
     tell("넣기로 했습니다. 프로그램이 다시 보내면 들어갑니다.");
   };
@@ -159,7 +160,7 @@ async function showPiece(piece, feeds) {
       "p",
       { className: "quiet" },
       "행은 저장하지 않았습니다. 넣기로 하면 프로그램이 다음에 같은 것을 다시 보낼 때 들어갑니다. " +
-        "그때 지우거나 바꾸는 행이 이보다 늘었으면 다시 멈춥니다.",
+        "그때 빼거나 바꾸는 행이 이보다 늘었으면 다시 멈춥니다.",
     ),
     make(
       "p",
@@ -308,6 +309,7 @@ function feedNew(feed, columns, save) {
 function feedInto(feed, columns, target, save) {
   const known = feed.table === target.name ? feed.columns : {};
   const usable = target.columns.filter((c) => c.name !== "row_no");
+  const hidden = feed.table === target.name ? feed.hidden : [];
   const rows = columns.map((column) => {
     const isNew = !(column.name in known);
     const guess = usable.some((c) => c.name === column.name) ? column.name : "";
@@ -356,7 +358,15 @@ function feedInto(feed, columns, target, save) {
       ["보내는 컬럼", "넣을 컬럼", "새 컬럼의 타입과 등급"],
       rows.map((row) => [
         toldColumn(row.column),
-        make("div", {}, row.into, row.isNew ? make("span", { className: "warned" }, "처음 보는 컬럼입니다") : null),
+        make(
+          "div",
+          {},
+          row.into,
+          row.isNew ? make("span", { className: "warned" }, "처음 보는 컬럼입니다") : null,
+          hidden.includes(row.column.name)
+            ? make("span", { className: "quiet" }, "숨긴 컬럼에 넣던 것입니다. 그대로 두면, 되살렸을 때 다시 들어갑니다.")
+            : null,
+        ),
         make("div", { className: "stack" }, row.type, row.level),
       ]),
     ),

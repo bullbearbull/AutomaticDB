@@ -65,6 +65,7 @@ def _known_type(text: str) -> str:
     return text
 
 
+Unused = Annotated[Any, Field(exclude=True)]
 #: 적어 두거나 화면에 보여 주는 글.
 Note = Annotated[str, Field(max_length=1000, pattern=NO_NUL), AfterValidator(_no_secret)]
 
@@ -79,9 +80,9 @@ class AnnouncedColumn(Strict):
     pii_types: Annotated[
         tuple[Annotated[str, Field(max_length=60, pattern=NO_NUL)], ...], Field(max_length=20)
     ] = ()
-    # 받되 쓰지 않는다.
-    transform: Any = None
-    evidence: Any = None
+    # 받되 쓰지 않고, 적어 두지도 않는다.
+    transform: Unused = None
+    evidence: Unused = None
 
     @property
     def kind(self) -> ColumnType:
@@ -92,7 +93,10 @@ class Quarantined(Strict):
     """보내는 쪽이 틀렸다고 미리 뺀 행."""
 
     count: Count = 0
-    by_error: Annotated[dict[str, Count], Field(max_length=50, default_factory=dict)]
+    by_error: Annotated[
+        dict[Annotated[str, Field(max_length=100, pattern=NO_NUL)], Count],
+        Field(max_length=50, default_factory=dict),
+    ]
 
 
 class AnnouncedTable(Strict):
@@ -107,10 +111,9 @@ class AnnouncedTable(Strict):
     superseded: Count = 0
     #: 다른 표와 잇는 것은 사람이 화면에서 한다.
     foreign_keys: Annotated[tuple[Any, ...], Field(max_length=0)] = ()
-    # 받되 쓰지 않는다.
-    source_name: Note | None = None
-    depends_on: Any = None
-    schema_fingerprint: Any = None
+    source_name: Unused = None
+    depends_on: Unused = None
+    schema_fingerprint: Unused = None
 
     @property
     def mode(self) -> Mode:

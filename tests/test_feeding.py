@@ -6,14 +6,17 @@ import gzip
 import hashlib
 import itertools
 import json
-from collections.abc import Callable
+import threading
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from typing import Any
 
 import pytest
 
 from automaticdb.postgres import ACCESS_ROLE, LOADER_ROLE
 from tests.conftest import KEEPER, WEB, Server, as_account
-from tests.feeding import Office, Piece, Program, moment
+from tests.feeding import Office, Piece, Program, hours_from_now, moment
 from tests.loading import Load
 
 KEYS = ("no", "corp")
@@ -44,6 +47,39 @@ def rows_of(office: Office, name: str) -> list[list[Any]]:
 def report_of(answer: dict[str, Any], *names: str) -> tuple[Any, ...]:
     assert answer["state"] == "loaded", answer
     return tuple(answer["report"][one] for one in names)
+
+
+def ask_db(office: Office, question: str) -> str:
+    """넣는 일을 맡은 DB 계정으로 바로 묻는다."""
+    answer = as_account(office.server, WEB, LOADER_ROLE, question)
+    assert answer.returncode == 0, answer.stderr
+    return answer.stdout.strip()
+
+
+@contextmanager
+def held(office: Office, table: str, until: str) -> Iterator[None]:
+    """다른 일이 표를 쓰고 있는 동안. `until`이 참이 되면 놓는다."""
+    hold = f"""
+        DO $$ BEGIN
+            LOCK TABLE business.{table} IN SHARE MODE;
+            WHILE NOT ({until}) LOOP PERFORM pg_sleep(0.05); END LOOP;
+        END $$
+    """
+    worker = threading.Thread(target=ask_db, args=(office, hold))
+    worker.start()
+    wait_for_lock(office, table, granted=True)
+    yield
+    worker.join()
+
+
+def wait_for_lock(office: Office, table: str, *, granted: bool) -> None:
+    look = (
+        f"SELECT count(*) FROM pg_locks WHERE relation = 'business.{table}'::regclass"
+        f" AND mode LIKE 'Share%' AND granted = {granted}"
+    )
+    deadline = time.monotonic() + 20
+    while ask_db(office, look) == "0":
+        assert time.monotonic() < deadline
 
 
 # 토큰
@@ -220,9 +256,12 @@ def test_pieces_can_go_into_a_table_made_from_a_file(
     office: Office, program: Program, name: str
 ) -> None:
     text = "no,corp,title\n1,A,파일\n2,A,파일\n"
+    late, new = hours_from_now(-1), hours_from_now(1)
     keys = {"no": {"is_key": True, "type": "text"}, "corp": {"is_key": True, "type": "text"}}
     Load(office.server, text, name, new=keys).run()
-    piece = Piece(name, ("id", "corp", "title"), [("1", "A", "프로그램")], ("id", "corp"))
+    columns, keys_now = ("id", "corp", "title"), ("id", "corp")
+    rows = [("1", "A", "프로그램")]
+    piece = Piece(name, columns, rows, keys_now, collected_at=new)
     assert program.one(piece)["reasons"] == ["new_table"]
     plan = {
         "table": name,
@@ -236,6 +275,7 @@ def test_pieces_can_go_into_a_table_made_from_a_file(
     feed_id = office.feed(name)["feed_id"]
     for bad, code in (
         ({**plan, "columns": plan["columns"][:1]}, "conflict"),
+        ({**plan, "mode": "replace"}, "invalid_request"),
         ({**plan, "table": "nope"}, "invalid_request"),
         (
             {**plan, "columns": [{"name": "id", "column": "nope"}, *plan["columns"][1:]]},
@@ -245,8 +285,15 @@ def test_pieces_can_go_into_a_table_made_from_a_file(
         _, answer = office.server.call(f"/v1/feeds/{feed_id}/confirm", bad)
         assert answer["error"]["code"] == code, answer
     office.confirm(name, plan)
+    # 파일을 넣기 전에 수집한 것은 파일의 행을 덮지 않는다.
+    old = Piece(name, columns, [*rows, ("3", "A", "옛것")], keys_now, collected_at=late)
+    assert report_of(program.one(old), "added", "changed", "kept_newer") == (1, 0, 1)
     assert report_of(program.one(piece), "added", "changed") == (0, 1)
-    assert rows_of(office, name) == [["1", "A", "프로그램"], ["2", "A", "파일"]]
+    assert rows_of(office, name) == [
+        ["1", "A", "프로그램"],
+        ["2", "A", "파일"],
+        ["3", "A", "옛것"],
+    ]
 
 
 def test_a_table_without_keys_cannot_be_overwritten_by_row(
@@ -259,6 +306,97 @@ def test_a_table_without_keys_cannot_be_overwritten_by_row(
     )
     assert (status, answer["error"]["code"]) == (409, "conflict")
     assert office.server.call(f"/v1/tables/{name}")[0] == 404
+
+
+def test_a_hidden_column_comes_back_with_its_place(
+    office: Office, program: Program, name: str
+) -> None:
+    office.start(program, Piece(name, COLUMNS, [("1", "A", "x")], KEYS))
+    hide = {"action": "schema.hide", "table": name, "column": "title"}
+    assert office.server.change(office.device, **hide)[0] == 200
+    wide = Piece(name, (*COLUMNS, "junk"), [("2", "A", "y", "z")], KEYS)
+    assert program.one(wide)["reasons"] == ["new_columns"]
+    feed = office.feed(name)
+    assert (feed["columns"]["title"], feed["hidden"]) == (None, ["title"])
+    chosen = {**feed["columns"], "junk": None}
+    office.confirm(
+        name,
+        {
+            "table": name,
+            "mode": "upsert",
+            "columns": [{"name": one, "column": column} for one, column in chosen.items()],
+        },
+    )
+    change = {"action": "column.restore", "table": name, "column": "title"}
+    office.server.ask("/v1/changes", change)
+    assert program.one(wide)["state"] == "loaded"
+    assert rows_of(office, name) == [["1", "A", "x"], ["2", "A", "y"]]
+
+
+def test_only_columns_that_are_not_wanted_wait(office: Office, program: Program, name: str) -> None:
+    first = Piece(name, ("a", "junk"), [("1", "j")], mode="append")
+    program.one(first)
+    plan = office.plan(name)
+    plan["new_table"]["columns"] = plan["new_table"]["columns"][:1]
+    plan["columns"][1]["column"] = None
+    office.confirm(name, plan)
+    assert program.one(first)["state"] == "loaded"
+    answer = program.one(Piece(name, ("junk",), [("j",)], mode="append"))
+    assert (answer["reasons"], answer["columns"]) == (["missing_required"], ["a"])
+
+
+def test_what_was_asked_can_be_cleared_away(office: Office, program: Program, name: str) -> None:
+    piece = Piece(name, COLUMNS, [("1", "A", "x")], KEYS)
+    program.one(piece)
+    path = f"/v1/feeds/{office.feed(name)['feed_id']}/dismiss"
+    office.server.ask(path, b"")
+    assert office.feed(name)["proposal"] is None
+    assert office.server.call(path, b"")[0] == 409
+    assert program.one(piece)["reasons"] == ["new_table"]
+    assert office.feed(name)["proposal"] is not None
+
+
+def test_too_many_unsettled_datasets_are_turned_away(new_server: Callable[[], Server]) -> None:
+    office = Office(new_server())
+    program = office.program("x")
+
+    def piece(n: int, rows: list[tuple[str]]) -> Piece:
+        return Piece(f"many_{n}", ("a",), rows, mode="append", target="x")
+
+    # 행이 없는 것은 볼 것이 없으니 적지도, 세지도 않는다.
+    for answer in program.send(*(piece(n, []) for n in range(100))):
+        assert (answer["state"], answer["batch_id"]) == ("loaded", None)
+    assert office.feeds()["feeds"] == []
+    for start in (0, 100):
+        answers = program.send(*(piece(start + n, [("1",)]) for n in range(100)))
+        assert {answer["state"] for answer in answers} == {"waiting"}
+    answer = program.one(piece(200, [("1",)]))
+    assert (answer["error"]["code"], answer["error"]["where"]) == ("conflict", "source.dataset")
+    office.server.ask(f"/v1/feeds/{office.feed('many_7')['feed_id']}/dismiss", b"")
+    assert program.one(piece(200, [("1",)]))["state"] == "waiting"
+
+
+def test_settling_a_dataset_again_while_a_piece_is_checked(
+    office: Office, program: Program, name: str
+) -> None:
+    office.start(program, Piece(name, COLUMNS, [("1", "A", "x")], KEYS))
+    other = f"{name}_other"
+    office.start(office.program(other), Piece(other, COLUMNS, [("0", "A", "x")], KEYS))
+    piece = Piece(name, COLUMNS, [("2", "A", "x")], KEYS)
+    answers: list[dict[str, Any]] = []
+    moved = f"""EXISTS (SELECT 1 FROM load.feed f JOIN catalog.table_entry t USING (table_id)
+                        WHERE f.dataset = '{name}' AND t.name = '{other}')"""
+    with held(office, name, moved):
+        sender = threading.Thread(target=lambda: answers.append(program.one(piece)))
+        sender.start()
+        wait_for_lock(office, name, granted=False)
+        columns = [{"name": c, "column": c} for c in COLUMNS]
+        office.confirm(name, {"table": other, "mode": "upsert", "columns": columns})
+        sender.join()
+    assert answers[0]["error"]["retry"] == "later"
+    assert program.one(piece)["state"] == "loaded"
+    assert [row[0] for row in rows_of(office, name)] == ["1"]
+    assert [row[0] for row in rows_of(office, other)] == ["0", "2"]
 
 
 # 넣기
@@ -287,13 +425,31 @@ def test_wrong_rows_are_counted_and_the_rest_go_in(
     piece = Piece(name, COLUMNS, rows, KEYS, types=kinds)
     answer = program.one(piece)
     assert (answer["state"], answer["reasons"]) == ("waiting", ["too_many_wrong"])
+    # 넣으면 무엇이 달라지는지는 보내는 쪽에 알리지 않는다.
+    assert answer["report"] is None
     assert program.one(piece) == answer
-    seen = {"stops": ["too_many_wrong"], "deleted": 0, "changed": 0}
+    seen = {"stops": ["too_many_wrong"], "changed": 0, "left_out": 1}
     path = f"/v1/feeds/pieces/{answer['batch_id']}"
     assert office.server.call(f"{path}/accept", {**seen, "changed": 1})[0] == 409
     office.server.ask(f"{path}/accept", seen)
     assert report_of(program.one(piece), "added") == (1,)
     assert office.server.call(f"{path}/refuse", b"")[0] == 409
+
+
+def test_a_worse_result_than_the_accepted_one_waits_again(
+    office: Office, program: Program, name: str
+) -> None:
+    office.start(program, Piece(name, COLUMNS, [("0", "A", "1")], KEYS))
+    rows = [(None if n < 2 else str(n), "B", f"글 {n}") for n in range(20)]
+    piece = Piece(name, COLUMNS, rows, KEYS)
+    path = f"/v1/feeds/pieces/{program.one(piece)['batch_id']}/accept"
+    office.server.ask(path, {"stops": ["too_many_wrong"], "changed": 0, "left_out": 2})
+    change = {"action": "column.type", "table": name, "column": "title", "type": "bigint"}
+    office.server.ask("/v1/changes", change)
+    # 이제는 모든 행이 틀린다.
+    assert program.one(piece)["reasons"] == ["too_many_wrong"]
+    office.server.ask(path, {"stops": ["too_many_wrong"], "changed": 0, "left_out": 20})
+    assert report_of(program.one(piece), "added") == (0,)
 
 
 def test_rows_the_sender_left_out_are_counted_too(
@@ -303,9 +459,27 @@ def test_rows_the_sender_left_out_are_counted_too(
     told = {"rows_read": 10, "quarantined": {"count": 9, "by_error": {"misaligned_row": 9}}}
     piece = Piece(name, COLUMNS, [("2", "A", "x")], KEYS, table=told)
     answer = program.one(piece)
-    assert (answer["reasons"], answer["report"]["quarantined"]) == (["too_many_wrong"], 9)
+    assert answer["reasons"] == ["too_many_wrong"]
+    (shown,) = [w for w in office.feeds()["waiting"] if w["batch_id"] == answer["batch_id"]]
+    assert (shown["report"]["quarantined"], shown["report"]["left_out"]) == (9, 9)
     office.server.ask(f"/v1/feeds/pieces/{answer['batch_id']}/refuse", b"")
-    assert program.one(piece)["state"] == "refused"
+    answer = program.one(piece)
+    assert (answer["state"], answer["report"]) == ("refused", None)
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_a_piece_whose_rows_were_all_left_out_waits(
+    office: Office, program: Program, name: str, known: bool
+) -> None:
+    if known:
+        office.start(program, Piece(name, COLUMNS, [("1", "A", "x")], KEYS))
+    piece = Piece(name, COLUMNS, [], KEYS, table={"rows_read": 9, "quarantined": {"count": 9}})
+    assert program.one(piece)["reasons"] == ["too_many_wrong"]
+    answer = open_split(program, piece)
+    assert (answer["state"], answer["reasons"]) == ("waiting", ["too_many_wrong"])
+    path = f"/v1/feeds/pieces/{answer['batch_id']}/accept"
+    office.server.ask(path, {"stops": ["too_many_wrong"], "changed": 0, "left_out": 9})
+    assert report_of(program.one(piece), "quarantined") == (9,)
 
 
 def test_a_later_row_is_not_overwritten_by_an_earlier_one(
@@ -318,56 +492,98 @@ def test_a_later_row_is_not_overwritten_by_an_earlier_one(
     early = Piece(name, COLUMNS, rows, KEYS, slice="c", collected_at=moment(5))
     assert report_of(program.one(early), "added", "changed", "kept_newer") == (1, 1, 1)
     assert rows_of(office, name) == [["0", "A", "y"], ["1", "A", "새것"], ["2", "A", "옛것"]]
-    # 같은 부분의 더 옛것은 넣지 않는다.
+    # 자료의 같은 부분이라고 적었어도, 행마다 따로 본다.
     old = Piece(name, COLUMNS, [("3", "A", "x")], KEYS, slice="c", collected_at=moment(4))
-    assert program.one(old)["state"] == "outdated"
-    assert program.one(old)["state"] == "outdated"
+    assert report_of(program.one(old), "added") == (1,)
 
 
-def test_replacing_touches_only_the_same_slice(office: Office, program: Program, name: str) -> None:
-    def piece(slice_: str, *rows: tuple[str, str]) -> Piece:
-        return Piece(name, ("a", "b"), rows, mode="replace", slice=slice_)
+def test_a_value_a_later_piece_saw_is_not_overwritten(
+    office: Office, program: Program, name: str
+) -> None:
+    def piece(minute: int, title: str) -> Piece:
+        return Piece(name, COLUMNS, [("1", "A", title)], KEYS, collected_at=moment(minute))
 
-    def now() -> list[list[Any]]:
-        return sorted(office.server.rows(table=name, select=["a", "b"]))
-
-    office.start(program, piece("x", ("1", "x"), ("1", "x"), ("2", "x")))
-    program.one(piece("y", ("1", "x")))
-    answer = program.one(piece("x", ("1", "x"), ("3", "x")))
-    assert report_of(answer, "added", "unchanged", "deleted") == (1, 1, 2)
-    assert now() == [["1", "x"], ["1", "x"], ["3", "x"]]
-    # 되돌리면 앞의 판이 그대로 돌아온다.
-    office.server.ask(f"/v1/loads/{answer['batch_id']}/rollback", b"")
-    assert now() == [["1", "x"], ["1", "x"], ["1", "x"], ["2", "x"]]
-    # 비운 판은 사람이 본 뒤에만 넣는다.
-    empty = piece("x")
-    answer = program.one(empty)
-    assert (answer["reasons"], answer["report"]["deleted"]) == (["emptied"], 3)
-    seen = {"stops": ["emptied"], "deleted": 3, "changed": 0}
-    office.server.ask(f"/v1/feeds/pieces/{answer['batch_id']}/accept", seen)
-    assert report_of(program.one(empty), "deleted") == (3,)
-    assert now() == [["1", "x"]]
+    office.start(program, piece(1, "새것"))
+    seen = program.one(piece(9, "새것"))
+    assert report_of(seen, "unchanged") == (1,)
+    assert report_of(program.one(piece(5, "옛것")), "changed", "kept_newer") == (0, 1)
+    # 그대로라고 본 것이 뒤로 가지 않는다.
+    assert report_of(program.one(piece(6, "새것")), "unchanged", "kept_newer") == (1, 0)
+    assert report_of(program.one(piece(8, "옛것")), "kept_newer") == (1,)
+    assert rows_of(office, name) == [["1", "A", "새것"]]
+    assert report_of(program.one(piece(10, "더 새것")), "changed") == (1,)
 
 
-def test_a_shrunken_replacement_waits(office: Office, program: Program, name: str) -> None:
-    def piece(count: int, columns: tuple[str, ...] = ("a", "b")) -> Piece:
-        rows = [(str(n), "v")[: len(columns)] for n in range(count)]
-        return Piece(name, columns, rows, mode="replace")
+def test_a_file_a_person_loaded_counts_as_later(
+    office: Office, program: Program, name: str
+) -> None:
+    rows = [("1", "A", "x"), ("2", "A", "x")]
+    office.start(program, Piece(name, COLUMNS, rows, KEYS, collected_at=hours_from_now(-9)))
+    # 하나는 고치고 하나는 그대로 둔다.
+    Load(office.server, "no,corp,title\n1,A,고침\n2,A,x\n", name, mode="upsert").run()
+    old = [("1", "A", "옛것"), ("2", "A", "옛것")]
+    late = Piece(name, COLUMNS, old, KEYS, collected_at=hours_from_now(-1))
+    assert report_of(program.one(late), "changed", "kept_newer") == (0, 2)
+    assert rows_of(office, name) == [["1", "A", "고침"], ["2", "A", "x"]]
 
-    office.start(program, piece(400))
-    answer = program.one(piece(250))
-    assert (answer["reasons"], answer["report"]["deleted"]) == (["too_many_deleted"], 150)
-    answer = program.one(piece(400, ("a",)))
-    assert "missing_columns" in answer["reasons"]
-    assert answer["columns"] == ["b"]
-    assert report_of(program.one(piece(350)), "deleted") == (50,)
+
+def test_an_older_original_does_not_replace_a_later_one(
+    office: Office, program: Program, name: str
+) -> None:
+    def piece(minute: int, number: str) -> Piece:
+        return Piece(name, ("no", "title"), [("1", number)], ("no",), collected_at=moment(minute))
+
+    first = piece(1, "900101-1234567")
+    program.one(first)
+    plan = office.plan(name)
+    plan["new_table"]["subject"] = {"answer": "no_column"}
+    plan["new_table"]["columns"][1] |= {"replacement": "resident", "sensitivity": "L3"}
+    office.confirm(name, plan)
+    program.one(first)
+    program.one(piece(9, "910202-2345678"))
+    # 가린 글은 같아도 원래 값이 다르다.
+    assert report_of(program.one(piece(5, "920303-1456789")), "unchanged") == (1,)
+    status, answer = office.server.change(
+        office.device, action="number.reveal", table=name, column="title", rows=[["1"]]
+    )
+    assert (status, answer["data"]["values"]) == (200, ["910202-2345678"])
+
+
+def test_an_accepted_piece_goes_in_after_the_rest_of_its_run(
+    office: Office, program: Program, name: str
+) -> None:
+    office.start(program, Piece(name, COLUMNS, [("0", "A", "x")], KEYS))
+    at = hours_from_now(-1)
+    rows = [("1", "A", "x"), (None, "A", "x")]
+    first = Piece(name, COLUMNS, rows, KEYS, run_id=f"{name}_run", collected_at=at)
+    second = Piece(
+        name, COLUMNS, [("2", "A", "x")], KEYS, run_id=f"{name}_run", piece_no=2, collected_at=at
+    )
+    answers = program.send(first, second)
+    assert [answer["state"] for answer in answers] == ["waiting", "loaded"]
+    path = f"/v1/feeds/pieces/{answers[0]['batch_id']}/accept"
+    office.server.ask(path, {"stops": ["too_many_wrong"], "changed": 0, "left_out": 1})
+    assert report_of(program.one(first), "added") == (1,)
+
+
+def test_a_program_cannot_replace_yet(office: Office, program: Program, name: str) -> None:
+    for rows in ([("1", "A", "x")], []):
+        answer = program.one(Piece(name, COLUMNS, rows, KEYS, "replace"))
+        assert answer["error"]["code"] == "invalid_request"
+        assert answer["error"]["where"] == "tables[0].increment_mode"
+    assert name not in [feed["dataset"] for feed in office.feeds()["feeds"]]
 
 
 def test_an_empty_piece_is_done_at_once(office: Office, program: Program, name: str) -> None:
     piece = Piece(name, (), [])
-    assert report_of(program.one(piece), "row_count", "added") == (0, 0)
+    answer = program.one(piece)
+    assert report_of(answer, "row_count", "added") == (0, 0)
+    assert answer["batch_id"] is None
+    assert program.one(piece) == open_split(program, piece) | {"index": 0} == answer
     office.start(program, Piece(name, COLUMNS, [("1", "A", "x")], KEYS))
-    assert report_of(program.one(Piece(name, (), [])), "deleted") == (0,)
+    answer = program.one(Piece(name, (), []))
+    assert report_of(answer, "deleted") == (0,)
+    assert answer["batch_id"] is not None
     assert len(rows_of(office, name)) == 1
 
 
@@ -379,7 +595,7 @@ def test_identity_numbers_wait_for_an_answer(office: Office, program: Program, n
     assert (answer["reasons"], answer["columns"]) == (["numbers_found"], ["title"])
     assert program.one(piece) == answer
     path = f"/v1/feeds/pieces/{answer['batch_id']}/accept"
-    seen = {"stops": ["numbers_found"], "deleted": 0, "changed": 0}
+    seen = {"stops": ["numbers_found"], "changed": 0, "left_out": 0}
     assert office.server.call(path, seen)[0] == 409
     subject = {"action": "table.subject", "table": name, "subject": {"answer": "no_column"}}
     office.server.ask("/v1/changes", subject)
@@ -402,6 +618,65 @@ def test_a_whole_run_is_rolled_back_together(office: Office, program: Program, n
     assert rows_of(office, name) == [["1", "A", "x"], ["2", "A", "x"]]
     assert [a["state"] for a in program.send(*pieces)] == ["rolled_back", "rolled_back"]
     assert office.server.call("/v1/feeds/runs/rollback", body)[0] == 409
+
+
+def test_the_rest_of_a_rolled_back_run_stays_out(
+    office: Office, program: Program, name: str
+) -> None:
+    office.start(program, Piece(name, COLUMNS, [("0", "A", "x")], KEYS))
+    run = f"{name}_run"
+    rows: list[list[tuple[str | None, ...]]] = [
+        [("1", "A", "x")],
+        [("2", "A", "x"), (None, "A", "x")],
+        [("3", "A", "x")],
+        [("4", "A", "x")],
+    ]
+    loaded, stopped, split, unsent = (
+        Piece(name, COLUMNS, some, KEYS, run_id=run, piece_no=n + 1) for n, some in enumerate(rows)
+    )
+    assert [a["state"] for a in program.send(loaded, stopped)] == ["loaded", "waiting"]
+    batch_id = open_split(program, split)["batch_id"]
+    assert send_part(program, batch_id, 1, split.lines) == 200
+    body = {"service": "collector", "run_id": run}
+    assert office.server.ask("/v1/feeds/runs/rollback", body)["rolled_back"] == 1
+    answers = program.send(loaded, stopped, split, unsent)
+    assert [a["state"] for a in answers] == ["rolled_back"] * 4
+    assert [a["batch_id"] is None for a in answers] == [False, False, False, True]
+    assert [a["report"] is None for a in answers] == [False, True, True, True]
+    status, answer = program.call(f"/v1/batches/{batch_id}/finish", {"parts": 1})
+    assert (status, answer["data"]["state"]) == (200, "rolled_back")
+    assert ask_db(office, f"SELECT count(*) FROM load.part WHERE batch_id = {batch_id}") == "0"
+    assert open_split(program, unsent)["state"] == "rolled_back"
+    assert [row[0] for row in rows_of(office, name)] == ["0"]
+
+
+def test_what_an_older_piece_left_alone_is_not_lost(
+    office: Office, program: Program, name: str
+) -> None:
+    office.start(program, Piece(name, COLUMNS, [("0", "A", "x")], KEYS, collected_at=moment(1)))
+    run = f"{name}_run"
+    wrong = [("1", "A", "틀린 값")]
+    program.one(Piece(name, COLUMNS, wrong, KEYS, run_id=run, collected_at=moment(9)))
+    old = Piece(name, COLUMNS, [("1", "A", "맞는 값")], KEYS, collected_at=moment(5))
+    assert report_of(program.one(old), "kept_newer") == (1,)
+    # 되돌리면 늦게 온 것의 행도 표에 없게 되므로, 그것부터 되돌리게 한다.
+    status, answer = office.server.call(
+        "/v1/feeds/runs/rollback", {"service": "collector", "run_id": run}
+    )
+    assert (status, answer["error"]["code"]) == (409, "conflict")
+
+
+def test_a_replacing_file_is_not_undone_over_newer_rows(
+    office: Office, program: Program, name: str
+) -> None:
+    rows = [("1", "A", "x"), ("2", "A", "x")]
+    office.start(program, Piece(name, COLUMNS, rows, KEYS))
+    file = Load(office.server, "no,corp,title\n1,A,x\n", name, mode="replace")
+    file.run("too_many_deleted")
+    again = Piece(name, COLUMNS, [("2", "A", "y")], KEYS, collected_at=hours_from_now(1))
+    assert report_of(program.one(again), "added") == (1,)
+    assert office.server.call(f"/v1/loads/{file.batch_id}/rollback", b"")[0] == 409
+    assert rows_of(office, name) == [["1", "A", "x"], ["2", "A", "y"]]
 
 
 def test_a_run_that_a_later_piece_built_on_is_not_rolled_back(
@@ -488,6 +763,18 @@ def test_more_than_a_hundred_pieces_are_left_for_later(
     assert [note["code"] for note in answer["notes"]] == ["too_many_pieces"]
 
 
+def test_a_busy_table_is_waited_for_once(office: Office, program: Program, name: str) -> None:
+    office.start(program, Piece(name, COLUMNS, [("0", "A", "x")], KEYS))
+    pieces = [Piece(name, COLUMNS, [(str(n), "A", "x")], KEYS, slice=str(n)) for n in (1, 2, 3)]
+    free = f"(SELECT proposed_at IS NOT NULL FROM load.feed WHERE dataset = '{name}')"
+    with held(office, name, free):
+        (answer,) = program.send(*pieces)
+        ask_db(office, f"UPDATE load.feed SET proposed_at = now() WHERE dataset = '{name}'")
+    assert (answer["index"], answer["error"]["retry"]) == (0, "later")
+    # 답에 없는 것까지 그대로 다시 보내면 된다.
+    assert [a["state"] for a in program.send(*pieces)] == ["loaded"] * 3
+
+
 # 나눠 보내기
 
 
@@ -529,8 +816,40 @@ def test_a_big_piece_is_sent_in_parts(office: Office, program: Program, name: st
     assert program.call(path)[1]["data"] == answer["data"]
     assert open_split(program, piece) == answer["data"]
     assert send_part(program, batch_id, 1, parts[0]) == 409
-    left = as_account(office.server, WEB, LOADER_ROLE, "SELECT count(*) FROM load.part")
-    assert left.stdout.strip() == "0", left.stderr
+    assert ask_db(office, f"SELECT count(*) FROM load.part WHERE batch_id = {batch_id}") == "0"
+
+
+def test_a_stored_part_opens_only_with_the_token_that_sent_it(
+    office: Office, program: Program, name: str
+) -> None:
+    office.start(program, Piece(name, COLUMNS, [("0", "A", "x")], KEYS))
+    piece = Piece(name, COLUMNS, [("1", "A", "알아볼 수 있는 글 marker")], KEYS)
+    batch_id = open_split(program, piece)["batch_id"]
+    assert send_part(program, batch_id, 1, piece.lines) == 200
+    parts = f"SELECT count(*) FROM load.part WHERE batch_id = {batch_id}"
+    assert ask_db(office, parts) == "1"
+    assert ask_db(office, f"{parts} AND position('marker'::bytea IN body) > 0") == "0"
+    # 다른 토큰으로 이으려면 덩어리를 다시 보내야 한다.
+    other = office.program(name)
+    path = f"/v1/batches/{batch_id}"
+    assert other.call(path)[1]["data"]["received_parts"] == []
+    assert other.call(f"{path}/finish", {"parts": 1})[0] == 409
+    assert program.call(path)[1]["data"]["received_parts"] == [1]
+    assert send_part(other, batch_id, 1, piece.lines) == 200
+    assert other.call(f"{path}/finish", {"parts": 1})[1]["data"]["state"] == "loaded"
+
+
+def test_fields_nobody_uses_are_not_kept(office: Office, program: Program, name: str) -> None:
+    office.start(program, Piece(name, COLUMNS, [("0", "A", "x")], KEYS))
+    odd = {"evidence": "a\u0000b", "transform": {"\u0000": 1}}
+    piece = Piece(name, COLUMNS, [("1", "A", "x")], KEYS, types={"title": odd})
+    batch_id = open_split(program, piece)["batch_id"]
+    assert send_part(program, batch_id, 1, piece.lines) == 200
+    status, answer = program.call(f"/v1/batches/{batch_id}/finish", {"parts": 1})
+    assert (status, answer["data"]["state"]) == (200, "loaded")
+    named = {"quarantined": {"count": 1, "by_error": {"\u0000": 1}}}
+    answer = program.one(Piece(name, COLUMNS, [("2", "A", "x")], KEYS, table=named))
+    assert answer["error"]["code"] == "invalid_request"
 
 
 def test_a_split_piece_waits_before_its_rows_are_sent(
@@ -552,7 +871,7 @@ def test_a_split_piece_waits_before_its_rows_are_sent(
 
 
 def test_another_program_cannot_see_a_piece(office: Office, program: Program, name: str) -> None:
-    answer = program.one(Piece(name, (), []))
+    answer = office.start(program, Piece(name, COLUMNS, [("1", "A", "x")], KEYS))
     path = f"/v1/batches/{answer['batch_id']}"
     assert program.call(path)[0] == 200
     other = office.program("elsewhere")
