@@ -579,7 +579,8 @@ def confirm_feed(conn: psycopg.Connection, job: ConfirmFeed) -> dict[str, Any]:
         if feed[2] is not None and feed[2] != table_id:
             _drop_group_index(schema, feed[2])
         schema.execute(
-            "UPDATE load.feed SET table_id = %s, mode = %s, group_by = %s, columns = %s,"
+            "UPDATE load.feed SET table_id = %s, mode = %s, group_by = %s, renewed = %s,"
+            " columns = %s,"
             " sent = CASE WHEN proposal IS NULL THEN sent ELSE jsonb_build_object("
             "'mode', proposal -> 'mode', 'keys', proposal -> 'keys') END,"
             " proposal = NULL, proposed_at = NULL, confirmed_by = %s, confirmed_at = now()"
@@ -588,6 +589,7 @@ def confirm_feed(conn: psycopg.Connection, job: ConfirmFeed) -> dict[str, Any]:
                 table_id,
                 plan.mode,
                 list(plan.group_by),
+                list(plan.renewed),
                 Jsonb(columns),
                 job.account_id,
                 job.feed_id,
@@ -598,6 +600,7 @@ def confirm_feed(conn: psycopg.Connection, job: ConfirmFeed) -> dict[str, Any]:
             "dataset": feed[1],
             "mode": plan.mode,
             "group_by": list(plan.group_by),
+            "renewed": list(plan.renewed),
             "new_table": plan.new_table is not None,
             "added": [c.name for c in plan.add],
             "columns": {c.name: c.column for c in plan.columns},

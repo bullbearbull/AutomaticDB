@@ -446,8 +446,11 @@ def test_what_a_program_sends_is_settled_through_the_screen(screen: Screen) -> N
     row = page.get_by_role("row", name="주민등록번호나 카드번호")
     row.get_by_role("button", name="자세히").click()
     expect(page.get_by_role("button", name="그래도 넣기")).to_have_count(0)
-    screen.button("corp_name 컬럼 열기")
-    screen.title("공시의 회사 이름")
+    screen.button("번호를 어떻게 할지 고르기")
+    screen.title("filings 넣을 곳 정하기")
+    expect(page.get_by_text("주민등록번호나 카드번호 같은 모양이 있습니다")).to_have_count(1)
+    screen.button("이대로 받기")
+    expect(page.get_by_role("status")).to_contain_text("'corp_name' 컬럼에 번호 모양이 있습니다")
     screen.button("프로그램 자료")
     page.get_by_role("row", name="주민등록번호나 카드번호").get_by_role("button").click()
     screen.button("받지 않기")
@@ -542,6 +545,77 @@ def test_groups_are_replaced_through_the_screen(screen: Screen) -> None:
     expect(page.get_by_role("status")).to_contain_text("1개를 되돌렸습니다")
     left = as_account(server, WEB, LOADER_ROLE, "SELECT count(*) FROM business.deals")
     assert left.stdout.strip() == "300"
+    assert screen.problems == []
+
+
+def test_choices_that_keep_data_coming_are_made_at_once(screen: Screen) -> None:
+    page, server = screen.page, screen.server
+    second_device(screen, start(screen))
+    screen.button("토큰")
+    page.get_by_label("이름", exact=True).fill("재무 수집")
+    page.get_by_label("쓰임").select_option("넣기 전용")
+    page.get_by_label("프로그램이 부르는 표의 이름").fill("accounts")
+    screen.button("발급")
+    program = Program(server, {"Authorization": f"Bearer {page.locator('#token').inner_text()}"})
+    columns = ("firm", "receipt", "name", "amount", "before")
+
+    def accounts(receipt: str, before: str = "") -> Piece:
+        # 앞의 여섯 자리가 생일이 되는 열세 자리 금액이다.
+        amounts = ["9001011234567", *map(str, range(299))]
+        rows = [("1", receipt, f"계정 {n}", a, before or a) for n, a in enumerate(amounts)]
+        return Piece("accounts", columns, rows, ("firm",), "replace")
+
+    # 금액은 그런 번호가 아니라고, 표를 만들 때 함께 정한다.
+    first = accounts("r1", "0")
+    assert program.one(first)["reasons"] == ["new_table"]
+    screen.button("프로그램 자료")
+    page.get_by_role("row", name="accounts").get_by_role("button", name="정하기").click()
+    page.get_by_label("amount 번호").select_option("그런 번호가 아님")
+    page.get_by_label("name 번호").select_option("주민등록번호 가리기")
+    expect(page.get_by_label("name 타입")).to_be_disabled()
+    expect(page.get_by_label("name 등급")).to_have_value("L3")
+    page.get_by_label("name 번호").select_option("아직 답하지 않음")
+    page.get_by_label("name 등급").select_option("해당 없음")
+    expect(page.get_by_label("firm 번호").locator("option")).to_have_count(2)
+    expect(page.get_by_label("receipt 새로 낼 때마다 달라짐")).not_to_be_checked()
+    expect(page.get_by_label("firm 새로 낼 때마다 달라짐")).to_be_hidden()
+    page.get_by_label("표의 이름").fill("재무제표")
+    page.get_by_label("한 줄은 무엇인가").fill("계정 하나")
+    page.get_by_label("누구의 정보인가").select_option("사람의 정보가 없음")
+    screen.picture("28-번호와 달라지는 컬럼 정하기")
+    screen.button("표를 만들고 받기")
+    expect(page.get_by_role("status")).to_contain_text("정했습니다")
+    assert program.one(first)["state"] == "loaded"
+
+    # 답하지 않은 컬럼에서 나오면, 멈춘 조각에서 바로 정한다.
+    assert program.one(accounts("r1"))["columns"] == ["before"]
+    screen.button("프로그램 자료")
+    page.get_by_role("row", name="주민등록번호나 카드번호").get_by_role("button").click()
+    screen.button("번호를 어떻게 할지 고르기")
+    expect(page.get_by_label("amount 번호")).to_be_hidden()
+    page.get_by_label("before 번호").select_option("그런 번호가 아님")
+    screen.button("이대로 받기")
+    expect(page.get_by_role("status")).to_contain_text("정했습니다")
+
+    # 접수번호만 달라진 것은 찾아 권한다. 정하면 다음부터 묻지 않는다.
+    again = accounts("r2", "0")
+    assert program.one(again)["reasons"] == ["too_many_deleted"]
+    screen.button("프로그램 자료")
+    row = page.get_by_role("row", name="컬럼(receipt)을 빼고 보면 0행만 없어지거나 바뀝니다")
+    row.get_by_role("button", name="자세히").click()
+    screen.picture("29-접수번호만 달라진 조각")
+    screen.button("달라져도 묻지 않을 컬럼 정하기")
+    expect(page.get_by_label("receipt 새로 낼 때마다 달라짐")).to_be_checked()
+    expect(page.get_by_label("name 새로 낼 때마다 달라짐")).not_to_be_checked()
+    screen.picture("30-달라지는 컬럼 정하기")
+    screen.button("이대로 받기")
+    expect(page.get_by_role("status")).to_contain_text("정했습니다")
+    for piece in (again, accounts("r3", "0")):
+        assert program.one(piece)["report"]["deleted"] == 300
+    # 정한 것은 다시 열어도 남아 있다.
+    screen.button("프로그램 자료")
+    page.get_by_role("row", name="재무제표 (accounts)").get_by_role("button", name="바꾸기").click()
+    expect(page.get_by_label("receipt 새로 낼 때마다 달라짐")).to_be_checked()
     assert screen.problems == []
 
 

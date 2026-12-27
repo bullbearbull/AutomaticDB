@@ -66,7 +66,8 @@ async def list_feeds(request: Request, person: LoggedIn) -> JSONResponse:
             """
             SELECT f.feed_id, f.service, f.dataset, f.target, a.name AS by, f.created_at,
                    t.name AS table, t.label AS table_label, t.hidden_at IS NOT NULL AS table_hidden,
-                   f.mode, f.group_by, f.sent, f.confirmed_at, f.proposal, f.proposed_at,
+                   f.mode, f.group_by, f.renewed, f.sent, f.confirmed_at,
+                   f.proposal, f.proposed_at,
                    (SELECT coalesce(jsonb_object_agg(one.key, e.name), '{}')
                     FROM jsonb_each_text(f.columns) one
                     LEFT JOIN catalog.column_entry e

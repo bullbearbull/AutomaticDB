@@ -209,6 +209,8 @@ class FeedPlan(Strict):
     mode: Mode
     #: 통째로 바꿀 때 묶음을 가르는 컬럼. 보내는 쪽이 부르는 이름이다.
     group_by: Annotated[tuple[Name, ...], Field(max_length=32, strict=False)] = ()
+    #: 새로 낼 때마다 모든 행에서 달라지는 컬럼. 없어지는 행을 셀 때 보지 않는다.
+    renewed: Annotated[tuple[Name, ...], Field(max_length=MOST_COLUMNS, strict=False)] = ()
     columns: Annotated[list[FeedColumn], Field(min_length=1, max_length=MOST_COLUMNS)]
 
     @model_validator(mode="after")
@@ -226,8 +228,16 @@ class FeedPlan(Strict):
             raise bad_table("더하는 컬럼마다 넣을 것을 고르세요.")
         if (self.mode == "replace") != bool(self.group_by):
             raise bad_table("묶음을 가르는 컬럼은 통째로 바꿀 때만, 하나 이상 적습니다.")
-        if not set(self.group_by) <= {c.name for c in self.columns if c.column is not None}:
+        taken = {c.name for c in self.columns if c.column is not None}
+        if not set(self.group_by) <= taken:
             raise bad_table("묶음을 가르는 컬럼은 모두 넣어야 합니다.")
+        if self.renewed and (
+            self.mode != "replace" or not set(self.renewed) <= taken - set(self.group_by)
+        ):
+            raise bad_table(
+                "새로 낼 때마다 달라지는 컬럼은 통째로 바꿀 때만, 넣는 컬럼에서 고릅니다."
+                " 묶음을 가르는 컬럼은 고를 수 없습니다."
+            )
         if self.new_table is not None:
             made = {c.name: c for c in self.new_table.columns}
             if self.add or self.new_table.name != self.table or set(places) != set(made):

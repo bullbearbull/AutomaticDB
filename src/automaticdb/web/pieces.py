@@ -104,6 +104,8 @@ class _Feed:
     mode: Mode | None
     #: 통째로 바꿀 때 묶음을 가르는 컬럼. 보내는 쪽이 부르는 이름이다.
     group_by: frozenset[str]
+    #: 새로 낼 때마다 달라져, 없어지는 행을 셀 때 보지 않는 컬럼. 보내는 쪽이 부르는 이름이다.
+    renewed: frozenset[str]
     #: 보내는 쪽이 부르는 이름마다 넣을 컬럼의 번호. 넣지 않기로 했으면 None.
     columns: dict[str, int | None]
     #: 확정할 때 보내는 쪽이 알린 방법. 사람이 고른 것과 다를 수 있다.
@@ -334,8 +336,8 @@ async def _find_feed(conn: psycopg.AsyncConnection, told: Announcement) -> _Feed
     """이 조각이 속한 자료. 처음 온 것이면 None."""
     cursor = await conn.execute(
         """
-        SELECT f.feed_id, t.table_id, t.name, f.mode, f.group_by, f.columns, f.sent ->> 'mode',
-               f.confirmed_at, f.proposal
+        SELECT f.feed_id, t.table_id, t.name, f.mode, f.group_by, f.renewed, f.columns,
+               f.sent ->> 'mode', f.confirmed_at, f.proposal
         FROM load.feed f LEFT JOIN catalog.table_entry t USING (table_id)
         WHERE f.service = %s AND f.dataset = %s AND f.target = %s
         """,
@@ -344,13 +346,14 @@ async def _find_feed(conn: psycopg.AsyncConnection, told: Announcement) -> _Feed
     row = await cursor.fetchone()
     if row is None:
         return None
-    feed_id, table_id, table, mode, group_by, columns, sent, confirmed_at, proposal = row
+    feed_id, table_id, table, mode, group_by, renewed, columns, sent, confirmed_at, proposal = row
     return _Feed(
         feed_id,
         table_id,
         table,
         mode,
         frozenset(group_by),
+        frozenset(renewed),
         columns,
         sent,
         _as_text(confirmed_at),
@@ -777,10 +780,20 @@ async def _examine_groups(
         return report
 
     stops = report["stops"]
+    chosen = {feed.columns.get(name) for name in feed.renewed}
+    renewed = [c for c in table.columns if c.column_id in chosen]
     # 묶음을 여럿 보냈으면 하나가 거의 비어도 모두 합친 비율은 작다.
     if thinned or report["deleted"] > max(there * GONE_SHARE, _FEW_GONE):
-        stops.append("too_many_deleted")
+        found = await _look_for_vanished(conn, steps, table, renewed, there)
+        if found is not None:
+            stops.append("too_many_deleted")
+            guess, report["vanished"] = found
+            report["renewed"] = [feed.name_of(c) for c in guess]
     absent = [c for c in table.columns if not c.generated and c not in fit.filled]
+    # 원본이 더는 주지 않는 컬럼을 빈 값으로 채워 보내는 프로그램이 있다.
+    asked = [c for c in fit.filled if c not in renewed]
+    came = await read_counts(conn, steps.count_new_values(asked))
+    absent += [c for c, count in zip(asked, came, strict=True) if not count]
     hidden = await hidden_columns(conn, table)
     names = [c.name for c in absent] + hidden
     if names:
@@ -794,6 +807,9 @@ async def _examine_groups(
                 feed.name_of(c) for c in absent if c.name in lost and c.column_id in known
             ]
             report["lost"] = [c.label for c in absent if c.name in lost]
+            report["blank"] = [
+                feed.name_of(c) for c in absent if c.name in lost and c in fit.filled
+            ]
             report["lost_hidden"] = len(lost.intersection(hidden))
     if report["left_out"]:
         # 빠진 행이 어느 묶음의 것인지 알 수 없다. 표에 있던 행이면, 보냈는데도 지워진다.
@@ -802,6 +818,47 @@ async def _examine_groups(
     if siblings and (await read_counts(conn, steps.count_split(siblings)))[0]:
         stops.append("group_split")
     return report
+
+
+async def _look_for_vanished(
+    conn: psycopg.AsyncConnection,
+    steps: GroupSql,
+    table: Table,
+    renewed: list[Column],
+    there: int,
+) -> tuple[list[Column], int] | None:
+    """지우는 행이 많을 때, 정말 없어지는 행도 많은가. 아니면 None.
+
+    접수번호처럼 새로 낼 때마다 모든 행에서 달라지는 컬럼이 있으면, 한 줄만 고쳐도 모든 행이
+    지워지고 새로 들어온다. 사람이 그런 컬럼이라고 정한 것만 빼고 견준다. 그래도 많으면, 그래 보이는
+    컬럼을 찾아 그것까지 뺐을 때 없어지는 행의 수와 함께 돌려준다. 고르는 것은 사람이 한다.
+    """
+
+    async def count(left_out: list[Column]) -> tuple[int, bool]:
+        seen = [c for c in columns if c not in left_out]
+        lost, thinned = await read_counts(conn, steps.count_vanished(seen, GONE_SHARE, _FEW_GONE))
+        return lost, bool(thinned) or lost > max(there * GONE_SHARE, _FEW_GONE)
+
+    columns = [c for c in table.columns if not c.generated]
+    values = await read_counts(conn, steps.count_old_values(columns))
+    # 비어 있던 컬럼이 채워진 것으로는 아무것도 잃지 않는다.
+    known = renewed + [c for c, n in zip(columns, values, strict=True) if not n]
+    lost, many = await count(known)
+    if not many:
+        return None
+    rest = [c for c in columns if c not in known and c.column_id not in steps.group_ids]
+    if not rest:
+        return [], lost
+    looks = await read_counts(conn, steps.look_for_renewed(rest, _FEW_GONE))
+    numbers = [c for c, yes in zip(rest, looks[::2], strict=True) if yes]
+    orders = [c for c, yes in zip(rest, looks[1::2], strict=True) if yes]
+    for guess in (numbers, numbers + orders):
+        # 남는 컬럼이 없으면 무엇이 없어지는지 알 수 없다.
+        if guess and len(guess) < len(rest):
+            fewer, many = await count(known + guess)
+            if not many:
+                return guess, fewer
+    return [], lost
 
 
 async def _find_siblings(

@@ -24,11 +24,14 @@ const ASKS = {
 };
 const PIECE_STOPS = {
   numbers_found: (report) =>
-    `주민등록번호나 카드번호 같은 모양이 있습니다(${report.columns.join(", ")}). 표에서 그 컬럼의 번호를 어떻게 할지 고르세요.`,
+    `주민등록번호나 카드번호 같은 모양이 있습니다(${report.columns.join(", ")}). 그 컬럼의 번호를 어떻게 할지 고르세요.`,
   too_many_wrong: () => "틀린 행이 5%를 넘습니다. 그 행을 빼고 넣습니다.",
   too_many_superseded: () => "키는 같은데 값이 다른 행이 5%를 넘습니다. 마지막에 나온 행만 넣습니다.",
-  too_many_deleted: (report) =>
-    `보낸 묶음 전체나 그 가운데 하나에서, 있던 행의 20%가 넘게 없어집니다. 모두 ${count(report.deleted)}행을 지웁니다.`,
+  too_many_deleted: ({ deleted, renewed = [], vanished }) =>
+    `보낸 묶음 전체나 그 가운데 하나에서, 있던 행의 20%가 넘게 없어집니다. 모두 ${count(deleted)}행을 지웁니다.` +
+    (renewed.length
+      ? ` 그런데 새로 낼 때마다 달라지는 것으로 보이는 컬럼(${renewed.join(", ")})을 빼고 보면 ${count(vanished)}행만 없어지거나 바뀝니다.`
+      : ""),
   missing_columns: ({ lost, lost_hidden }) => {
     const names = [...lost, ...(lost_hidden ? [`숨긴 컬럼 ${count(lost_hidden)}개`] : [])];
     return `지우는 행에 있던 값이 새 행에는 없습니다(${names.join(", ")}).`;
@@ -56,6 +59,15 @@ function groupNote(groups, mode) {
   settle();
   return note;
 }
+
+// 고치거나 새로 낼 때 접수번호 같은 것이 모든 행에서 달라지면, 한 줄만 고쳐도 모두 지워지는 것으로 센다.
+const RENEWED = "새로 낼 때마다 달라짐";
+const CHOICES_NOTE =
+  "금액처럼 긴 숫자가 주민등록번호처럼 보이면 조각이 멈춥니다. 그런 번호가 아닌 컬럼은 '번호'에서 미리 고르세요. " +
+  "고르지 않으면 그런 모양이 나올 때 묻습니다.";
+const RENEWED_NOTE =
+  `'${RENEWED}'은 접수번호나 판의 번호처럼, 고치거나 새로 내면 모든 행에서 바뀌는 컬럼에 고릅니다. ` +
+  "그 컬럼만 달라진 행은 없어지는 행으로 세지 않고, 그 컬럼이 비어서 와도 묻지 않습니다.";
 
 const feedName = (feed) => `${feed.dataset} (${feed.service})`;
 
@@ -183,7 +195,9 @@ async function showPiece(piece, feeds) {
     await showFeeds();
     tell("받지 않기로 했습니다.");
   };
-  const columns = numbers && feed.table ? report.columns.map((name) => feed.columns[name]).filter(Boolean) : [];
+  // 이 조각을 보고 정할 것. 번호를 어떻게 할지와, 달라져도 묻지 않을 컬럼이다.
+  const hints = { numbers: numbers ? report.columns : [], renewed: [...(report.renewed || []), ...(report.blank || [])] };
+  const usable = person.role === "admin" && feed.table && !feed.table_hidden;
   frame(
     showFeeds,
     make("h1", {}, `${piece.batch_id}번 조각: ${piece.dataset}`),
@@ -200,8 +214,12 @@ async function showPiece(piece, feeds) {
     make(
       "p",
       {},
-      ...columns.map((name) => button(`${name} 컬럼 열기`, () => showColumn(feed.table, name), { className: "main" })),
       numbers || piece.accepted ? null : button("그래도 넣기", accept, { className: "main" }),
+      " ",
+      numbers && usable ? button("번호를 어떻게 할지 고르기", () => showFeed(feed, undefined, hints), { className: "main" }) : null,
+      !numbers && hints.renewed.length && usable
+        ? button("달라져도 묻지 않을 컬럼 정하기", () => showFeed(feed, undefined, hints))
+        : null,
       " ",
       button("받지 않기", refuse),
       " ",
@@ -212,14 +230,15 @@ async function showPiece(piece, feeds) {
 
 // ---------- 넣을 곳 정하기 ----------
 
-async function showFeed(feed, chosen = undefined) {
+// `hints`는 멈춘 조각을 보고 왔을 때, 그 조각에서 찾은 것이다.
+async function showFeed(feed, chosen = undefined, hints = { numbers: [], renewed: [] }) {
   const { tables } = (await call("/v1/tables")).data;
   const places = tables.filter((table) => table.accepts_files);
   // 같은 이름의 표가 이미 있으면 그 표를 먼저 권한다.
   const same = places.find((table) => table.name === feed.target);
   const table = chosen ?? feed.table ?? (same ? same.name : "");
   const place = choice([["", "새 표로 만들기"], ...places.map((t) => [t.name, `${t.label} (${t.name})`])], table);
-  place.addEventListener("change", action(() => showFeed(feed, place.value)));
+  place.addEventListener("change", action(() => showFeed(feed, place.value, hints)));
   // 앞에 정한 컬럼과 이번에 온 컬럼을 모두 보인다.
   const told = new Map((feed.proposal ? feed.proposal.columns : []).map((c) => [c.name, c]));
   for (const name of Object.keys(feed.columns)) {
@@ -237,7 +256,7 @@ async function showFeed(feed, chosen = undefined) {
     make("h1", {}, `${feed.dataset} 넣을 곳 정하기`),
     make("p", { className: "quiet" }, `${feed.service} 프로그램이 ${feed.target}(이)라는 이름으로 보냅니다.`),
     field("넣을 표", place),
-    target ? feedInto(feed, columns, target, save) : feedNew(feed, columns, save),
+    target ? feedInto(feed, columns, target, save, hints) : feedNew(feed, columns, save),
   );
 }
 
@@ -251,6 +270,14 @@ function toldColumn(column) {
       ? make("span", { className: "warned" }, `보내는 쪽의 표시: ${column.pii_types.join(", ")}`)
       : null,
   );
+}
+
+// 묶음을 가르는 컬럼의 값은 가릴 수 없다.
+const hidingFor = (group) => [["", "아직 답하지 않음"], ...HIDING.filter(([one]) => !group || !seals(one))];
+
+function renewedBox(name, checked) {
+  const box = make("input", { type: "checkbox", checked, "aria-label": `${name} ${RENEWED}` });
+  return { box, label: make("label", {}, box, ` ${RENEWED}`) };
 }
 
 function feedNew(feed, columns, save) {
@@ -272,19 +299,27 @@ function feedNew(feed, columns, save) {
       type: named(choice(TYPES, column.type), "타입"),
       key: named(make("input", { type: "checkbox", checked: keys.includes(column.name) }), "키"),
       level: named(choice(LEVELS, column.sensitivity), "등급"),
+      hide: named(choice(hidingFor(groups.includes(column.name))), "번호"),
+      renewed: renewedBox(column.name, false),
     };
     const settle = () => {
       const whole = mode.value === "replace";
       const group = whole && groups.includes(column.name);
+      const hidden = seals(row.hide.value);
       // 묶음을 가르는 컬럼은 꼭 넣고, 값이 달라지지 않게 글자로 둔다.
-      if (group) [row.take.checked, row.type.value] = [true, "text"];
-      if (whole) row.key.checked = false;
+      if (group) row.take.checked = true;
+      if (group || hidden) row.type.value = "text";
+      if (whole || hidden) row.key.checked = false;
+      if (hidden) row.level.value = "L3";
       row.take.disabled = group;
-      row.label.disabled = row.level.disabled = !row.take.checked;
-      row.type.disabled = group || !row.take.checked;
-      row.key.disabled = whole || !row.take.checked;
+      row.label.disabled = row.hide.disabled = !row.take.checked;
+      row.level.disabled = hidden || !row.take.checked;
+      row.type.disabled = group || hidden || !row.take.checked;
+      row.key.disabled = whole || hidden || !row.take.checked;
+      row.renewed.label.hidden = !whole || group || !row.take.checked;
     };
     row.take.addEventListener("change", settle);
+    row.hide.addEventListener("change", settle);
     mode.addEventListener("change", settle);
     settle();
     return row;
@@ -310,6 +345,7 @@ function feedNew(feed, columns, save) {
       table: name.value,
       mode: mode.value,
       group_by: mode.value === "replace" ? groups : [],
+      renewed: rows.filter(isRenewed).map((row) => row.column.name),
       columns: rows.map((row) => ({ name: row.column.name, column: row.take.checked ? row.column.name : null })),
       new_table: {
         name: name.value,
@@ -323,6 +359,7 @@ function feedNew(feed, columns, save) {
           type: row.type.value,
           is_key: row.key.checked,
           sensitivity: row.level.value || null,
+          replacement: row.hide.value || null,
         })),
       },
     });
@@ -340,14 +377,16 @@ function feedNew(feed, columns, save) {
     ),
     make("h2", {}, "컬럼"),
     make("p", { className: "quiet" }, "키는 줄을 구분하는 컬럼입니다. 키가 있어야 덮어쓸 수 있습니다. 넣지 않는 컬럼은 와도 버립니다."),
+    make("p", { className: "quiet" }, CHOICES_NOTE),
+    groups.length ? make("p", { className: "quiet" }, RENEWED_NOTE) : null,
     grid(
-      ["넣기", "보내는 컬럼", "이름", "타입과 키", "등급"],
+      ["넣기", "보내는 컬럼", "이름", "타입과 키", "번호와 등급"],
       rows.map((row) => [
         row.take,
         toldColumn(row.column),
         row.label,
-        make("div", { className: "stack" }, row.type, make("label", {}, row.key, " 키")),
-        row.level,
+        make("div", { className: "stack" }, row.type, make("label", {}, row.key, " 키"), row.renewed.label),
+        make("div", { className: "stack" }, row.hide, row.level),
       ]),
     ),
     field("누구의 정보인가", whose),
@@ -357,12 +396,23 @@ function feedNew(feed, columns, save) {
   );
 }
 
-function feedInto(feed, columns, target, save) {
+const isRenewed = (row) => row.renewed.box.checked && !row.renewed.label.hidden;
+
+function feedInto(feed, columns, target, save, hints) {
   const known = feed.table === target.name ? feed.columns : {};
   const usable = target.columns.filter((c) => c.name !== "row_no");
   const hidden = feed.table === target.name ? feed.hidden : [];
   const groups = groupsOf(feed);
+  const hasKey = usable.some((c) => c.is_key);
+  const wanted = feed.mode || sentAs(feed).mode;
+  const usableModes = { append: true, upsert: hasKey, replace: groups.length && !hasKey };
+  const modes = FEED_MODES.filter(([one]) => usableModes[one]);
+  // 쓰던 방법을 쓸 수 없으면 다른 것을 골라 주지 않는다. 덮어쓰던 것을 더하면 같은 행이 겹친다.
+  const fits = modes.some(([one]) => one === wanted);
+  const mode = choice(fits ? modes : [["", "고르세요"], ...modes], fits ? wanted : "");
+  const answered = new Map(target.columns.map((c) => [c.name, c.replacement]));
   const rows = columns.map((column) => {
+    const group = groups.includes(column.name);
     const isNew = !(column.name in known);
     const guess = usable.some((c) => c.name === column.name) ? column.name : "";
     const into = choice(
@@ -376,25 +426,39 @@ function feedInto(feed, columns, target, save) {
     );
     const level = choice(LEVELS, column.sensitivity, { "aria-label": `${column.name} 등급` });
     const type = choice(TYPES, column.type, { "aria-label": `${column.name} 타입` });
-    const settle = () => (level.hidden = type.hidden = into.value !== "+");
-    if (groups.includes(column.name)) [type.value, type.disabled] = ["text", true];
-    into.addEventListener("change", settle);
+    const hide = choice(hidingFor(group), "", { "aria-label": `${column.name} 번호` });
+    const renewed = renewedBox(column.name, [...feed.renewed, ...hints.renewed].includes(column.name));
+    const row = { column, into, level, type, hide, renewed, isNew, found: hints.numbers.includes(column.name) };
+    const settle = () => {
+      const made = into.value === "+";
+      const hidden = made && seals(hide.value);
+      if (group || hidden) type.value = "text";
+      if (hidden) level.value = "L3";
+      level.hidden = type.hidden = !made;
+      type.disabled = group || hidden;
+      level.disabled = hidden;
+      // 이미 답한 컬럼은 '표'에서 바꾼다.
+      hide.hidden = !into.value || Boolean(answered.get(into.value));
+      renewed.label.hidden = mode.value !== "replace" || group || !into.value;
+    };
+    for (const control of [into, hide, mode]) control.addEventListener("change", settle);
     settle();
-    return { column, into, level, type, isNew };
+    return row;
   });
-  const hasKey = usable.some((c) => c.is_key);
-  const wanted = feed.mode || sentAs(feed).mode;
-  const usableModes = { append: true, upsert: hasKey, replace: groups.length && !hasKey };
-  const modes = FEED_MODES.filter(([one]) => usableModes[one]);
-  // 쓰던 방법을 쓸 수 없으면 다른 것을 골라 주지 않는다. 덮어쓰던 것을 더하면 같은 행이 겹친다.
-  const fits = modes.some(([one]) => one === wanted);
-  const mode = choice(fits ? modes : [["", "고르세요"], ...modes], fits ? wanted : "");
   const send = action(async () => {
     if (!mode.value) return tell("넣는 방법을 고르세요.", true);
+    const left = rows.find((row) => row.found && !row.hide.hidden && !row.hide.value);
+    if (left) return tell(`'${left.column.name}' 컬럼에 번호 모양이 있습니다. 어떻게 할지 고르세요.`, true);
+    for (const row of rows) {
+      if (row.hide.hidden || !row.hide.value || row.into.value === "+") continue;
+      const change = { table: target.name, column: row.into.value, replacement: row.hide.value };
+      await call("/v1/changes", { action: "column.replacement", ...change });
+    }
     await save({
       table: target.name,
       mode: mode.value,
       group_by: mode.value === "replace" ? groups : [],
+      renewed: rows.filter(isRenewed).map((row) => row.column.name),
       add: rows
         .filter((row) => row.into.value === "+")
         .map((row) => ({
@@ -402,6 +466,7 @@ function feedInto(feed, columns, target, save) {
           label: row.column.source.slice(0, 60).trim() || row.column.name,
           type: row.type.value,
           sensitivity: row.level.value || null,
+          replacement: row.hide.value || null,
         })),
       columns: rows.map((row) => ({
         name: row.column.name,
@@ -412,8 +477,17 @@ function feedInto(feed, columns, target, save) {
   return make(
     "form",
     { onsubmit: send },
+    hints.renewed.length && groups.length && !hasKey
+      ? make(
+          "p",
+          { className: "notice" },
+          `멈춘 조각에서 찾은 컬럼을 '${RENEWED}'으로 골라 두었습니다(${hints.renewed.join(", ")}). 맞지 않는 것은 빼고 '이대로 받기'를 누르세요.`,
+        )
+      : null,
+    make("p", { className: "quiet" }, CHOICES_NOTE),
+    groups.length && !hasKey ? make("p", { className: "quiet" }, RENEWED_NOTE) : null,
     grid(
-      ["보내는 컬럼", "넣을 컬럼", "새 컬럼의 타입과 등급"],
+      ["보내는 컬럼", "넣을 컬럼", "번호, 새 컬럼의 타입과 등급"],
       rows.map((row) => [
         toldColumn(row.column),
         make(
@@ -421,11 +495,12 @@ function feedInto(feed, columns, target, save) {
           {},
           row.into,
           row.isNew ? make("span", { className: "warned" }, "처음 보는 컬럼입니다") : null,
+          row.found ? make("span", { className: "warned" }, "주민등록번호나 카드번호 같은 모양이 있습니다") : null,
           hidden.includes(row.column.name)
             ? make("span", { className: "quiet" }, "숨긴 컬럼에 넣던 것입니다. 그대로 두면, 되살렸을 때 다시 들어갑니다.")
             : null,
         ),
-        make("div", { className: "stack" }, row.type, row.level),
+        make("div", { className: "stack" }, row.hide, row.type, row.level, row.renewed.label),
       ]),
     ),
     field("넣는 방법", mode),
