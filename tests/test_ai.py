@@ -27,13 +27,15 @@ from tests.feeding import Office, Piece
 _GIB = 1024**3
 
 
-def test_model_fits_the_memory() -> None:
+def test_model_fits_the_memory(monkeypatch: pytest.MonkeyPatch) -> None:
     large, small = MODELS
     # 운영체제는 꽂은 것보다 조금 작게 알려 준다.
     assert pick(int(15.5 * _GIB)) is large
     assert pick(12 * _GIB) is small
     assert pick(int(7.6 * _GIB)) is small
     assert pick(4 * _GIB) is None
+    assert total_memory() == 16 * _GIB
+    monkeypatch.delenv("AUTOMATICDB_AI_MEMORY")
     assert total_memory() > _GIB
 
 
@@ -268,6 +270,7 @@ def test_names_are_made_before_anyone_looks(office: Office) -> None:
     assert model is not None
     told = _ai(office)
     assert (told["state"], told["model"], told["size"]) == ("off", model.name, model.size)
+    assert told["memory"] == 16 * _GIB
 
     program = office.program("filings")
     known = {"name": "dept_cd", "label": "부서", "sensitivity": "L1"}

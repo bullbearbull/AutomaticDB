@@ -54,6 +54,10 @@ MODELS = (
 
 
 def total_memory() -> int:
+    """꽂힌 메모리. 컨테이너처럼 다 쓸 수 없는 곳에서는 쓸 만큼을 GB로 적어 둔다."""
+    told = os.environ.get("AUTOMATICDB_AI_MEMORY", "")
+    if told.isdecimal():
+        return int(told) * _GIB
     return os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
 
 

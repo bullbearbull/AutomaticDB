@@ -34,6 +34,8 @@ START_LIMIT_S = 60
 
 # 이 컴퓨터에 만들어 둔 AI가 있어도, 따로 적은 시험이 아니면 쓰지 않는다.
 os.environ["AUTOMATICDB_LLAMA"] = "/nonexistent"
+# 메모리가 작은 컴퓨터에서도 같은 모델을 고른 것으로 시험한다.
+os.environ["AUTOMATICDB_AI_MEMORY"] = "16"
 
 DEDICATED = os.geteuid() == 0
 WEB = WEB_ACCOUNT if DEDICATED else current_account()

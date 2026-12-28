@@ -36,8 +36,16 @@ _STOP_LIMIT_S = 20.0
 #: 이만큼 살아 있었으면 다음에 죽어도 바로 다시 켠다.
 _STEADY_S = 60.0
 _LONGEST_WAIT_S = 30.0
-#: 모델을 내려받는 AI에는 회사 프록시 같은 설정을 물려준다.
-_NETWORK = ("HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR")
+#: AI에 물려주는 설정. 모델을 내려받을 때 회사 프록시를 거쳐야 할 수 있다.
+_FOR_AI = (
+    "AUTOMATICDB_AI_MEMORY",
+    "HTTPS_PROXY",
+    "https_proxy",
+    "NO_PROXY",
+    "no_proxy",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+)
 
 
 def _run_as(account: str) -> dict[str, Any]:
@@ -319,7 +327,7 @@ def _look_after_all(
                 command=[sys.executable, "-m", "automaticdb.ai", *words],
                 account=layout.ai_account,
                 stop_signal=signal.SIGTERM,
-                environment={name: os.environ[name] for name in _NETWORK if name in os.environ},
+                environment={name: os.environ[name] for name in _FOR_AI if name in os.environ},
             )
         )
     try:
