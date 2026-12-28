@@ -2,8 +2,9 @@
 name = "automaticdb"
 description = "PostgreSQL 앞에 두는 데이터 미들웨어"
 readme = "README.md"
-license = "Apache-2.0"
-license-files = ["LICENSE"]
+# 화면의 글꼴은 OFL-1.1이다.
+license = "Apache-2.0 AND OFL-1.1"
+license-files = ["LICENSE", "src/automaticdb/web/screen/fonts/LICENSE-*.txt"]
 requires-python = ">=3.11"
 dependencies = [
     "cryptography>=47",

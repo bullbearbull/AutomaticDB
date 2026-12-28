@@ -198,7 +198,8 @@ def test_other_websites_cannot_call(server: Server, headers: dict[str, str]) -> 
 
 def test_the_screen_is_closed_to_other_sites(server: Server) -> None:
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    for path in ("/", "/screen/app.js", "/screen/style.css"):
+    font = "/screen/fonts/IBMPlexSansKR-Regular.woff2"
+    for path in ("/", "/screen/app.js", "/screen/style.css", font):
         with opener.open(f"{server.origin}{path}", timeout=20) as answer:
             headers = answer.headers
         rules = dict(
@@ -208,6 +209,7 @@ def test_the_screen_is_closed_to_other_sites(server: Server) -> None:
             "default-src": "'none'",
             "script-src": "'self'",
             "style-src": "'self'",
+            "font-src": "'self'",
             "connect-src": "'self'",
             "img-src": "data:",
             "base-uri": "'none'",
