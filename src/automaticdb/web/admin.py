@@ -191,3 +191,22 @@ async def confirm(
     elif done["action"] == "number.reveal":
         done["values"] = json.loads(open_answer(b64decode(done.pop("sealed")), answer_key))
     return success(request.state.request_id, done)
+
+
+class UseAi(_Strict):
+    #: 참이면 모델을 내려받아 쓰고, 거짓이면 지운다.
+    use: bool
+
+
+@router.get("/ai", summary="이름을 지어 주는 이 컴퓨터의 AI")
+async def read_ai(request: Request, person: LoggedIn) -> JSONResponse:
+    person.require(SETTINGS_MANAGE)
+    return success(request.state.request_id, await services(request).helper.status())
+
+
+# 데이터를 보는 범위도 보호도 달라지지 않으므로 기기 확인을 묻지 않는다.
+@router.post("/ai", summary="AI의 모델을 내려받거나 지운다")
+async def change_ai(request: Request, person: LoggedIn, body: UseAi) -> JSONResponse:
+    person.require(SETTINGS_MANAGE)
+    status = await services(request).helper.change("use" if body.use else "drop")
+    return success(request.state.request_id, status)

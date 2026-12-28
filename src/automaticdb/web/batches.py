@@ -90,7 +90,12 @@ async def identify_sender(request: Request, caller: AnyCaller) -> Sender:
 LoadToken = Annotated[Sender, Depends(identify_sender)]
 
 
-def _answer(request: Request, sender: Sender, data: Any, more: bool = False) -> JSONResponse:
+def _answer(
+    request: Request, sender: Sender, data: dict[str, Any], more: bool = False
+) -> JSONResponse:
+    if any(one.get("state") == "waiting" for one in data.get("pieces", [data])):
+        # 처음 보는 컬럼이 있을 수 있다.
+        services(request).namer.wake()
     notes = []
     if sender.token.ends_soon is not None:
         notes.append(

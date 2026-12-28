@@ -32,6 +32,9 @@ from tests.device import Device
 
 START_LIMIT_S = 60
 
+# 이 컴퓨터에 만들어 둔 AI가 있어도, 따로 적은 시험이 아니면 쓰지 않는다.
+os.environ["AUTOMATICDB_LLAMA"] = "/nonexistent"
+
 DEDICATED = os.geteuid() == 0
 WEB = WEB_ACCOUNT if DEDICATED else current_account()
 KEEPER = KEEPER_ACCOUNT if DEDICATED else current_account()

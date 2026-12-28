@@ -2,7 +2,7 @@
 
 두 가지 방식으로 돈다.
 
-- **전용 계정**: 관리자 권한으로 켠다. DB, 웹, 집행이 서로 다른 운영체제 계정으로 돌고,
+- **전용 계정**: 관리자 권한으로 켠다. DB, 웹, 집행, AI가 서로 다른 운영체제 계정으로 돌고,
   데이터 폴더는 DB 계정만 읽는다. 같은 PC의 다른 프로그램은 DB에 붙을 수 없다.
 - **사용자 계정**: 보통 사용자가 켠다. 모두 그 사용자의 계정으로 돈다. 그 사용자가 켠 다른
   프로그램도 데이터를 읽고 바꿀 수 있으므로 화면에 알린다.
@@ -23,6 +23,8 @@ DATABASE = "automaticdb"
 DB_ACCOUNT = "automaticdb-db"
 WEB_ACCOUNT = "automaticdb-web"
 KEEPER_ACCOUNT = "automaticdb-keeper"
+#: 이름을 지어 주는 AI. DB에 로그인하지 못한다.
+AI_ACCOUNT = "automaticdb-ai"
 
 #: 소켓 파일 경로의 한도. macOS가 104바이트로 가장 짧다(끝의 0 포함).
 _MAX_SOCKET_PATH = 103
@@ -34,6 +36,8 @@ class Layout:
     db_account: str
     web_account: str
     keeper_account: str
+    #: 앞선 판에서 계정을 만들었으면 없다. 그때는 AI 없이 돈다.
+    ai_account: str | None
 
     @property
     def dedicated(self) -> bool:
@@ -72,6 +76,15 @@ class Layout:
     def keys(self) -> Path:
         """집행 계정만 들어가는 폴더. 가린 번호를 여는 열쇠를 둔다."""
         return self.home / "keys"
+
+    @property
+    def ai(self) -> Path:
+        """AI 계정의 폴더. 모델 파일과, 웹이 부탁하는 소켓을 둔다."""
+        return self.home / "ai"
+
+    @property
+    def ai_socket(self) -> Path:
+        return self.ai / "ask.sock"
 
     @property
     def lock(self) -> Path:
@@ -124,6 +137,7 @@ def find_layout(home: Path | None) -> Layout:
             db_account=DB_ACCOUNT,
             web_account=WEB_ACCOUNT,
             keeper_account=KEEPER_ACCOUNT,
+            ai_account=AI_ACCOUNT if account_exists(AI_ACCOUNT) else None,
         )
     else:
         me = current_account()
@@ -132,6 +146,7 @@ def find_layout(home: Path | None) -> Layout:
             db_account=me,
             web_account=me,
             keeper_account=me,
+            ai_account=me,
         )
     layout.check()
     return layout

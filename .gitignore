@@ -12,5 +12,8 @@ build/
 # 내려받은 PostgreSQL (tools/fetch_postgres.py)
 src/automaticdb/_postgres/
 
+# 만든 llama-server (tools/build_llama.py)
+src/automaticdb/_llama/
+
 # OS
 .DS_Store

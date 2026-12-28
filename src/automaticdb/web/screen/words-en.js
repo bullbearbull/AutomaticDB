@@ -80,7 +80,7 @@ const EN = {
 
   setup: {
     title: "First-time setup",
-    steps: { language: "Language", admin: "Admin", safety: "Security", connect: "Connect a program" },
+    steps: { language: "Language", admin: "Admin", safety: "Security", ai: "AI suggestions", connect: "Connect a program" },
     back: "Back",
     next: "Next",
     later: "Later",
@@ -93,6 +93,7 @@ const EN = {
       "Important changes, such as issuing tokens or deleting tables, ask for your passkey again. " +
       "This sets how many passkeys someone must have registered to make them. You can change it later in Settings.",
     registered: "Registered passkeys",
+    aiTitle: "Let AI suggest column names?",
     connectTitle: "Connect a program that sends data",
     connectAbout:
       "Programs that collect data connect with a token. The token you issue here can only save data. " +
@@ -101,7 +102,7 @@ const EN = {
     connected: "Token issued",
     connectedAbout: "Enter the token in your program's settings. The first time the program sends data, it appears in Feeds.",
     doneTitle: "You're all set",
-    doneAbout: "You can change the language and the number of passkeys in Settings, and manage passkeys and tokens in Passkeys and Tokens.",
+    doneAbout: "You can change the language, the number of passkeys, and AI suggestions in Settings, and manage passkeys and tokens in Passkeys and Tokens.",
     howMany: (n) => count(n),
     issued: (n) => `${plural(n, "token")} issued`,
     notConnected: "Not connected yet",
@@ -204,6 +205,37 @@ const EN = {
       `If you block them, ones already registered stop working after 14 days. To block them, you need at least ${plural(needed, "passkey")} that ${needed === 1 ? "doesn't" : "don't"} sync, such as a security key.`,
     syncedBlock: "Block",
     syncedAllow: "Allow",
+  },
+
+  ai: {
+    title: "AI suggestions",
+    about:
+      "Looks at the column names of new data, suggests names that are easy to read, and points out columns that look like personal data. " +
+      "Suggested names are in Korean, and you can change them before the table is created.",
+    private: "It runs only on this computer and never sends your data anywhere. It sees column names and types, not the saved values.",
+    states: { unavailable: "Not available", off: "Off", loading: "Downloading", ready: "On", failed: "Download failed" },
+    offer: (model, size, uses) =>
+      `This downloads ${model}, the model that fits this computer (${size}). It uses up to ${uses} of memory while suggesting names and frees it after 5 idle minutes.`,
+    use: "Download and turn on",
+    loading: (model, done, size) => `Downloading ${model}: ${done} of ${size}`,
+    loadingAbout: "The download continues if you leave this page.",
+    progress: "Downloaded",
+    ready: (model, uses) => `${model} is on. It uses up to ${uses} of memory while suggesting names.`,
+    stop: "Turn off",
+    stopAsk: (size) => `This deletes the model file (${size}). To use it again, you'll have to download it again.`,
+    stopSure: "Delete",
+    unavailable: {
+      not_built: () =>
+        "This installation doesn't include the AI program. Run `uv run --with cmake --with ninja python tools/build_llama.py` in the install folder on the server, then restart.",
+      small_memory: (memory) => `This needs a computer with at least 8GB of memory. This computer has ${memory}.`,
+      not_running: () =>
+        "The AI isn't running. If the server runs as root, run `automaticdb setup-accounts` on the server, then restart.",
+    },
+    failed: {
+      no_space: (size) => `There isn't enough disk space. 2GB must remain after saving the model (${size}). Free up some space and try again.`,
+      network: () => "The connection was lost. Check your internet connection and try again. What was downloaded so far is kept.",
+      wrong_file: () => "The downloaded file was damaged, so it was deleted. Try again.",
+    },
   },
 
   types: {
@@ -493,6 +525,10 @@ const EN = {
     toCheckFound: (names) => `Check these, because some values look like ID or card numbers: ${names}.`,
     toCheck: (names) => `Check whether these contain personal ID numbers: ${names}.`,
     renewed: (names) => `Saved without asking even if values change or come empty: ${names}.`,
+    namedByAi: "Some names were suggested by AI.",
+    naming: "AI is suggesting names. You don't have to wait to add the data.",
+    aiOffer: "Some columns have no name. Turn on AI suggestions to get names that are easy to read.",
+    aiSettings: "AI suggestion settings",
     reason: (names, reason) => `From the program (${names}): ${reason}`,
     addAll: "Add all",
     look: "View details",
@@ -628,7 +664,8 @@ const EN = {
 
     markedAs: (types) => `Marked by the program as: ${types}`,
     aboutColumn: (about, unit) => [about, unit && `Unit: ${unit}`].filter(Boolean).join(" · "),
-    sources: { sender: "marked by the program", known: "same as earlier data", rule: "a guess" },
+    sources: { sender: "marked by the program", known: "same as earlier data", rule: "a guess", ai: "suggested by AI" },
+    tableByAi: "The table name was suggested by AI.",
     withSource: (name, source) => (source ? `${name} (${source})` : name),
 
     columns: (taken, left) => `View ${plural(taken, "column")}${left ? ` (${count(left)} not saved)` : ""} and database name`,

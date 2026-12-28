@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import re
+import tempfile
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -17,7 +18,9 @@ import pytest
 from playwright.sync_api import CDPSession, FilePayload, Page, Route, expect, sync_playwright
 
 import automaticdb
+from automaticdb.ai.model import pick, total_memory
 from automaticdb.postgres import LOADER_ROLE
+from tests import fake_llama
 from tests.conftest import KEEPER, WEB, Server, as_account
 from tests.feeding import Piece, Program
 
@@ -119,6 +122,7 @@ def start(screen: Screen) -> str:
     screen.title("사용할 언어를 선택하세요")
     screen.button("다음")
     enroll(screen, screen.server.setup_code())
+    screen.button("다음")
     screen.button("다음")
     screen.button("나중에")
     screen.button("시작하기")
@@ -656,7 +660,7 @@ def test_names_and_answers_stay_as_the_person_left_them(screen: Screen) -> None:
     types = {"constructor": {"source_column": "제조사"}}
     program.one(Piece("races", ["no", "constructor"], [("1", "x")], ["no"], types=types))
     screen.button("프로그램 연동")
-    expect(page.get_by_role("listitem")).to_contain_text("제조사(constructor)")
+    expect(page.get_by_role("listitem")).to_contain_text("제조사 (constructor)")
     screen.button("컬럼 설정")
     expect(page.get_by_label("constructor 저장할 컬럼")).to_have_value("+")
     screen.button("프로그램 연동")
@@ -1009,7 +1013,7 @@ def test_what_stops_later_is_answered_on_the_list(screen: Screen) -> None:
     wider = firms(("1", "가", None, "K"), also="market", source="시장")
     assert program.one(wider)["reasons"] == ["new_columns"]
     screen.button("프로그램 연동")
-    expect(page.get_by_role("listitem")).to_contain_text("시장(market)")
+    expect(page.get_by_role("listitem")).to_contain_text("시장 (market)")
     screen.picture("35-새 컬럼")
     screen.button("컬럼 추가하고 받기")
     expect(page.get_by_role("status")).to_contain_text("설정했습니다")
@@ -1302,6 +1306,7 @@ def test_the_whole_way_through_the_screen(screen: Screen) -> None:
     screen.title("변경에 필요한 패스키 수를 정하세요")
     expect(page.get_by_text("<img src=x onerror=alert(1)> (현재 사용 중)")).to_be_visible()
     screen.button("다음")
+    screen.button("다음")
     screen.button("나중에")
     screen.button("시작하기")
     screen.button("패스키")
@@ -1565,6 +1570,10 @@ def test_the_screen_speaks_english(screen: Screen) -> None:
     screen.picture("e1-safety")
     assert not hangul.search(shown(screen))
     screen.button("Next")
+    screen.title("Let AI suggest column names?")
+    screen.picture("e1-ai")
+    assert not hangul.search(shown(screen))
+    screen.button("Next")
     screen.title("Connect a program that sends data")
     screen.picture("e1-connect")
     assert not hangul.search(shown(screen))
@@ -1665,6 +1674,122 @@ def test_the_screen_speaks_english(screen: Screen) -> None:
     assert seen == [["401"]], screen.problems
 
 
+@pytest.fixture
+def model(monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
+    """이름을 지어 주는 척하는 AI를 함께 켠다. 내려받았을 때의 모델의 자리를 준다."""
+    fitting = pick(total_memory())
+    assert fitting is not None
+    with tempfile.TemporaryDirectory(dir="/tmp") as folder:
+        Path(folder).chmod(0o755)
+        monkeypatch.setenv("AUTOMATICDB_LLAMA", str(fake_llama.place(Path(folder))))
+        yield Path("ai") / fitting.file
+
+
+def test_the_ai_is_turned_on_and_off(model: Path, screen: Screen) -> None:
+    """내려받는 일은 흉내 낸다. 진짜로는 몇 GB를 받는다."""
+    page, server = screen.page, screen.server
+    screen.plug("internal")
+    page.goto(f"{server.origin}/")
+    screen.button("다음")
+    enroll(screen, server.setup_code())
+    screen.button("다음")
+    screen.title("AI가 컬럼 이름을 추천하게 할까요?")
+    expect(page.get_by_text("모델을 내려받습니다")).to_be_visible()
+    screen.picture("50-AI 켜기")
+
+    off = page.evaluate("call('/v1/admin/ai').then((answer) => answer.data)")
+    assert off["state"] == "off"
+    now = {**off, "state": "loading", "done": int(off["size"] * 0.4)}
+    said = {"ok": True, "data": now, "notes": [], "request_id": "x"}
+    page.route("**/v1/admin/ai", lambda route: route.fulfill(json=said))
+    screen.button("내려받고 사용")
+    expect(page.get_by_role("progressbar")).to_be_visible()
+    screen.picture("51-AI 내려받기")
+    # 내려받는 동안 다른 일을 해도 된다.
+    screen.button("다음")
+    screen.button("나중에")
+    expect(page.locator("dl")).to_contain_text("내려받는 중")
+    screen.button("시작하기")
+    screen.button("설정")
+    expect(page.get_by_role("progressbar")).to_be_visible()
+    now |= {"state": "failed", "why": "no_space"}
+    expect(page.get_by_text("디스크 공간이 부족합니다")).to_be_visible()
+    screen.picture("52-AI 실패")
+    page.unroute("**/v1/admin/ai")
+
+    (server.home / model).touch()
+    screen.button("표")
+    screen.title("표")
+    screen.button("설정")
+    expect(page.get_by_text("모델을 사용하고 있습니다")).to_be_visible()
+    screen.picture("53-AI 설정")
+    screen.button("사용 안 함")
+    screen.button("취소")
+    screen.button("사용 안 함")
+    screen.button("삭제")
+    expect(page.get_by_text("모델을 내려받습니다")).to_be_visible()
+    assert not (server.home / model).exists()
+    assert screen.problems == []
+
+
+def test_names_are_suggested_by_the_ai(model: Path, screen: Screen) -> None:
+    page, server = screen.page, screen.server
+    program = connect(screen, "filings", "staff")
+    columns = ["corp_nm", "emp_nm", "bank_acct", "x1"]
+    program.one(Piece("filings", columns, [["가", "나", "12", "1"]], ["corp_nm"]))
+    # 꺼져 있으면 켤 수 있다고 알린다.
+    screen.button("프로그램 연동")
+    screen.title("설정이 필요한 항목이 1건 있습니다")
+    screen.button("AI 추천 설정")
+    screen.title("설정")
+
+    # 짓는 동안에도 볼 수 있고, 짓고 나면 사람이 고치지 않은 칸만 채운다.
+    (server.home / model).write_bytes(b"wait")
+    screen.button("프로그램 연동")
+    expect(page.get_by_text("AI가 이름을 추천하고 있습니다")).to_be_visible()
+    screen.picture("54-AI가 짓는 중")
+    screen.button("자세히 보기")
+    screen.title("filings 저장 설정")
+    expect(page.get_by_text("AI가 이름을 추천하고 있습니다")).to_be_visible()
+    page.locator("summary").click()
+    page.get_by_label("corp_nm 이름").fill("법인")
+    (server.home / model).with_suffix(".gguf.go").touch()
+    expect(page.get_by_label("emp_nm 이름")).to_have_value("직원 이름")
+    expect(page.get_by_label("corp_nm 이름")).to_have_value("법인")
+    # 번호 같은 이름은 짓지 않고 등급만 올린다.
+    expect(page.get_by_label("bank_acct 이름")).to_have_value("bank_acct")
+    expect(page.get_by_label("x1 이름")).to_have_value("x1")
+    expect(page.get_by_label("표 이름")).to_have_value("지은 표 이름")
+    expect(page.get_by_text("AI가 이름을 추천하고 있습니다")).to_be_hidden()
+    expect(page.get_by_text("개인정보로 분류하는 컬럼")).to_contain_text(
+        "직원 이름 (AI 추천), bank_acct (AI 추천)"
+    )
+    expect(page.get_by_text("표 이름은 AI 추천입니다.")).to_be_visible()
+    screen.picture("55-AI 추천")
+    screen.button("표 만들고 연동 시작")
+    expect(page.get_by_role("status")).to_contain_text("설정했습니다")
+    made = page.evaluate("call('/v1/tables/filings').then((answer) => answer.data)")
+    assert (made["label"], made["row_meaning"]) == ("지은 표 이름", "기록 한 건")
+    assert [
+        (one["label"], one["sensitivity"], one["sensitivity_status"]) for one in made["columns"]
+    ] == [
+        ("법인", "L0", "not_found"),
+        ("직원 이름", "L2", "detected"),
+        ("bank_acct", "L2", "detected"),
+        ("x1", "L0", "not_found"),
+    ]
+
+    # 목록에서는 지은 이름이 오면 새로 그린다.
+    program.one(Piece("staff", ["emp_nm", "tel_no", "dept_cd"], [["나", "1", "A"]], ["dept_cd"]))
+    screen.button("프로그램 연동")
+    expect(page.get_by_text("지은 표 이름 데이터를 추가할까요?")).to_be_visible()
+    expect(page.get_by_text("AI가 추천한 이름이 있습니다.")).to_be_visible()
+    screen.picture("56-AI 추천 목록")
+    screen.button("추가")
+    expect(page.get_by_role("status")).to_contain_text("설정했습니다")
+    assert screen.problems == []
+
+
 def step(screen: Screen, name: str) -> None:
     expect(screen.page.locator(".steps [aria-current=step]")).to_have_text(name)
 
@@ -1732,15 +1857,22 @@ def test_the_first_setup_leads_the_way(screen: Screen) -> None:
     expect(count).to_have_value("2")
     screen.picture("s3-패스키 둘")
     screen.button("다음")
+    screen.title("AI가 컬럼 이름을 추천하게 할까요?")
+    step(screen, "AI 추천")
+    # 실행 파일을 만들지 않은 설치에서는 어떻게 하면 되는지 알리고 넘어간다.
+    expect(page.get_by_text("python tools/build_llama.py")).to_be_visible()
+    screen.button("다음")
     screen.title("데이터를 보낼 프로그램을 연결하세요")
     step(screen, "프로그램 연결")
 
     # 앞으로 돌아가면 정한 것이 보인다. 등록은 다시 하지 않는다.
     screen.button("이전")
+    screen.button("이전")
     expect(count).to_have_value("2")
     screen.button("이전")
     expect(page.get_by_text("김관리 님을 관리자로 등록했습니다.")).to_be_visible()
     expect(page.get_by_label("설정 코드")).to_have_count(0)
+    screen.button("다음")
     screen.button("다음")
     screen.button("다음")
     screen.title("데이터를 보낼 프로그램을 연결하세요")
@@ -1812,6 +1944,7 @@ def test_the_setup_ends_when_someone_else_registered(screen: Screen) -> None:
         one.get_by_role("button", name="다음").click()
         expect(one.locator("h1")).to_have_text("관리자 등록")
     enroll(screen, server.setup_code())
+    screen.button("다음")
     screen.button("다음")
     screen.button("나중에")
     # 하나뿐인 패스키를 잃으면 어떻게 되는지 마지막에 알린다.

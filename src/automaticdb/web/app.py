@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from typing import NoReturn
 
 import psycopg
@@ -32,6 +33,7 @@ from automaticdb.web import (
 )
 from automaticdb.web.caller import AnyCaller, Token, check_table
 from automaticdb.web.envelope import ApiError, Note, failure, new_request_id, success
+from automaticdb.web.helper import Helper
 from automaticdb.web.invalid import explain, unreadable
 from automaticdb.web.services import make_services
 
@@ -60,7 +62,12 @@ def create_app() -> FastAPI:
     port = os.environ["AUTOMATICDB_PORT"]
     dedicated = os.environ["AUTOMATICDB_DEDICATED"] == "1"
     hosts = {f"localhost:{port}", f"127.0.0.1:{port}"}
-    tools = make_services(os.environ["AUTOMATICDB_SOCKET"], port, local_site(port))
+    tools = make_services(
+        os.environ["AUTOMATICDB_SOCKET"],
+        port,
+        local_site(port),
+        Helper(os.environ["AUTOMATICDB_AI"]),
+    )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -68,7 +75,11 @@ def create_app() -> FastAPI:
         await tools.reader.open(wait=False)
         await tools.state.open(wait=False)
         await tools.loader.open(wait=False)
+        naming = asyncio.create_task(tools.namer.run())
         yield
+        naming.cancel()
+        with suppress(asyncio.CancelledError):
+            await naming
         await tools.reader.close()
         await tools.state.close()
         await tools.loader.close()

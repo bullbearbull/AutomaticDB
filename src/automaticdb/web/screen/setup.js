@@ -4,11 +4,12 @@
 // 창을 닫았다 열어도 이어서 한다. 등록은 다른 때와 똑같이 서버 PC의 설정 코드가 있어야 된다.
 
 const SETUP_KEY = "automaticdb.setup";
-const SETUP_STEPS = ["language", "admin", "safety", "connect"];
+const SETUP_STEPS = ["language", "admin", "safety", "ai", "connect"];
 const SETUP = {
   language: showSetupLanguage,
   admin: showSetupAdmin,
   safety: showSetupSafety,
+  ai: showSetupAi,
   connect: showSetupConnect,
   done: showSetupDone,
 };
@@ -99,7 +100,7 @@ async function showSetupSafety(picked) {
     if (Number(count.value) !== policy.devices_for_change) {
       await change({ action: "change_devices.set", devices: Number(count.value) });
     }
-    await goSetup("connect");
+    await goSetup("ai");
   };
   setupFrame(
     "safety",
@@ -116,6 +117,17 @@ async function showSetupSafety(picked) {
     ),
     addDevice(() => showSetupSafety(Number(count.value)), (...parts) => setupFrame("safety", ...parts)),
     make("p", { className: "actions" }, setupBack("admin"), button(T.setup.next, next, { className: "main" })),
+  );
+}
+
+async function showSetupAi() {
+  setupFrame(
+    "ai",
+    make("h1", {}, T.setup.aiTitle),
+    make("p", {}, T.ai.about),
+    make("p", { className: "quiet" }, T.ai.private),
+    await aiPart(),
+    make("p", { className: "actions" }, setupBack("safety"), setupNext("connect")),
   );
 }
 
@@ -150,7 +162,7 @@ function showSetupConnect() {
       make(
         "p",
         { className: "actions" },
-        setupBack("safety"),
+        setupBack("ai"),
         make("button", { type: "submit", className: "main" }, T.tokens.issue),
         button(T.setup.later, () => goSetup("done"), { className: "link" }),
       ),
@@ -161,12 +173,14 @@ function showSetupConnect() {
 async function showSetupDone() {
   const { devices, devices_for_change: needed } = (await call("/v1/admin/devices")).data;
   const { tokens } = (await call("/v1/admin/tokens")).data;
+  const { state: ai } = (await call("/v1/admin/ai")).data;
   const issued = tokens.filter((token) => token.status === "active").length;
   const summary = [
     [T.settings.language, LANGUAGES[language][0]],
     [T.setup.steps.admin, person.name],
     [T.setup.registered, T.setup.howMany(devices.length)],
     [T.settings.changeTitle, T.setup.howMany(needed)],
+    [T.setup.steps.ai, T.ai.states[ai]],
     [T.setup.steps.connect, issued ? T.setup.issued(issued) : T.setup.notConnected],
   ];
   const start = async () => {

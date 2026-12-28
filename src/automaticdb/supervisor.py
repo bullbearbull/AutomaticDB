@@ -19,6 +19,7 @@ from types import FrameType
 from typing import IO, Any
 
 from automaticdb import dbsetup
+from automaticdb.ai.llama import find_llama
 from automaticdb.errors import SetupError
 from automaticdb.layout import Layout
 from automaticdb.postgres import (
@@ -35,6 +36,8 @@ _STOP_LIMIT_S = 20.0
 #: 이만큼 살아 있었으면 다음에 죽어도 바로 다시 켠다.
 _STEADY_S = 60.0
 _LONGEST_WAIT_S = 30.0
+#: 모델을 내려받는 AI에는 회사 프록시 같은 설정을 물려준다.
+_NETWORK = ("HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR")
 
 
 def _run_as(account: str) -> dict[str, Any]:
@@ -157,11 +160,18 @@ def _make_folders(layout: Layout) -> None:
         (layout.socket, layout.db_account, 0o755 if layout.dedicated else 0o700),
         (layout.keys, layout.keeper_account, 0o700),
     ):
-        folder.mkdir(exist_ok=True)
-        if os.geteuid() == 0:
-            entry = pwd.getpwnam(account)
-            os.chown(folder, entry.pw_uid, entry.pw_gid)
-        folder.chmod(mode)
+        _make_folder(folder, account, account, mode)
+    if layout.ai_account is not None:
+        # 웹은 폴더를 지나 소켓에만 닿는다. 그 안에 만드는 소켓도 웹의 그룹을 따른다.
+        mode = 0o2710 if layout.dedicated else 0o700
+        _make_folder(layout.ai, layout.ai_account, layout.web_account, mode)
+
+
+def _make_folder(folder: Path, account: str, group: str, mode: int) -> None:
+    folder.mkdir(exist_ok=True)
+    if os.geteuid() == 0:
+        os.chown(folder, pwd.getpwnam(account).pw_uid, pwd.getpwnam(group).pw_gid)
+    folder.chmod(mode)
 
 
 @contextlib.contextmanager
@@ -283,6 +293,7 @@ def _look_after_all(
             "AUTOMATICDB_SOCKET": str(layout.socket),
             "AUTOMATICDB_PORT": str(port),
             "AUTOMATICDB_DEDICATED": "1" if layout.dedicated else "0",
+            "AUTOMATICDB_AI": str(layout.ai_socket) if layout.ai_account is not None else "",
         },
     )
     keeper = _Child(
@@ -298,6 +309,19 @@ def _look_after_all(
         account=layout.keeper_account,
         stop_signal=signal.SIGTERM,
     )
+    others = [web, keeper]
+    if layout.ai_account is not None:
+        program = find_llama()
+        words = [str(layout.ai), *([str(program)] if program is not None else [])]
+        others.append(
+            _Child(
+                name="AI",
+                command=[sys.executable, "-m", "automaticdb.ai", *words],
+                account=layout.ai_account,
+                stop_signal=signal.SIGTERM,
+                environment={name: os.environ[name] for name in _NETWORK if name in os.environ},
+            )
+        )
     try:
         server = database.start()
         deadline = time.monotonic() + _READY_LIMIT_S
@@ -306,19 +330,18 @@ def _look_after_all(
                 raise SetupError(f"PostgreSQL이 켜지지 않았습니다. 기록: {layout.log}")
             time.sleep(0.1)
         if not stop.asked:
-            web.start()
+            # 웹은 켜지자마자 AI에게 묻는다. 끌 때는 웹이 먼저 꺼져야, 묻던 것을 돌려놓는다.
+            for child in reversed(others):
+                child.start()
             _announce(layout, port)
-            keeper.start()
         while not stop.asked:
-            database.look_after()
-            web.look_after()
-            keeper.look_after()
+            for child in (database, *others):
+                child.look_after()
             time.sleep(0.2)
     finally:
         say("종료하고 있습니다.")
-        web.stop()
-        keeper.stop()
-        database.stop()
+        for child in (*others, database):
+            child.stop()
 
 
 def _announce(layout: Layout, port: int) -> None:

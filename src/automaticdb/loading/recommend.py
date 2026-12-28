@@ -1,9 +1,9 @@
 """처음 온 컬럼의 이름, 타입, 등급을 사람보다 먼저 채운다.
 
-아는 것이 여럿이면 보내는 쪽이 알린 것, 같은 프로그램의 앞선 자료에서 정한 것, 값을 훑은 규칙의
-차례로 따른다. 다만 타입은 온 값이 모두 들어갈 때만 따르고, 등급은 가장 높은 것을 따른다. 조각에
-적혀 오지 않은 타입은 온 값을 모두 훑었을 때만 권한다. 번호를 가리지 않는다는 답은 보호를 낮추므로
-먼저 고르지 않는다.
+아는 것이 여럿이면 보내는 쪽이 알린 것, 같은 프로그램의 앞선 자료에서 정한 것, 값을 훑은 규칙,
+이 컴퓨터의 AI가 이름을 보고 짐작한 것의 차례로 따른다. 다만 타입은 온 값이 모두 들어갈 때만
+따르고, 등급은 가장 높은 것을 따른다. 조각에 적혀 오지 않은 타입은 온 값을 모두 훑었을 때만
+권한다. 번호를 가리지 않는다는 답은 보호를 낮추므로 먼저 고르지 않는다.
 """
 
 from __future__ import annotations
@@ -40,12 +40,14 @@ def recommend(
     column: dict[str, Any],
     known: Known | None,
     described: dict[str, Any] | None = None,
+    guessed: dict[str, Any] | None = None,
     *,
     is_key: bool,
 ) -> dict[str, Any]:
     """채워 둘 값과, 그것이 어디서 왔는가.
 
-    `column`은 물어 둔 것에 적힌 컬럼 하나이고, `described`는 보내는 쪽이 따로 알린 설명이다.
+    `column`은 물어 둔 것에 적힌 컬럼 하나이고, `described`는 보내는 쪽이 따로 알린 설명이며,
+    `guessed`는 AI의 답이다. AI는 이름을 짓고 등급을 올리기만 한다.
     """
     told = described or {}
     source: dict[str, Judge] = {}
@@ -56,6 +58,8 @@ def recommend(
         label, source["label"] = column["source"], "sender"
     elif known is not None and known.label != column["name"]:
         label, source["label"] = known.label, "known"
+    elif guessed and guessed["label"]:
+        label, source["label"] = guessed["label"], "ai"
 
     kind, source["type"] = _choose_type(column, known, told, is_key=is_key)
     # 보내는 쪽이 그런 번호가 아니라고 적었어도, 다른 까닭으로 가리는 것을 풀지 않는다.
@@ -91,6 +95,8 @@ def recommend(
     elif seen is not None and seen["all"]:
         # 훑어보았는데 없었다는 것도 적어 둔다.
         levels.append(("L0", "rule"))
+    if guessed and guessed["personal"]:
+        levels.append(("L2", "ai"))
     if is_key and hiding:
         # 줄을 구분하는 컬럼은 가릴 수 없어, 등급만 올린다. 번호의 모양이 나오면 사람에게 묻는다.
         hiding = None
