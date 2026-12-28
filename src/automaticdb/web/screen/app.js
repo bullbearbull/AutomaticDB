@@ -250,7 +250,7 @@ function showLogin() {
       make("h1", {}, T.login.title),
       make("p", { className: "quiet" }, T.login.about),
       make("p", {}, make("button", { type: "button", className: "main", onclick: action(logIn) }, T.login.go)),
-      make("p", {}, make("button", { type: "button", onclick: () => showSetup(true) }, T.login.recover)),
+      make("p", {}, make("button", { type: "button", onclick: showRecovery }, T.login.recover)),
     ),
   );
 }
@@ -262,35 +262,42 @@ async function logIn() {
   await open();
 }
 
-function showSetup(someone) {
+// 설정 코드로 하는 등록. 처음 온 관리자와, 기기를 모두 잃은 관리자가 쓴다.
+function registration(isRecovery, after, back) {
   const code = make("input", { required: true, autocomplete: "off", spellcheck: false, maxLength: 100 });
-  const name = make("input", { required: !someone, maxLength: 60, autocomplete: "name" });
+  const name = make("input", { required: !isRecovery, maxLength: 60, autocomplete: "name" });
   const label = make("input", { required: true, maxLength: 60, value: T.register.labelValue });
   const send = action(async () => {
+    if (!isRecovery && !(await isNew())) return showTaken();
     const wanted = { code: code.value, name: name.value.trim() || null, label: label.value };
     const asked = (await call("/v1/registrations", wanted)).data;
     const credential = await register(asked.options);
     remember(await call(`/v1/registrations/${asked.registration_id}`, { credential }));
-    await open(true);
+    await after();
   });
+  return make(
+    "form",
+    { onsubmit: send },
+    field(T.register.code, code),
+    isRecovery ? null : field(T.word.name, name),
+    field(T.register.label, label),
+    make("p", { className: "actions" }, back, make("button", { type: "submit", className: "main" }, T.register.go)),
+  );
+}
+
+function showRecovery() {
+  const after = async () => {
+    localStorage.removeItem(SETUP_KEY);
+    await open(true);
+  };
   speaker.hidden = false;
   show(
     make(
       "section",
       { className: "narrow" },
-      make("h1", {}, someone ? T.register.recover : T.register.first),
-      make("p", { className: "quiet" }, ...prose(someone ? T.register.recoverAbout : T.register.firstAbout)),
-      make(
-        "form",
-        { onsubmit: send },
-        field(T.register.code, code),
-        someone ? null : field(T.word.name, name),
-        field(T.register.label, label),
-        make("button", { type: "submit", className: "main" }, T.register.go),
-      ),
-      someone
-        ? make("p", {}, make("button", { type: "button", onclick: showLogin }, T.register.back))
-        : null,
+      make("h1", {}, T.register.recover),
+      make("p", { className: "quiet" }, ...prose(T.register.recoverAbout)),
+      registration(true, after, button(T.word.cancel, showLogin)),
     ),
   );
 }
@@ -327,8 +334,8 @@ function frame(current, ...children) {
 
 const AT_SETTINGS = "#settings";
 
-// 방금 등록했거나 기기가 모자라면 기기 화면부터 연다.
-async function open(registered = false) {
+// 처음 설정을 하다 말았으면 이어서 하고, 되살렸거나 기기가 모자라면 기기 화면부터 연다.
+async function open(recovered = false) {
   const answer = await call("/v1/session");
   person = answer.data;
   who.textContent = person.name;
@@ -336,18 +343,15 @@ async function open(registered = false) {
   speaker.hidden = true;
   const toSettings = location.hash === AT_SETTINGS;
   history.replaceState(null, "", location.pathname);
-  if (toSettings) await showSettings();
-  else if (registered || answer.notes.some((note) => note.code === "more_devices_needed")) await showDevices();
+  const left = person.role === "admin" ? setupLeft() : null;
+  if (left) await SETUP[left]();
+  else if (toSettings) await showSettings();
+  else if (recovered || answer.notes.some((note) => note.code === "more_devices_needed")) await showDevices();
   else await showTables();
 }
 
 async function showDevices() {
   const { devices, devices_for_change: needed } = (await call("/v1/admin/devices")).data;
-  const label = make("input", { required: true, maxLength: 60, placeholder: T.passkeys.addExample });
-  const add = action(async () => {
-    const asked = await change({ action: "device.add", label: label.value });
-    showNewDevice(asked, label.value);
-  });
   const remove = (device) =>
     action(async () => {
       await change({ action: "device.remove", device_id: device.device_id });
@@ -388,28 +392,38 @@ async function showDevices() {
     ),
     make("h2", {}, T.passkeys.addTitle),
     make("p", { className: "quiet" }, T.passkeys.addAbout),
-    make(
-      "form",
-      { onsubmit: add },
-      field(T.passkeys.addLabel, label),
-      make("button", { type: "submit", className: "main" }, T.word.add),
-    ),
+    addDevice(showDevices, (...parts) => frame(showDevices, ...parts)),
   );
 }
 
-// 새 기기를 꽂거나 고를 틈을 준다. 한 번 누른 것으로 두 번 확인하게 하지 않는 브라우저도 있다.
-function showNewDevice(asked, label) {
-  const finish = action(async () => {
-    const credential = await register(asked.options);
-    await call("/v1/admin/devices", { registration_id: asked.registration_id, credential });
-    await showDevices();
-    tell(T.passkeys.added);
+// 지금 기기로 확인하고 새 기기를 등록한다. 마치면 `back`으로 돌아가고, 그 사이의 화면은 `around`로 감싼다.
+function addDevice(back, around) {
+  const label = make("input", { required: true, maxLength: 60, placeholder: T.passkeys.addExample });
+  const add = action(async () => {
+    const asked = await change({ action: "device.add", label: label.value });
+    const finish = async () => {
+      const credential = await register(asked.options);
+      await call("/v1/admin/devices", { registration_id: asked.registration_id, credential });
+      await back();
+      tell(T.passkeys.added);
+    };
+    // 새 기기를 꽂거나 고를 틈을 준다. 한 번 누른 것으로 두 번 확인하게 하지 않는 브라우저도 있다.
+    around(
+      make("h1", {}, T.passkeys.newTitle),
+      make("p", {}, T.passkeys.newAbout(label.value)),
+      make(
+        "p",
+        { className: "actions" },
+        button(T.word.cancel, back),
+        button(T.passkeys.newGo, finish, { className: "main" }),
+      ),
+    );
   });
-  frame(
-    showDevices,
-    make("h1", {}, T.passkeys.newTitle),
-    make("p", {}, T.passkeys.newAbout(label)),
-    make("button", { type: "button", className: "main", onclick: finish }, T.passkeys.newGo),
+  return make(
+    "form",
+    { onsubmit: add },
+    field(T.passkeys.addLabel, label),
+    make("button", { type: "submit" }, T.passkeys.addTitle),
   );
 }
 
@@ -420,12 +434,53 @@ const USES = [
 const STATUS = { active: T.tokens.active, stopped: T.tokens.stopped, expired: T.tokens.expired, idle: T.tokens.idle };
 
 function issuedToken(text) {
-  return make(
-    "div",
-    { className: "notice" },
-    T.tokens.issued,
-    make("code", { className: "secret", id: "token" }, text),
-  );
+  const shown = make("code", { className: "secret", id: "token" }, text);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      tell(T.tokens.copied);
+    } catch {
+      // 브라우저가 막으면 골라 두어 사람이 복사하게 한다.
+      getSelection().selectAllChildren(shown);
+      tell(T.tokens.notCopied, true);
+    }
+  };
+  return make("div", { className: "notice" }, T.tokens.issued, shown, button(T.tokens.copy, copy));
+}
+
+function periodChoice() {
+  return choice([1, 7, 30, 90, 365].map((n) => [n, T.tokens.days(n)]), 90);
+}
+
+// 쓰기 전용 토큰에 적을 표의 이름. 적은 것이 없으면 알리고 아무것도 주지 않는다.
+function targetNames() {
+  const names = make("input", { maxLength: 2000, spellcheck: false, placeholder: T.tokens.targetsExample });
+  return {
+    part: make(
+      "div",
+      {},
+      field(T.tokens.targets, names),
+      make("p", { className: "quiet" }, T.tokens.targetsAbout),
+    ),
+    picked() {
+      const found = [...new Set(names.value.split(",").map((name) => name.trim()).filter(Boolean))];
+      const wrong = found.filter((name) => !/^[a-z][a-z0-9_]{0,62}$/.test(name));
+      if (found.length && !wrong.length) return found;
+      tell(wrong.length ? T.tokens.wrongTargets(wrong.join(", ")) : T.tokens.needTargets, true);
+      return null;
+    },
+  };
+}
+
+// `tables`가 없으면 모든 표이다.
+async function issueToken(label, ability, tables, days) {
+  // 토큰은 한 번만 온다. 답을 기다리는 사이에 다른 화면으로 가서 놓치지 않게 한다.
+  main.inert = true;
+  try {
+    return await change({ action: "token.issue", label, abilities: [ability], tables: tables || [], all_tables: !tables, days });
+  } finally {
+    main.inert = false;
+  }
 }
 
 async function showTokens(issued = null) {
@@ -433,9 +488,7 @@ async function showTokens(issued = null) {
   const { tables } = (await call("/v1/tables")).data;
   const label = make("input", { required: true, maxLength: 60, placeholder: T.tokens.example });
   const use = choice(USES, "data:read");
-  const names = make("input", { maxLength: 2000, spellcheck: false, placeholder: T.tokens.targetsExample });
-  const days = make("select", {}, ...[1, 7, 30, 90, 365].map((n) => make("option", { value: n }, T.tokens.days(n))));
-  days.value = "90";
+  const days = periodChoice();
   const boxes = tables.map((table) => make("input", { type: "checkbox", value: table.name }));
   const all = make("input", { type: "checkbox" });
   all.addEventListener("change", () => boxes.forEach((box) => (box.disabled = all.checked)));
@@ -446,35 +499,26 @@ async function showTokens(issued = null) {
     ...tables.map((table, i) => make("label", {}, boxes[i], ` ${table.label} (${table.name})`)),
     make("label", {}, all, ` ${T.tokens.everyTableToCome}`),
   );
-  const fillable = make(
-    "div",
-    {},
-    field(T.tokens.targets, names),
-    make("p", { className: "quiet" }, T.tokens.targetsAbout),
-  );
+  const targets = targetNames();
   const settle = () => {
-    fillable.hidden = use.value !== "data:load";
-    readable.hidden = !fillable.hidden;
+    targets.part.hidden = use.value !== "data:load";
+    readable.hidden = !targets.part.hidden;
   };
   use.addEventListener("change", settle);
   settle();
   const issue = action(async () => {
-    const loads = use.value === "data:load";
-    const every = !loads && all.checked;
-    const picked = boxes.filter((box) => box.checked).map((box) => box.value);
-    const chosen = loads ? names.value.split(",").map((name) => name.trim()).filter(Boolean) : every ? [] : picked;
-    if (!every && !chosen.length) {
-      tell(loads ? T.tokens.needTargets : T.tokens.needTables, true);
-      return;
+    let chosen;
+    if (use.value === "data:load") {
+      chosen = targets.picked();
+      if (!chosen) return;
+    } else if (!all.checked) {
+      chosen = boxes.filter((box) => box.checked).map((box) => box.value);
+      if (!chosen.length) {
+        tell(T.tokens.needTables, true);
+        return;
+      }
     }
-    const done = await change({
-      action: "token.issue",
-      label: label.value,
-      abilities: [use.value],
-      tables: chosen,
-      all_tables: every,
-      days: Number(days.value),
-    });
+    const done = await issueToken(label.value, use.value, chosen, Number(days.value));
     // 다시 받을 수 없으므로, 목록을 받지 못해도 남도록 먼저 보여 준다.
     frame(showTokens, make("h1", {}, T.tokens.title), issuedToken(done.token));
     await showTokens(done.token);
@@ -517,7 +561,7 @@ async function showTokens(issued = null) {
       field(T.tokens.use, use),
       field(T.tokens.period, days),
       readable,
-      fillable,
+      targets.part,
       make("button", { type: "submit", className: "main" }, T.tokens.issue),
     ),
   );
@@ -562,11 +606,11 @@ async function loginPolicy() {
   ];
 }
 
-// 변경에 필요한 기기의 수. 지금 가진 것보다 많은 수로는 올리지 못한다.
-function changeDevices(needed, usable, lasting) {
+// 변경에 필요한 기기의 수를 고르는 칸과 고른 수의 뜻. 지금 가진 것보다 많은 수로는 올리지 못한다.
+function deviceCount(needed, lasting, picked = needed) {
   const most = Math.max(2, needed, lasting);
   const numbers = Array.from({ length: most }, (_, i) => i + 1);
-  const count = choice(numbers.map((n) => [n, T.settings.changeOption(n)]), needed);
+  const count = choice(numbers.map((n) => [n, T.settings.changeOption(n)]), Math.min(picked, Math.max(needed, lasting)));
   for (const option of count.options) {
     if (Number(option.value) > Math.max(needed, lasting)) {
       option.disabled = true;
@@ -574,17 +618,24 @@ function changeDevices(needed, usable, lasting) {
     }
   }
   const meaning = make("p");
+  const settle = () => {
+    const one = count.value === "1";
+    meaning.className = one && needed > 1 ? "notice" : "quiet";
+    meaning.replaceChildren(...prose(one ? T.settings.changeOne : T.settings.changeMany(count.value)));
+  };
+  count.addEventListener("change", settle);
+  settle();
+  return { count, meaning };
+}
+
+function changeDevices(needed, usable, lasting) {
+  const { count, meaning } = deviceCount(needed, lasting);
   const save = button(T.word.save, async () => {
     await change({ action: "change_devices.set", devices: Number(count.value) });
     await showSettings();
     tell(T.word.saved);
   });
-  const settle = () => {
-    const one = count.value === "1";
-    meaning.className = one && needed > 1 ? "notice" : "quiet";
-    meaning.replaceChildren(...prose(one ? T.settings.changeOne : T.settings.changeMany(count.value)));
-    save.disabled = Number(count.value) === needed || usable < needed;
-  };
+  const settle = () => (save.disabled = Number(count.value) === needed || usable < needed);
   count.addEventListener("change", settle);
   settle();
   return [
@@ -609,11 +660,15 @@ logoutButton.addEventListener(
   }),
 );
 
+// 아직 아무도 등록하지 않은 데이터인가.
+async function isNew() {
+  return (await call("/v1/health")).notes.some((note) => note.code === "no_person");
+}
+
 async function begin() {
-  const health = await call("/v1/health");
-  if (health.notes.some((note) => note.code === "no_person")) {
+  if (await isNew()) {
     forget();
-    showSetup(false);
+    await goSetup(setupLeft() === "admin" ? "admin" : "language");
   } else if (localStorage.getItem(PAGE_KEY)) {
     try {
       await open();
@@ -622,6 +677,8 @@ async function begin() {
       forget();
       showLogin();
     }
+  } else if (["language", "admin"].includes(setupLeft())) {
+    showTaken();
   } else {
     showLogin();
   }

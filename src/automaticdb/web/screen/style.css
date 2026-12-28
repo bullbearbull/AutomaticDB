@@ -102,6 +102,13 @@ body > header > select { width: auto; }
 body > header > strong { font: 500 1.1875rem/1 var(--font-head); margin-right: auto; }
 main { padding: var(--s8) var(--gut) var(--s16); }
 .narrow { max-width: 440px; margin: var(--s12) auto; }
+/* 처음 설정 창 */
+.setup { max-width: 560px; margin: var(--s8) auto var(--s12); }
+.setup :is(.field, dl) { max-width: none; }
+.setup h1 + :is(.field, dl, .notice) { margin-top: var(--s4); }
+.setup h1:focus { outline: none; }
+.setup > .actions { margin-top: var(--s8); }
+.setup ul { margin: 0 0 var(--s4); padding: 0; list-style: none; }
 /* 탭: 지금 있는 곳은 굵은 글자와 2px 밑줄 */
 nav, .tabs { display: flex; flex-wrap: wrap; gap: 0 var(--s6); }
 :is(nav, .tabs) :is(a, button) { border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; color: var(--muted); padding: 13px 0 11px; min-height: 0; font-size: var(--size-body); line-height: 1.6; text-decoration: none; white-space: nowrap; }
@@ -256,6 +263,9 @@ dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
 .steps li { padding-bottom: 6px; border-bottom: 2px solid var(--rule); }
 .steps .done { color: var(--ink); }
 .steps [aria-current='step'] { color: var(--ink); font-weight: 500; border-color: var(--ink); }
+.setup .steps { gap: var(--s2); }
+.setup .steps li { flex: 1 1 auto; }
+.setup .steps .done { border-color: var(--ink); }
 .blank { padding: var(--s12) 0; max-width: 34em; }
 .blank > :first-child { font: 300 1.5rem/1.4 var(--font-head); color: var(--ink); }
 
