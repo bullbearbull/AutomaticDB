@@ -303,8 +303,8 @@ class FeedPlan(Strict):
         if (self.mode == "replace") != bool(self.group_by):
             raise bad_table(
                 Say(
-                    "그룹을 나누는 컬럼은 '전체 교체'일 때만, 하나 이상 지정합니다.",
-                    "Grouping columns are set only with Replace all, and at least one is needed.",
+                    "그룹을 나누는 컬럼은 '그룹별 교체'일 때만, 하나 이상 지정합니다.",
+                    "Set grouping columns only with Replace by group. At least one is needed.",
                 )
             )
         taken = {c.name for c in self.columns if c.column is not None}
@@ -320,10 +320,10 @@ class FeedPlan(Strict):
         ):
             raise bad_table(
                 Say(
-                    "비교에서 제외할 컬럼은 '전체 교체'일 때만, 저장하는 컬럼 중에서 선택합니다. "
+                    "비교에서 제외할 컬럼은 '그룹별 교체'일 때만, 저장하는 컬럼 중에서 선택합니다. "
                     "그룹을 나누는 컬럼은 선택할 수 없습니다.",
-                    "Columns to leave out of the comparison are set only with Replace all, from "
-                    "the columns being saved. Grouping columns can't be chosen.",
+                    "Leave columns out of the comparison only with Replace by group, choosing "
+                    "from the columns being saved. Grouping columns can't be chosen.",
                 )
             )
         answered = {c.column for c in self.columns if c.replacement is not None}

@@ -75,7 +75,7 @@ const KO = {
     notOpened: "화면을 열지 못했습니다",
     retry: "다시 시도",
   },
-  confirmPasskey: "패스키로 본인 확인을 하세요.",
+  confirmPasskey: "패스키로 본인 확인을 해 주세요.",
 
   login: {
     title: "로그인",
@@ -100,7 +100,7 @@ const KO = {
   passkeys: {
     title: "패스키",
     onlyOne:
-      "등록된 패스키가 하나뿐입니다. 잃어버릴 때를 대비해 하나 더 등록해 두세요. " +
+      "사용할 수 있는 패스키가 하나뿐입니다. 잃어버릴 때를 대비해 하나 더 등록해 두세요. " +
       "하나뿐인 패스키를 잃어버리면 서버 PC에서 `automaticdb setup-code --recover`로 복구해야 합니다.",
     tooFew: (usable, needed) =>
       `토큰 발급, 표 숨기기와 삭제, 설정 변경에는 패스키가 ${needed}개 이상 필요합니다. ` +
@@ -271,13 +271,13 @@ const KO = {
     delimiters: { comma: "쉼표(,)", tab: "탭", semicolon: "세미콜론(;)", pipe: "세로줄(|)" },
     found: (name, rows, columns) => `${name}: 행 ${count(rows)}개, 컬럼 ${count(columns)}개, 구분 기호 `,
     sameFile: (id) => `같은 파일이 이미 저장되어 있습니다(${id}번). 다시 저장하려면 먼저 되돌리세요.`,
-    misaligned: (n, lines, more) =>
+    misaligned: (n, lines, more, shown) =>
       `칸 수가 제목과 다른 행이 ${count(n)}개 있습니다. 값이 옆 칸으로 밀렸을 수 있어 이 행은 저장하지 않습니다. ` +
-      `줄 번호: ${lines}${more ? ` 외 ${count(more)}개` : ""}`,
+      `줄 번호: ${lines}${more ? ` 외 ${count(more)}개` : ""}.${shown < n ? ` 아래 표에는 처음 ${count(shown)}개만 표시합니다.` : ""}`,
     line: "줄",
     cells: "내용",
     blankCell: "(빈 칸)",
-    dropTail: "비어 있는 남는 칸은 무시하고 저장",
+    dropTail: "남는 칸이 비어 있으면 무시하고 저장",
     fillShort: "모자란 칸은 빈 값으로 저장",
     lineBreaks: (n) => `줄바꿈이 들어 있는 칸이 ${count(n)}개 있습니다. 그대로 저장합니다.`,
     numbersSeen: (n, line) => `주민등록번호나 카드번호로 보이는 값 ${count(n)}개(${line}번째 줄부터)`,
@@ -294,7 +294,7 @@ const KO = {
     columns: "컬럼",
     keyAbout:
       "키는 사번이나 발주번호처럼 행을 구분하는 컬럼입니다. 키가 있어야 다음에 올린 파일로 기존 행을 덮어쓸 수 있습니다. " +
-      "키를 선택하지 않으면 일련번호를 자동으로 붙입니다. 가린 번호의 원래 값은 암호화해서 따로 보관합니다.",
+      "키를 선택하지 않으면 일련번호를 자동으로 붙입니다. 가려진 번호의 원래 값은 암호화해서 따로 보관합니다.",
     fromFile: "파일의 컬럼",
     nameAndDbName: "이름, DB 이름",
     typeAndKey: "타입, 키",

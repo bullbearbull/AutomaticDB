@@ -142,6 +142,11 @@ def test_a_file_goes_in_through_the_screen(screen: Screen, tmp_path: Path) -> No
     page.get_by_label("파일").set_input_files(large)
     screen.button("파일 불러오기")
     expect(page.get_by_text("파일이 50MB를 넘습니다")).to_be_visible()
+    # 틀린 행의 보기는 앞부분만 오므로, 그것이 전부가 아니라고 알린다.
+    page.get_by_label("파일").set_input_files(csv("밀린 줄.csv", "a,b\n" + "1,2\n" * 9 + "3\n" * 6))
+    screen.button("파일 불러오기")
+    expect(page.get_by_text("다른 행이 6개 있습니다")).to_contain_text("처음 5개만 표시합니다")
+    screen.button("파일 가져오기")
     text = (
         "사번,이름,주민등록번호,연락처,메모,입사일\n"
         "1,홍길동,900101-1234567,010-1234-5678,,2020-01-02\n"
@@ -956,7 +961,7 @@ def test_choices_that_keep_data_coming_are_made_at_once(screen: Screen) -> None:
 def test_the_number_of_devices_is_chosen_on_the_screen(screen: Screen) -> None:
     page, server = screen.page, screen.server
     first = start(screen)
-    expect(page.get_by_text("등록된 패스키가 하나뿐입니다")).to_be_visible()
+    expect(page.get_by_text("사용할 수 있는 패스키가 하나뿐입니다")).to_be_visible()
     # 처음에는 하나로 된다. 더 많은 수는 기기를 등록한 뒤에 고를 수 있다.
     screen.button("설정")
     screen.title("설정")
@@ -1028,7 +1033,7 @@ def test_the_whole_way_through_the_screen(screen: Screen) -> None:
 
     screen.title("패스키")
     expect(page.get_by_text("<img src=x onerror=alert(1)> (현재 사용 중)")).to_be_visible()
-    expect(page.get_by_text("등록된 패스키가 하나뿐입니다")).to_be_visible()
+    expect(page.get_by_text("사용할 수 있는 패스키가 하나뿐입니다")).to_be_visible()
     screen.picture("2-기기 하나")
 
     # 지금 기기로 확인하고 나서 새 기기를 등록한다.
@@ -1040,7 +1045,7 @@ def test_the_whole_way_through_the_screen(screen: Screen) -> None:
     screen.button("새 패스키 등록하기")
     screen.title("패스키")
     expect(page.get_by_role("row", name="보안 키")).to_be_visible()
-    expect(page.get_by_text("등록된 패스키가 하나뿐입니다")).to_be_hidden()
+    expect(page.get_by_text("사용할 수 있는 패스키가 하나뿐입니다")).to_be_hidden()
 
     # 같은 기기를 또 등록하면 브라우저가 막고, 먼저 등록한 것은 그대로다.
     page.get_by_label("새 패스키 이름").fill("보안 키 또")

@@ -82,7 +82,7 @@ const EN = {
   passkeys: {
     title: "Passkeys",
     onlyOne:
-      "You have only one passkey. Add another in case you lose it. " +
+      "You have only one usable passkey. Add another in case you lose it. " +
       "If you lose your only passkey, you have to recover with `automaticdb setup-code --recover` on the server.",
     tooFew: (usable, needed) =>
       `You need at least ${plural(needed, "passkey")} to issue tokens, hide or delete tables, and change settings. ` +
@@ -252,9 +252,9 @@ const EN = {
     delimiters: { comma: "Comma (,)", tab: "Tab", semicolon: "Semicolon (;)", pipe: "Vertical bar (|)" },
     found: (name, rows, columns) => `${name}: ${plural(rows, "row")}, ${plural(columns, "column")}, separated by `,
     sameFile: (id) => `This file is already saved (No. ${id}). To save it again, undo that import first.`,
-    misaligned: (n, lines, more) =>
+    misaligned: (n, lines, more, shown) =>
       `${plural(n, "row")} ${Number(n) === 1 ? "has" : "have"} a different number of cells than the header. Values may have shifted, so ${Number(n) === 1 ? "it isn't" : "they aren't"} saved. ` +
-      `Lines: ${lines}${more ? ` and ${count(more)} more` : ""}`,
+      `Lines: ${lines}${more ? ` and ${count(more)} more` : ""}.${shown < n ? ` The table below shows only the first ${count(shown)}.` : ""}`,
     line: "Line",
     cells: "Contents",
     blankCell: "(blank)",

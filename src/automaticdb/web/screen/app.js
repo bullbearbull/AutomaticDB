@@ -37,9 +37,9 @@ function tell(text, bad = false) {
   message.hidden = !text;
 }
 
-// `...`로 감싼 말은 명령으로 보인다.
+// 글 속의 `automaticdb ...`는 명령으로 보인다. 컬럼이나 파일의 이름에 든 `는 그대로 둔다.
 function prose(text) {
-  return text.split("`").map((part, i) => (i % 2 ? make("code", {}, part) : part));
+  return text.split(/`(automaticdb [^`]+)`/).map((part, i) => (i % 2 ? make("code", {}, part) : part));
 }
 
 function field(label, control) {

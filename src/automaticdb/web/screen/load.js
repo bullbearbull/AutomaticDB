@@ -145,7 +145,7 @@ function readingNotes(job, found) {
   const again = (reading) => readFile({ ...job, reading: { ...job.reading, ...reading } });
   const delimiter = choice(DELIMITERS, found.delimiter);
   delimiter.addEventListener("change", action(() => again({ delimiter: delimiter.value })));
-  // 서버는 줄 번호와 보기를 앞부분만 보낸다. 줄 번호가 더 있으면 몇 개인지 적는다.
+  // 서버는 줄 번호와 보기를 앞부분만 보낸다. 전부인 것처럼 보이지 않게 몇 개인지 적는다.
   const { misaligned } = found;
   return [
     make(
@@ -161,7 +161,12 @@ function readingNotes(job, found) {
       ? make(
           "div",
           { className: "notice" },
-          T.imports.misaligned(misaligned.count, misaligned.lines.join(", "), misaligned.count - misaligned.lines.length),
+          T.imports.misaligned(
+            misaligned.count,
+            misaligned.lines.join(", "),
+            misaligned.count - misaligned.lines.length,
+            misaligned.rows.length,
+          ),
           grid(
             [T.imports.line, T.imports.cells],
             misaligned.rows.map((row) => [row.line, row.cells.map((c) => c || T.imports.blankCell).join(" ｜ ")]),

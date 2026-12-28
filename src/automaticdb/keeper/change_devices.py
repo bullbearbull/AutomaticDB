@@ -47,7 +47,7 @@ def _lower(conn: psycopg.Connection, count: int) -> int:
             return 0
         if not 1 <= count < now:
             print(
-                f"지금은 {now}개입니다. 이 명령으로는 낮출 수만 있습니다. "
+                f"지금은 {now}개입니다. 이 명령으로는 1개까지 낮출 수만 있습니다. "
                 "늘리려면 화면의 '설정'에서 바꾸세요.",
                 file=sys.stderr,
             )

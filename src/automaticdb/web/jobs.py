@@ -267,7 +267,7 @@ REASONS: dict[Reason, tuple[str, Say, Say, Retry]] = {
     "subject_needed": (
         "conflict",
         Say(
-            "개인정보가 있는 표입니다. 누구의 정보인지 구분하는 컬럼을 먼저 정해야 합니다.",
+            "개인정보가 있는 표입니다. '개인정보 포함 여부'를 먼저 선택해야 합니다.",
             "This table has personal data, so its Personal data setting has to be chosen first.",
         ),
         Say(
@@ -334,10 +334,10 @@ REASONS: dict[Reason, tuple[str, Say, Say, Retry]] = {
             "This column is used elsewhere and can't be changed.",
         ),
         Say(
-            "키, 개인을 구분하는 컬럼, 다른 표와 연결된 컬럼, 프로그램 연동에서 그룹을 나누는 "
-            "컬럼은 바꿀 수 없습니다. 번호를 가리려면 컬럼의 타입이 '텍스트'여야 합니다.",
-            "Keys, columns that say whose data it is, linked columns, and columns a feed uses to "
-            "group rows can't be changed. Numbers can be masked only in text columns.",
+            "키, 개인을 구분하는 컬럼, 다른 표와 연결된 컬럼, 번호를 가린 컬럼, 프로그램 연동에서 "
+            "그룹을 나누는 컬럼인지 확인하세요. 번호를 가리려면 컬럼의 타입이 '텍스트'여야 합니다.",
+            "Check whether it's a key, says whose data it is, is linked, has masked numbers, or is "
+            "used by a feed to group rows. Numbers can be masked only in text columns.",
         ),
         "after_fix",
     ),
@@ -446,8 +446,8 @@ REASONS: dict[Reason, tuple[str, Say, Say, Retry]] = {
     "replace_not_sent": (
         "conflict",
         Say(
-            "보내는 프로그램이 전체 교체용으로 보낸 데이터가 아닙니다.",
-            "The program didn't send this data as a full replacement.",
+            "보내는 프로그램이 그룹별 교체용으로 보낸 데이터가 아닙니다.",
+            "The program didn't send this data to be replaced by group.",
         ),
         Say(
             "변경된 행만 보내는 데이터라면 나머지 행이 삭제됩니다. '추가'나 '덮어쓰기'를 "
@@ -460,7 +460,7 @@ REASONS: dict[Reason, tuple[str, Say, Say, Retry]] = {
     "feed_changed": (
         "conflict",
         Say(
-            "그 사이에 이 데이터의 저장 설정이 바뀌었습니다.",
+            "그사이에 이 데이터의 저장 설정이 바뀌었습니다.",
             "The setup of this data has changed in the meantime.",
         ),
         Say(
