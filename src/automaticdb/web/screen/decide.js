@@ -82,13 +82,16 @@ const columnToAdd = (row) => ({
   judged_by: sourceOf(row, "level"),
 });
 
-// 채워 둔 값 아래에, 그것이 추측인지 적는다. 조각에 적어 보낸 것은 컬럼의 이름 옆에 이미 있다.
+// 채워 둔 값 아래에, 그것이 어디서 왔는지 적는다. 받은 그대로인 이름과 글자 타입에는 적지 않는다.
 function sourceNote(row, what, { follow }, isShown = () => true) {
   const note = make("span", { className: "quiet" });
-  const isBeside = what !== "label" || row.filled.label === plainName(row.column.source, row.column.name);
+  const isPlain = {
+    label: row.filled.label === plainName(row.column.source, row.column.name),
+    type: row.filled.type === "text",
+  }[what];
   follow(() => {
     const source = sourceOf(row, what);
-    note.hidden = !isShown() || !row[what] || source === "person" || (source === "sender" && isBeside);
+    note.hidden = !isShown() || !row[what] || source === "person" || (source === "sender" && isPlain);
     note.textContent = note.hidden ? "" : T.decide.sources[source];
   });
   return note;
@@ -138,16 +141,22 @@ function asking(label, control, ...notes) {
   };
 }
 
+// 번호로 보이는 값이 나왔고, 자릿수가 고르지 않은 금액에서 우연히 나온 것으로도 보이지 않는다.
+const isLikely = (row) => row.found && row.column.seen?.number !== "amount";
+
 // 프로그램이 까닭을 적은 컬럼과 적지 않은 컬럼을 따로 묻는다. 까닭을 보고 한 답이 다른 컬럼에 가지 않게 한다.
+// 까닭과 달리 번호로 보이는 값이 나온 컬럼도 따로 물어, 여러 자료에 한 번에 하는 답이 가지 않게 한다.
 function numberQuestions(rows, kept, isAsked, openTable, canSeal = (row) => !row.group) {
   // 가리기로 먼저 골라 둔 컬럼은 묻지 않는다.
   const isFilled = (row) => seals(row.hide) && sourceOf(row, "hide") !== "person";
   const askedAmong = (some) => () => some.filter((row) => isAsked(row) && !isFilled(row));
-  const explained = askedAmong(rows.filter((row) => row.reason && (row.found || row.isNew)));
+  const explained = askedAmong(rows.filter((row) => row.reason && (row.found || row.isNew) && !isLikely(row)));
+  const doubted = askedAmong(rows.filter((row) => row.reason && isLikely(row)));
   const found = askedAmong(rows.filter((row) => row.found && !row.reason));
-  const all = [explained, found].map((asked) => numberQuestion(asked, kept, openTable, canSeal));
+  const all = [doubted, explained, found].map((asked) => numberQuestion(asked, kept, openTable, canSeal));
   return {
     explained,
+    doubted,
     fields: all.map((one) => one.field),
     check: () => all.map((one) => one.check()).find(Boolean) || null,
   };
@@ -159,6 +168,7 @@ function numberQuestion(asked, { settle, follow }, openTable, canSeal) {
   const nameIn = ({ column, filled }) =>
     filled.label === column.name ? column.name : T.named(filled.label, column.name);
   const names = make("span", {});
+  const likely = make("small", { className: "warned" });
   const reasons = make("small", { className: "lines" });
   const amounts = make("small", {});
   const answer = choice([
@@ -170,6 +180,7 @@ function numberQuestion(asked, { settle, follow }, openTable, canSeal) {
   const question = asking(
     names,
     answer,
+    likely,
     reasons,
     amounts,
     make("small", {}, T.decide.numbersHelp),
@@ -185,6 +196,9 @@ function numberQuestion(asked, { settle, follow }, openTable, canSeal) {
     const [one] = answers;
     question.field.hidden = !now.length;
     names.textContent = T.decide.numbersIn(now.map(nameIn).join(", "));
+    const seen = now.filter(isLikely).map(nameIn);
+    likely.hidden = !seen.length;
+    likely.textContent = T.decide.numbersFound(seen.join(", "));
     const told = reasonsFor(now.map((row) => [row.filled.label, row.reason]));
     reasons.hidden = !told.length;
     reasons.textContent = told.join("\n");
@@ -320,7 +334,7 @@ function draftNew(feed, place, hints) {
       column,
       filled,
       isNew: true,
-      reason: reasons[column.name] || "",
+      reason: own(reasons, column.name) || "",
       take: true,
       label: filled.label,
       type: filled.type,
@@ -439,6 +453,7 @@ function draftNew(feed, place, hints) {
     open: table.open,
     settle: kept.settle,
     explained: numbers.explained,
+    doubted: numbers.doubted,
     // 번호를 어떻게 할지 답한 컬럼.
     hiding: () => [],
     check() {
@@ -494,7 +509,7 @@ function draftInto(feed, place, hints, target) {
       column,
       filled,
       isNew,
-      reason: feed.described.reasons[column.name] || "",
+      reason: own(feed.described.reasons, column.name) || "",
       // 처음 보는 컬럼은 버리지 않고 더하기를 먼저 권한다.
       into: isNew ? (same ? column.name : "+") : known[column.name] || "",
       canAdd: !same,
@@ -638,6 +653,7 @@ function draftInto(feed, place, hints, target) {
     open: table.open,
     settle,
     explained: numbers.explained,
+    doubted: numbers.doubted,
     hiding: () => rows.filter((row) => row.hide && row.into !== "+").map((row) => [row.into, row.hide]),
     check() {
       const wrong = numbers.check();
@@ -845,13 +861,16 @@ function explainedOf(drafts) {
     for (const one of drafts) one.draft.settle();
     tell(T.decide.keptAll(left.length));
   };
-  const told = some.map(([one, row]) => [T.decide.columnOf(nameOf(one.feed), row.label), row.reason]);
+  const named = ([one, row]) => T.decide.columnOf(nameOf(one.feed), row.label);
+  const told = some.map((pair) => [named(pair), pair[1].reason]);
+  const doubted = drafts.flatMap((one) => one.draft.doubted().map((row) => named([one, row])));
   return make(
     "div",
     { className: "notice" },
     make("p", {}, T.decide.explained(some.length)),
     make("ul", {}, ...reasonsFor(told, T.decide.because).map((text) => make("li", {}, text))),
     make("p", {}, T.decide.explainedAbout),
+    doubted.length ? make("p", {}, T.decide.explainedBut(doubted.join(", "))) : null,
     button(T.decide.keepAll, keepAll),
   );
 }

@@ -305,6 +305,7 @@ def test_as_many_as_can_wait_are_confirmed_at_once(new_server: Callable[[], Serv
             "feed_id": feed["feed_id"],
             "confirmed_at": None,
             "proposed_at": feed["proposed_at"],
+            "described_at": None,
             "plan": {
                 **shape,
                 "table": feed["target"],
@@ -548,7 +549,7 @@ def test_what_the_program_describes_is_filled_in(office: Office, name: str) -> N
     assert filled("label") == [[None], ["법인 번호"], [None]]
     # 설명이 바뀌기 전에 본 것으로는 정할 수 없다.
     status, answer = office.server.call("/v1/feeds/confirm", {"feeds": [looked]})
-    assert (status, answer["error"]["where"]) == (409, "feeds[0].proposed_at")
+    assert (status, answer["error"]["where"]) == (409, "feeds[0].described_at")
     office.confirm(name)
     program.describe({**told, "label": "바뀐 이름"})
     assert office.server.ask(f"/v1/tables/{name}")["label"] == name
@@ -558,6 +559,33 @@ def test_what_the_program_describes_is_filled_in(office: Office, name: str) -> N
     assert program.one(wider)["reasons"] == ["new_columns"]
     (column,) = [c for c in office.feed(name)["proposal"]["columns"] if c["name"] == "extra"]
     assert (column["filled"]["label"], column["filled"]["from"]["label"]) == ("더한 것", "sender")
+
+
+def test_an_answer_to_a_corrected_description_is_refused(office: Office, name: str) -> None:
+    program = office.program(name)
+    corp = f"{name}_corp"
+    office.start(program, Piece(name, ("no", corp), [("1", "x")], ("no",)))
+    told = {"name": corp, "replacement": "keep", "reason": "회사의 번호입니다."}
+    program.describe({"dataset": name, "columns": [told]})
+    late = Piece(name, ("no", corp), [("2", "9001011234567")], ("no",))
+    assert program.one(late)["reasons"] == ["numbers_found"]
+    feed = office.feed(name)
+    assert feed["described"]["reasons"] == {corp: "회사의 번호입니다."}
+    columns = [
+        {"name": "no", "column": "no"},
+        {"name": corp, "column": corp, "replacement": "keep"},
+    ]
+    plan = {"table": name, "mode": feed["mode"], "group_by": [], "columns": columns}
+    looked = office.choice(name, plan)
+    # 이미 정한 자료라 다시 물은 것이 없어도, 본 까닭을 프로그램이 거두었으면 그 답을 쓰지 않는다.
+    program.describe({"dataset": name, "columns": [{"name": corp, "replacement": "resident"}]})
+    status, answer = office.server.call("/v1/feeds/confirm", {"feeds": [looked]})
+    assert (status, answer["error"]["where"]) == (409, "feeds[0].described_at")
+    assert program.one(late)["reasons"] == ["numbers_found"]
+    # 같은 것을 다시 알린 것은 바뀐 것이 아니다.
+    looked = office.choice(name, plan)
+    program.describe({"dataset": name, "columns": [{"name": corp, "replacement": "resident"}]})
+    assert office.server.call("/v1/feeds/confirm", {"feeds": [looked]})[0] == 200
 
 
 @pytest.mark.parametrize(
@@ -571,6 +599,7 @@ def test_what_the_program_describes_is_filled_in(office: Office, name: str) -> N
         ({"renewed": ["z"]}, "datasets[1]"),
         ({"columns": [{"name": "a"}, {"name": "a"}]}, "datasets[1]"),
         ({"columns": [{"name": "a", "type": "money"}]}, "datasets[1].columns[0].type"),
+        ({"columns": [{"name": "a", NUMBER: "x"}]}, "datasets[1].columns[0]"),
         ({"columns": [{"name": "a", "replacement": "keep"}]}, "datasets[1].columns[0]"),
         ({"columns": [{"name": "a", "reason": "금액"}]}, "datasets[1].columns[0]"),
         (
@@ -621,20 +650,29 @@ def test_descriptions_do_not_pile_up(new_server: Callable[[], Server]) -> None:
     def described(start: int, count: int) -> list[dict[str, Any]]:
         return [{"dataset": f"d_{n}", "target": "x"} for n in range(start, start + count)]
 
-    for start in range(0, 2000, 200):
-        assert program.describe(*described(start, 200))[0] == 200
-    status, answer = program.describe(*described(2000, 1))
+    # 토큰 하나로는 모두의 자리를 채울 수 없다.
+    for start in range(0, 500, 100):
+        assert program.describe(*described(start, 100))[0] == 200
+    status, answer = program.describe(*described(500, 1))
     assert (status, answer["error"]["where"]) == (409, "datasets")
+    for start in range(500, 2000, 500):
+        other = office.program("x")
+        for at in range(start, start + 500, 100):
+            assert other.describe(*described(at, 100))[0] == 200
+    assert office.program("x").describe(*described(2000, 1))[0] == 409
     # 이미 받은 것은 바꿀 수 있다.
     assert program.describe({"dataset": "d_1", "target": "x", "label": "하나"})[0] == 200
     # 오래도록 데이터가 오지 않은 것은 지운다.
     program.one(Piece("d_1", ("a",), [("1",)], mode="append", target="x"))
     ask_db(office, "UPDATE load.description SET told_at = now() - interval '31 days'")
+    kept = "SELECT string_agg(dataset, ',' ORDER BY dataset) FROM load.description"
     assert program.describe(*described(2000, 1))[0] == 200
-    assert ask_db(office, "SELECT string_agg(dataset, ',') FROM load.description") in (
-        "d_1,d_2000",
-        "d_2000,d_1",
-    )
+    assert ask_db(office, kept) == "d_1,d_2000"
+    # 오래된 것을 그대로 다시 알려도, 지우면서 함께 잃지 않는다.
+    ask_db(office, "DELETE FROM load.description WHERE dataset = 'd_1'")
+    ask_db(office, "UPDATE load.description SET told_at = now() - interval '31 days'")
+    assert program.describe(*described(2000, 1))[0] == 200
+    assert ask_db(office, kept) == "d_2000"
 
 
 def test_the_list_tells_what_can_be_answered_there(office: Office, name: str) -> None:

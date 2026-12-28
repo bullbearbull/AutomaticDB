@@ -1,8 +1,8 @@
 """처음 온 컬럼의 이름, 타입, 등급을 사람보다 먼저 채운다.
 
 아는 것이 여럿이면 보내는 쪽이 알린 것, 같은 프로그램의 앞선 자료에서 정한 것, 값을 훑은 규칙의
-차례로 따른다. 다만 타입은 온 값이 모두 들어갈 때만 따르고, 등급은 가장 높은 것을 따른다. 보내는
-쪽이 적지 않은 타입은 온 값을 모두 훑었을 때만 권한다. 번호를 가리지 않는다는 답은 보호를 낮추므로
+차례로 따른다. 다만 타입은 온 값이 모두 들어갈 때만 따르고, 등급은 가장 높은 것을 따른다. 조각에
+적혀 오지 않은 타입은 온 값을 모두 훑었을 때만 권한다. 번호를 가리지 않는다는 답은 보호를 낮추므로
 먼저 고르지 않는다.
 """
 
@@ -59,15 +59,20 @@ def recommend(
 
     kind, source["type"] = _choose_type(column, known, told, is_key=is_key)
     # 보내는 쪽이 그런 번호가 아니라고 적었어도, 다른 까닭으로 가리는 것을 풀지 않는다.
-    hiding = None
+    hidings: list[tuple[str, Judge]] = []
     if known is not None and known.hiding:
-        hiding, source["replacement"] = known.hiding, "known"
-    elif told.get("replacement", "keep") != "keep":
-        hiding, source["replacement"] = told["replacement"], "sender"
-    elif kind in _HOLDS_NUMBERS:
-        hiding = numbers.propose(column["source"]) or numbers.propose(told.get("label", ""))
-        if hiding:
-            source["replacement"] = "rule"
+        hidings.append((known.hiding, "known"))
+    if told.get("replacement", "keep") != "keep":
+        hidings.append((told["replacement"], "sender"))
+    named = numbers.propose(told.get("label", ""))
+    if not hidings:
+        named = numbers.propose(column["source"]) or named
+    if named and kind in _HOLDS_NUMBERS:
+        hidings.append((named, "rule"))
+    # 글 속에서 찾은 번호만 가리는 것보다, 값을 통째로 가리는 것이 먼저다.
+    hiding, by = min(hidings, key=lambda one: one[0] == "inside", default=(None, None))
+    if by is not None:
+        source["replacement"] = by
 
     seen: Seen | None = column.get("seen")
     levels: list[tuple[str, Judge]] = []
@@ -106,13 +111,19 @@ def recommend(
 def _choose_type(
     column: dict[str, Any], known: Known | None, described: dict[str, Any], *, is_key: bool
 ) -> tuple[ColumnType, Judge]:
-    # 조각에는 모두 글자라고 적어 보내는 프로그램이 많다. 그때는 따로 알린 설명을 따른다.
-    told: ColumnType | None = column["type"] if column["type"] != "text" else described.get("type")
     seen: Seen | None = column.get("seen")
     before = FROM_DATABASE.get(known.type) if known else None
 
-    if told is not None:
+    if column["type"] != "text":
+        told: ColumnType = column["type"]
         return (told, "sender") if seen is None or told in seen["fits"] else ("text", "rule")
+    # 조각에는 모두 글자라고 적어 보내는 프로그램이 많다. 그때는 따로 알린 설명을 따른다. 설명은
+    # 행을 보고 적은 것이 아니므로, 바꾸어도 다르게 적히지 않는 것을 모두 보았을 때만 따른다.
+    if "type" in described:
+        if is_key or seen is None or not seen["all"] or described["type"] not in seen["fits"]:
+            return "text", "sender"
+        is_same = described["type"] not in ("bigint", "numeric") or seen.get("same", False)
+        return (described["type"], "sender") if is_same else ("text", "sender")
     if before == "text":
         return "text", "known"
     if seen is None or not seen["all"]:

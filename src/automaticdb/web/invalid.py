@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from typing import Any
 
@@ -10,9 +11,25 @@ from automaticdb.loading.plan import BAD_TABLE
 from automaticdb.say import Say
 from automaticdb.web.envelope import ApiError
 
+#: 칸의 이름으로 보이는 것. 숫자가 있으면 번호일 수 있다.
+_FIELD_NAME = re.compile("[a-z][a-z_]{0,39}")
+_SEE_FORMAT = Say(
+    "입력한 내용을 확인하세요. 요청 형식은 GET /v1/openapi.json에 있습니다.",
+    "Check what you entered. The request format is at GET /v1/openapi.json.",
+)
+
 
 def explain(first: Mapping[str, Any], location: tuple[int | str, ...]) -> ApiError:
     """pydantic이 찾은 첫 잘못. 받은 값은 그대로 돌려주지 않고 어디가 틀렸는지만 알린다."""
+    if first["type"] == "extra_forbidden" and not _FIELD_NAME.fullmatch(str(location[-1])):
+        # 모르는 칸의 이름도 받은 값이다. 칸의 이름으로 보이지 않으면 어디에 있는지만 알린다.
+        return ApiError(
+            "invalid_request",
+            Say("알 수 없는 항목이 있습니다.", "There's a field that isn't recognized."),
+            where=_where(location[:-1]),
+            what_to_do=_SEE_FORMAT,
+            retry="after_fix",
+        )
     where = _where(location)
     if first["type"] == UNUSABLE_NAME:
         return ApiError(
@@ -44,10 +61,7 @@ def unreadable(where: str | None) -> ApiError:
         "invalid_request",
         Say("요청 형식이 올바르지 않습니다.", "The request isn't in the right format."),
         where=where,
-        what_to_do=Say(
-            "입력한 내용을 확인하세요. 요청 형식은 GET /v1/openapi.json에 있습니다.",
-            "Check what you entered. The request format is at GET /v1/openapi.json.",
-        ),
+        what_to_do=_SEE_FORMAT,
         retry="after_fix",
     )
 

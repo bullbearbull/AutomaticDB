@@ -73,7 +73,8 @@ async def list_feeds(request: Request, person: LoggedIn) -> JSONResponse:
             SELECT f.feed_id, f.service, f.dataset, f.target, a.name AS by, f.created_at,
                    t.name AS table, t.label AS table_label, t.hidden_at IS NOT NULL AS table_hidden,
                    f.mode, f.group_by, f.renewed, f.sent, f.confirmed_at,
-                   f.proposal, asked_at AS proposed_at, last.loaded_at, d.told AS described,
+                   f.proposal, f.proposed_at, last.loaded_at,
+                   d.told AS described, d.told_at AS described_at,
                    -- 줄 수는 PostgreSQL이 어림해 둔 것이다. 세지 않은 표는 빈 값으로 준다.
                    (SELECT nullif(c.reltuples, -1)::bigint FROM pg_class c
                     WHERE c.oid = to_regclass('business.' || t.name)) AS approx_rows,
@@ -94,7 +95,6 @@ async def list_feeds(request: Request, person: LoggedIn) -> JSONResponse:
             FROM load.feed f JOIN access.account a USING (account_id)
             LEFT JOIN catalog.table_entry t USING (table_id)
             LEFT JOIN load.description d USING (service, dataset, target)
-            LEFT JOIN load.asked USING (feed_id)
             LEFT JOIN LATERAL (
                 SELECT max(b.loaded_at) AS loaded_at FROM load.batch b
                 WHERE b.table_id = f.table_id AND b.feed_id = f.feed_id AND b.status = 'loaded'

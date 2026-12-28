@@ -472,8 +472,8 @@ REASONS: dict[Reason, tuple[str, Say, Say, Retry]] = {
     "feed_asked_again": (
         "conflict",
         Say(
-            "그사이에 새 데이터가 와서 미리 입력한 값이 달라졌습니다.",
-            "New data has arrived and changed the values filled in for you.",
+            "그사이에 새 데이터나 설명이 와서 미리 입력한 값이 달라졌습니다.",
+            "New data or a new description has arrived and changed what was filled in for you.",
         ),
         Say(
             "목록을 다시 열어 바뀐 값을 확인하세요.",

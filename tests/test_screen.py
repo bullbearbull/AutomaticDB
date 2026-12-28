@@ -864,7 +864,7 @@ def test_what_a_program_describes_is_shown(screen: Screen) -> None:
     page = screen.page
     names = ("company", "statement", "news")
     program = connect(screen, *names)
-    corp = "법인등록번호는 회사의 번호입니다."
+    corp = "법인등록번호는\n\n회사의 번호입니다."
     money = {"type": "bigint", "unit": "원", "replacement": "keep", "reason": "금액입니다."}
     company = {
         "dataset": "company",
@@ -896,44 +896,57 @@ def test_what_a_program_describes_is_shown(screen: Screen) -> None:
             ["corp_code"],
         ),
         Piece("statement", ["firm", "rcept_no", "amount"], [("1", "R1", "7")], ["firm"], "replace"),
-        Piece("news", ["no", "body"], [("1", "글")], ["no"]),
+        # 자바스크립트에 늘 있는 이름의 컬럼도 설명이 없으면 묻지 않는다.
+        Piece("news", ["no", "body", "constructor"], [("1", "글", "가")], ["no"]),
     ]
     program.send(*pieces)
 
     screen.button("프로그램 연동")
     item = page.get_by_role("listitem")
     expect(item).to_contain_text("기업 개황, news, 재무제표.")
+    expect(item).to_contain_text("보이는 값이 있어 확인이 필요한 컬럼: 법인등록번호.")
     # 번호의 모양이 아직 나오지 않았어도, 뒤에 멈추기 쉬운 컬럼은 처음에 함께 묻는다.
-    expect(item).to_contain_text("확인이 필요한 컬럼: 법인등록번호, 자본금, 당기 금액.")
+    expect(item).to_contain_text("개인 번호인지 확인이 필요한 컬럼: 자본금, 당기 금액.")
+    expect(item).to_contain_text("비어도 확인 없이 저장하는 컬럼: 재무제표의 접수번호.")
     expect(page.get_by_role("row", name="기업 개황")).to_contain_text("collector · company")
     screen.picture("44-설명을 보낸 데이터")
     screen.button("확인하고 추가")
     block = {name: page.get_by_role("group", name=name) for name in ("기업 개황", "재무제표")}
     expect(block["기업 개황"].get_by_label("표 이름")).to_have_value("기업 개황")
-    expect(block["기업 개황"]).to_contain_text(f"프로그램의 설명 (법인등록번호): {corp}")
+    # 까닭이 있어도 번호로 보이는 값이 나온 컬럼은 따로 묻고, 줄을 바꿔 적은 까닭은 한 줄로 보인다.
+    expect(block["기업 개황"]).to_contain_text("값이 있는 컬럼: 법인등록번호 (jurir_no).")
+    told = "프로그램의 설명 (법인등록번호): 법인등록번호는 회사의 번호입니다."
+    expect(block["기업 개황"].get_by_text(told, exact=True)).to_be_visible()
     expect(block["재무제표"]).to_contain_text("회사 값이 같은 행을 한 그룹으로")
     expect(block["재무제표"]).to_contain_text("비교에서 제외할 컬럼: 접수번호.")
-    ask = block["기업 개황"].get_by_label("법인등록번호 (jurir_no), 자본금 (capital) 컬럼에")
+    doubted = block["기업 개황"].get_by_label("법인등록번호 (jurir_no) 컬럼에")
+    ask = block["기업 개황"].get_by_label("자본금 (capital) 컬럼에")
     other = block["재무제표"].get_by_label("당기 금액 (amount) 컬럼에")
     expect(ask).to_have_value("")
-    expect(page.get_by_text("설명한 컬럼이 3개 있습니다")).to_be_visible()
+    expect(page.get_by_text("설명한 컬럼이 2개 있습니다")).to_be_visible()
+    expect(page.get_by_text("따로 선택하세요: 기업 개황의 법인등록번호.")).to_be_visible()
     screen.picture("45-설명을 보고 정하기")
     # 답하지 않으면 저장하지 않는다.
     screen.button("표 3개 만들고 연동 시작")
-    wrong = page.get_by_text("'법인등록번호 (jurir_no)' 컬럼의 번호 처리 방법")
+    wrong = page.get_by_text("'자본금 (capital)' 컬럼의 번호 처리 방법")
     expect(wrong).to_be_visible()
 
-    # 사람이 이미 답한 것은 한꺼번에 답해도 바뀌지 않는다.
+    # 사람이 이미 답한 것과 번호로 보이는 값이 나온 것은 한꺼번에 답해도 바뀌지 않는다.
     other.select_option("예, 가려서 저장")
     screen.button("모두 그대로 저장으로 선택")
-    expect(page.get_by_role("status")).to_contain_text("컬럼 2개를")
+    expect(page.get_by_role("status")).to_contain_text("컬럼 1개를")
     expect(ask).to_have_value("keep")
     expect(wrong).to_be_hidden()
     expect(other).to_have_value("inside")
-    other.select_option("아니요, 그대로 저장")
+    expect(doubted).to_have_value("")
+    for one in (other, doubted):
+        one.select_option("아니요, 그대로 저장")
     block["기업 개황"].get_by_text("DB 이름 보기").click()
     expect(block["기업 개황"].get_by_label("행 단위")).to_have_value("회사 하나")
     expect(block["기업 개황"]).to_contain_text("회사마다 하나씩 붙는 번호")
+    capital = block["기업 개황"].get_by_role("row", name="capital")
+    expect(capital.get_by_label("capital 타입")).to_have_value("bigint")
+    expect(capital).to_contain_text("프로그램이 표시")
     screen.picture("46-설명이 채워진 표")
     screen.button("표 3개 만들고 연동 시작")
     expect(page.get_by_role("status")).to_contain_text("설정했습니다")
@@ -955,10 +968,17 @@ def test_what_a_program_describes_is_shown(screen: Screen) -> None:
     # 받던 데이터가 멈추었을 때에도 프로그램의 설명을 보고 답한다.
     body = {"name": "body", "replacement": "keep", "reason": "기사 번호입니다."}
     assert program.describe({"dataset": "news", "columns": [body]})[0] == 200
-    late = Piece("news", ["no", "body"], [("2", "9001011234567")], ["no"])
+    late = Piece("news", ["no", "body", "constructor"], [("2", "9001011234567", "가")], ["no"])
     assert program.one(late)["reasons"] == ["numbers_found"]
     screen.button("프로그램 연동")
     expect(item).to_contain_text("프로그램의 설명 (body): 기사 번호입니다.")
+    # 누르기 전에 설명이 바뀌었으면 바뀐 설명을 보인 뒤에 답을 받는다.
+    body["reason"] = "기사마다 붙는 번호입니다."
+    assert program.describe({"dataset": "news", "columns": [body]})[0] == 200
+    screen.button("개인 번호가 아님")
+    screen.button("가리지 않고 저장")
+    expect(page.get_by_role("status")).to_contain_text("미리 입력한 값이 달라졌습니다")
+    expect(item).to_contain_text("프로그램의 설명 (body): 기사마다 붙는 번호입니다.")
     screen.picture("47-멈춘 까닭과 설명")
     screen.button("개인 번호가 아님")
     screen.button("가리지 않고 저장")

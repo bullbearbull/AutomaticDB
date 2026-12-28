@@ -192,6 +192,16 @@ def test_a_description_is_followed_but_never_lowers_protection() -> None:
     # 앞서 정한 등급이 더 높으면 그것을 따르고, 값이 들어가지 않는 타입은 따르지 않는다.
     assert (plain["sensitivity"], plain["from"]["sensitivity"]) == ("L1", "known")
     assert fill(None, told, seen=look(["가"]))["type"] == "text"
+    # 키이거나, 온 값을 모두 보지 못했거나, 숫자로 바꾸면 다르게 적히면 알린 타입을 따르지 않는다.
+    assert fill(None, told, seen=numbers, is_key=True)["type"] == "text"
+    assert fill(None, told)["type"] == "text"
+    unsure: list[Any] = [
+        {**numbers, "all": False},
+        {key: value for key, value in numbers.items() if key != "same"},
+        look(["7.", "8"]),
+        merge(look(["7.", "8"]), numbers),
+    ]
+    assert {fill(None, told, seen=one)["type"] for one in unsure} == {"text"}
     # 조각에 적은 타입이 있으면 그것이 먼저다. 이름으로 번호인 것을 알면 숫자로 권하지 않는다.
     assert fill(None, told, type="bigint")["type"] == "bigint"
     counted = look(map(str, range(30)))
@@ -201,6 +211,10 @@ def test_a_description_is_followed_but_never_lowers_protection() -> None:
     keep = {"replacement": "keep", "reason": "회사의 번호입니다."}
     sealed = Known("비고", "", None, "text", "L3", "inside", is_key=False)
     assert fill(sealed, keep)["replacement"] == "inside"
+    # 글 속의 번호만 가리던 컬럼이라도, 값이 통째로 번호라고 알리면 통째로 가린다.
+    for whole in ({"replacement": "passport"}, {"label": "여권번호"}):
+        assert fill(sealed, whole)["replacement"] == "passport"
+    assert fill(sealed, source="여권번호")["replacement"] == "inside"
     assert fill(None, keep, source="주민등록번호")["replacement"] == "resident"
     assert fill(None, keep, seen=look(["9001011234567"]))["replacement"] is None
     masked = fill(None, {"replacement": "card", "type": "bigint"})

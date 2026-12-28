@@ -203,7 +203,9 @@ class Office:
     def choice(self, dataset: str, plan: dict[str, Any]) -> dict[str, Any]:
         """지금 목록에 보이는 자료를 이렇게 확정하겠다는 것."""
         feed = self.feed(dataset)
-        seen = {one: feed[one] for one in ("feed_id", "confirmed_at", "proposed_at")}
+        seen = {
+            one: feed[one] for one in ("feed_id", "confirmed_at", "proposed_at", "described_at")
+        }
         return seen | {"plan": plan}
 
     def filled(self, dataset: str, *what: str) -> list[list[Any]]:

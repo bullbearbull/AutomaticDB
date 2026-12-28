@@ -12,10 +12,5 @@ CREATE TABLE load.description (
     PRIMARY KEY (service, dataset, target)
 );
 GRANT SELECT, INSERT, UPDATE (told, token_id, told_at), DELETE ON load.description TO loader;
-
--- 사람에게 물은 때. 설명이 바뀌면 채워 둔 값도 바뀌므로, 그때 다시 물은 것으로 본다.
-CREATE VIEW load.asked AS
-SELECT feed_id, greatest(f.proposed_at, d.told_at) AS asked_at
-FROM load.feed f LEFT JOIN load.description d USING (service, dataset, target)
-WHERE f.proposal IS NOT NULL;
-GRANT SELECT ON load.asked TO loader, schema_writer;
+-- 확정할 때, 사람이 화면에서 본 뒤에 설명이 바뀌었는지 본다. 설명의 내용은 읽지 않는다.
+GRANT SELECT (service, dataset, target, told_at) ON load.description TO schema_writer;

@@ -185,6 +185,7 @@ td :is(input:not([type='checkbox'], [type='radio']), select) { font-size: var(--
 mark { background: var(--caution); color: inherit; padding: 0 3px; }     /* 잠깐 열어 본 원래 값 */
 .name { font-weight: 500; }
 .field > .lines { white-space: pre-line; }
+.field > .warned { max-width: none; }
 .name ~ small, .looks > .quiet, td small { display: block; font-size: var(--size-small); color: var(--muted); }
 
 /* ---- 상태: 모양, 글자, 색의 차례로 알린다 ---- */
