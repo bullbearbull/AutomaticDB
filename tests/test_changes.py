@@ -246,7 +246,10 @@ def test_what_each_role_can_do(new_server: Callable[[], Server]) -> None:
     new = Load(server, ORDERS, "by_an_editor", new={"beonho": {"is_key": True}})
     reveal = {"action": "number.reveal", "table": "orders", "column": "beonho", "rows": [["A-1"]]}
     words = {"label": "x", "row_meaning": "x", "description": ""}
+    assert server.ask("/v1/feeds")["ai"] == "unavailable"
     become("editor")
+    # AI를 켜고 끄는 것은 관리자의 일이다.
+    assert server.ask("/v1/feeds")["ai"] is None
     more.run()
     for status, answer in (
         new.open(),

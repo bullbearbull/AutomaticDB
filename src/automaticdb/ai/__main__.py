@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from automaticdb.ai import names
-from automaticdb.ai.llama import Llama, NotAnswered
+from automaticdb.ai.llama import Abandoned, Llama, NotAnswered
 from automaticdb.ai.model import pick, total_memory
 from automaticdb.ai.store import Store
 from automaticdb.process import stop_when_abandoned
@@ -30,10 +30,13 @@ class Helper:
         self.store = Store(folder, model) if model is not None and program is not None else None
         self.llama = Llama(program, folder) if program is not None else None
         self.is_built = program is not None
+        #: 마지막에 부탁받은 이름을 짓지 못했다.
+        self.trouble = False
 
     def answer(self, asked: dict[str, Any]) -> dict[str, Any]:
         match asked["do"]:
             case "use" if self.store is not None:
+                self.trouble = False
                 self.store.use()
             case "drop" if self.store is not None and self.llama is not None:
                 self.llama.abandon()
@@ -55,6 +58,7 @@ class Helper:
             "size": model.size,
             "uses": model.uses,
             "done": self.store.done,
+            "trouble": self.trouble,
         }
 
     def _name(self, asked: dict[str, Any]) -> dict[str, Any]:
@@ -62,9 +66,16 @@ class Helper:
             return {"names": None}
         try:
             said = self.llama.ask(self.store.path, names.question(asked))
-            return {"names": names.read(said, asked)}
-        except (NotAnswered, ValueError, KeyError, TypeError):
+            told = names.read(said, asked)
+        except Abandoned:
             return {"names": None}
+        except (NotAnswered, ValueError, KeyError, TypeError) as error:
+            self.trouble = True
+            why = str(error) if isinstance(error, NotAnswered) else type(error).__qualname__
+            print(f"AI가 이름을 짓지 못했습니다: {why}", file=sys.stderr, flush=True)
+            return {"names": None}
+        self.trouble = False
+        return {"names": told}
 
 
 class _Handler(socketserver.StreamRequestHandler):

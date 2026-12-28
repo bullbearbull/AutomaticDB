@@ -22,6 +22,7 @@ from automaticdb.access.secret import digest, new_token
 from automaticdb.loading.sealing import new_private_key, open_answer, public_part
 from automaticdb.web.caller import LoggedIn
 from automaticdb.web.envelope import success
+from automaticdb.web.helper import Status
 from automaticdb.web.jobs import hand_over
 from automaticdb.web.services import services
 
@@ -198,10 +199,14 @@ class UseAi(_Strict):
     use: bool
 
 
+def _told(status: Status) -> dict[str, Any]:
+    return status.model_dump(exclude_unset=True)
+
+
 @router.get("/ai", summary="이름을 지어 주는 이 컴퓨터의 AI")
 async def read_ai(request: Request, person: LoggedIn) -> JSONResponse:
     person.require(SETTINGS_MANAGE)
-    return success(request.state.request_id, await services(request).helper.status())
+    return success(request.state.request_id, _told(await services(request).helper.status()))
 
 
 # 데이터를 보는 범위도 보호도 달라지지 않으므로 기기 확인을 묻지 않는다.
@@ -209,4 +214,6 @@ async def read_ai(request: Request, person: LoggedIn) -> JSONResponse:
 async def change_ai(request: Request, person: LoggedIn, body: UseAi) -> JSONResponse:
     person.require(SETTINGS_MANAGE)
     status = await services(request).helper.change("use" if body.use else "drop")
-    return success(request.state.request_id, status)
+    # 모델을 새로 받으면 될 수 있다.
+    await services(request).namer.start_over()
+    return success(request.state.request_id, _told(status))

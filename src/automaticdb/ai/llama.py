@@ -30,11 +30,19 @@ class NotAnswered(Exception):
     """켜지지 않았거나, 제때 답하지 않았거나, 쓸 수 없는 답을 했다."""
 
 
+class Abandoned(NotAnswered):
+    """이쪽에서 그만두게 했다."""
+
+
 def find_llama() -> Path | None:
     """`llama-server`의 자리. 없으면 AI 없이 돈다."""
     # 다른 폴더에서 켜므로 끝까지 적힌 경로로 바꾼다.
     chosen = Path(os.environ.get("AUTOMATICDB_LLAMA") or _BUNDLED).absolute()
     return chosen if chosen.is_file() else None
+
+
+class _NotStarted(OSError):
+    pass
 
 
 class _Local(HTTPConnection):
@@ -59,23 +67,27 @@ class Llama:
         self._lock = threading.Lock()
         self._process: subprocess.Popen[bytes] | None = None
         self._timer: threading.Timer | None = None
+        self._is_abandoned = False
 
     def ask(self, model: Path, body: dict[str, Any]) -> str:
         with self._lock:
             self._keep()
+            self._is_abandoned = False
             try:
                 if self._process is None or self._process.poll() is not None:
                     self._start(model)
                 said = self._call("POST", "/v1/chat/completions", body, ANSWER_LIMIT_S)
                 choice = json.loads(said)["choices"][0]
                 if choice["finish_reason"] != "stop":
-                    raise NotAnswered
+                    raise ValueError("답이 끝나지 않았다")
                 content: str = choice["message"]["content"]
                 return content
             except (OSError, HTTPException, ValueError, KeyError, IndexError) as error:
                 # 답을 기다리다 만 것이 남아 다음 답을 늦추지 않게 끈다.
                 self._stop()
-                raise NotAnswered from error
+                if self._is_abandoned:
+                    raise Abandoned from error
+                raise NotAnswered(_kind(error)) from error
             finally:
                 if self._process is not None:
                     self._timer = threading.Timer(self._idle_s, self.rest)
@@ -90,6 +102,7 @@ class Llama:
     def abandon(self) -> None:
         """답을 기다리는 쪽이 있어도 바로 끈다. 저장할 것이 없어 강제로 끝내도 된다."""
         process = self._process
+        self._is_abandoned = True
         if process is not None:
             process.kill()
 
@@ -128,7 +141,7 @@ class Llama:
                 self._call("GET", "/health", None, 5)
                 return
             time.sleep(0.2)
-        raise OSError("켜지지 않았다")
+        raise _NotStarted
 
     def _call(self, method: str, path: str, body: dict[str, Any] | None, timeout: float) -> bytes:
         with contextlib.closing(_Local(self._socket, timeout)) as conn:
@@ -150,6 +163,11 @@ class Llama:
             self._process.kill()
             self._process.wait()
         self._process = None
+
+
+def _kind(error: Exception) -> str:
+    """기록에 남길 까닭. 답의 문구에는 데이터의 이름이 섞이므로 종류만 적는다."""
+    return "켜지지 않았습니다" if isinstance(error, _NotStarted) else type(error).__qualname__
 
 
 def _threads() -> int:

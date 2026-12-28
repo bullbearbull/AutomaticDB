@@ -30,7 +30,7 @@ class Services:
     cookie: str
 
 
-def _pool(folder: str, role: str) -> AsyncConnectionPool:
+def _pool(folder: str, role: str, size: int = WEB_POOL_SIZE) -> AsyncConnectionPool:
     return AsyncConnectionPool(
         kwargs={
             "host": folder,
@@ -40,7 +40,7 @@ def _pool(folder: str, role: str) -> AsyncConnectionPool:
             "autocommit": True,
         },
         min_size=1,
-        max_size=WEB_POOL_SIZE,
+        max_size=size,
         timeout=5,
         check=AsyncConnectionPool.check_connection,
         open=False,
@@ -48,7 +48,8 @@ def _pool(folder: str, role: str) -> AsyncConnectionPool:
 
 
 def make_services(folder: str, port: str, site: Site, helper: Helper) -> Services:
-    loader = _pool(folder, LOADER_ROLE)
+    # 하나는 AI에게 묻는 동안 쓴다.
+    loader = _pool(folder, LOADER_ROLE, WEB_POOL_SIZE + 1)
     return Services(
         reader=_pool(folder, READER_ROLE),
         state=_pool(folder, STATE_ROLE),

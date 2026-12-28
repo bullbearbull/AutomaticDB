@@ -221,6 +221,8 @@ const EN = {
     loadingAbout: "The download continues if you leave this page.",
     progress: "Downloaded",
     ready: (model, uses) => `${model} is on. It uses up to ${uses} of memory while suggesting names.`,
+    trouble:
+      "The last names could not be suggested: the model did not start or did not answer in time. If this keeps happening, choose 'Turn off' to delete the model, then download it again.",
     stop: "Turn off",
     stopAsk: (size) => `This deletes the model file (${size}). To use it again, you'll have to download it again.`,
     stopSure: "Delete",
@@ -526,6 +528,7 @@ const EN = {
     toCheck: (names) => `Check whether these contain personal ID numbers: ${names}.`,
     renewed: (names) => `Saved without asking even if values change or come empty: ${names}.`,
     namedByAi: "Some names were suggested by AI.",
+    rowUnitByAi: (units) => `AI suggested what each row is: ${units}`,
     naming: "AI is suggesting names. You don't have to wait to add the data.",
     aiOffer: "Some columns have no name. Turn on AI suggestions to get names that are easy to read.",
     aiSettings: "AI suggestion settings",
@@ -665,7 +668,12 @@ const EN = {
     markedAs: (types) => `Marked by the program as: ${types}`,
     aboutColumn: (about, unit) => [about, unit && `Unit: ${unit}`].filter(Boolean).join(" · "),
     sources: { sender: "marked by the program", known: "same as earlier data", rule: "a guess", ai: "suggested by AI" },
-    tableByAi: "The table name was suggested by AI.",
+    tableByAi: (isNamed, unit) => {
+      if (!unit) return "The table name was suggested by AI.";
+      return isNamed
+        ? `The table name and what each row is (${unit}) were suggested by AI.`
+        : `What each row is (${unit}) was suggested by AI.`;
+    },
     withSource: (name, source) => (source ? `${name} (${source})` : name),
 
     columns: (taken, left) => `View ${plural(taken, "column")}${left ? ` (${count(left)} not saved)` : ""} and database name`,

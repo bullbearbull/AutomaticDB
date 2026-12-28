@@ -241,6 +241,8 @@ const KO = {
     loadingAbout: "다른 화면으로 이동해도 계속 내려받습니다.",
     progress: "내려받은 양",
     ready: (model, uses) => `${model} 모델을 사용하고 있습니다. 이름을 추천하는 동안 메모리를 ${uses}까지 사용합니다.`,
+    trouble:
+      "최근에 이름을 추천하지 못했습니다. 모델이 실행되지 않거나 제때 응답하지 않았습니다. 계속되면 '사용 안 함'을 눌러 모델을 삭제하고 다시 내려받으세요.",
     stop: "사용 안 함",
     stopAsk: (size) => `모델 파일(${size})을 삭제합니다. 다시 사용하려면 새로 내려받아야 합니다.`,
     stopSure: "삭제",
@@ -550,6 +552,7 @@ const KO = {
     toCheck: (names) => `개인 번호인지 확인이 필요한 컬럼: ${names}.`,
     renewed: (names) => `값이 바뀌거나 비어도 확인 없이 저장하는 컬럼: ${names}.`,
     namedByAi: "AI가 추천한 이름이 있습니다.",
+    rowUnitByAi: (units) => `AI가 추천한 행 단위가 있습니다: ${units}`,
     naming: "AI가 이름을 추천하고 있습니다. 기다리지 않고 추가해도 됩니다.",
     aiOffer: "이름이 없는 컬럼이 있습니다. AI 추천을 켜면 알아보기 쉬운 이름을 추천합니다.",
     aiSettings: "AI 추천 설정",
@@ -692,7 +695,8 @@ const KO = {
     aboutColumn: (about, unit) => [about, unit && `단위: ${unit}`].filter(Boolean).join(" · "),
     // 먼저 채워 둔 값이 어디서 왔는가. 사람이 정한 것에는 적지 않는다.
     sources: { sender: "프로그램이 표시", known: "이전 데이터와 동일", rule: "자동 추정", ai: "AI 추천" },
-    tableByAi: "표 이름은 AI 추천입니다.",
+    tableByAi: (isNamed, unit) =>
+      `${[isNamed && "표 이름", unit && `행 단위(${unit})`].filter(Boolean).join("과 ")}${unit ? "는" : "은"} AI 추천입니다.`,
     withSource: (name, source) => (source ? `${name} (${source})` : name),
 
     columns: (taken, left) => `컬럼 ${count(taken)}개${left ? `(저장 안 함 ${count(left)}개)` : ""}와 DB 이름 보기`,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from typing import Any
 
 import psycopg
@@ -12,8 +13,21 @@ COLUMNS = """
     (SELECT coalesce(jsonb_object_agg(one.key, e.name), '{}')
      FROM jsonb_each_text(f.columns) one
      LEFT JOIN catalog.column_entry e
-         ON e.column_id = one.value::bigint AND e.hidden_at IS NULL) AS columns
+         ON e.column_id = one.value::bigint AND e.hidden_at IS NULL) AS columns,
+    -- 넣던 표에 이미 있는 컬럼의 이름.
+    (SELECT coalesce(jsonb_agg(e.label), '[]') FROM catalog.column_entry e
+     WHERE e.table_id = f.table_id AND e.hidden_at IS NULL) AS labels
 """
+#: 하루에 AI에게 물을 컬럼의 수. 데이터 하나에서와, 모두 합해서.
+_DAILY = 500
+_DAILY_IN_ALL = 2000
+#: 지금 AI에게 물어도 되는 데이터.
+WANTED = f"""(
+    coalesce(g.not_before <= now(), true)
+    AND NOT coalesce(g.asked_on = current_date AND g.asked >= {_DAILY}, false)
+    AND (SELECT coalesce(sum(asked), 0) FROM load.guess
+         WHERE asked_on = current_date) < {_DAILY_IN_ALL}
+)"""
 #: 물어 둔 것과, 그것을 먼저 채우는 데에 쓰는 것.
 ASKED = f"""
     SELECT f.feed_id, f.service, f.dataset, f.proposal, {COLUMNS},
@@ -75,6 +89,23 @@ async def _fill_in(conn: psycopg.AsyncConnection, feeds: list[dict[str, Any]]) -
             (feed["guess"] or {"columns": {}})["columns"].get(column["name"]),
             is_key=column["name"] in feed["proposal"]["keys"],
         )
+    for feed in feeds:
+        _drop_twins(feed)
+
+
+def _drop_twins(feed: dict[str, Any]) -> None:
+    """AI가 지은 이름이 표의 다른 이름과 같으면 쓰지 않는다. 어느 컬럼인지 알 수 없게 된다."""
+    labels = feed.pop("labels")
+    filled = [
+        one["filled"] for one in (feed["proposal"] or {"columns": []})["columns"] if "filled" in one
+    ]
+    count = Counter(one["label"] for one in filled)
+    if feed["table"] and not feed["table_hidden"]:
+        count.update(labels)
+    for one in filled:
+        if one["from"].get("label") == "ai" and count[one["label"]] > 1:
+            one["label"] = None
+            del one["from"]["label"]
 
 
 def _take_columns(feed: dict[str, Any]) -> dict[str, dict[str, Any]]:

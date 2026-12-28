@@ -125,7 +125,10 @@ function refill(rows) {
     const before = row.filled;
     row.filled = filledOf(row.column);
     if (row.label === before.label) row.label = row.filled.label;
-    if (row.level === before.level && !row.before) row.level = row.filled.level;
+    // 번호를 가리기로 했으면, 되돌릴 때 쓸 등급을 고친다.
+    if (row.before) {
+      if (row.before[1] === before.level) row.before[1] = row.filled.level;
+    } else if (row.level === before.level) row.level = row.filled.level;
   }
 }
 
@@ -135,9 +138,7 @@ function takeNames(feed, now) {
   const filled = new Map((now.proposal?.columns || []).map((column) => [column.name, column.filled]));
   for (const column of feed.proposal?.columns || []) {
     const { label, sensitivity, from } = filled.get(column.name) || {};
-    if (!column.filled || !from) continue;
-    Object.assign(column.filled, { label, sensitivity });
-    Object.assign(column.filled.from, { sensitivity: from.sensitivity }, from.label && { label: from.label });
+    if (column.filled && from) Object.assign(column.filled, { label, sensitivity, from });
   }
 }
 
@@ -448,8 +449,13 @@ function draftNew(feed, place, hints) {
   const label = bind(make("input", { className: "given", maxLength: 60, "aria-label": T.imports.tableName }), state, "label");
   follow(() => (label.size = widthOf(state.label)));
   let given = state.label;
-  const byAi = make("p", { className: "quiet" }, T.decide.tableByAi);
-  follow(() => (byAi.hidden = Boolean(told) || !feed.guess.label || state.label !== tableLabel()));
+  const byAi = make("p", { className: "quiet" });
+  follow(() => {
+    const isNamed = !told && Boolean(feed.guess.label) && state.label === tableLabel();
+    const unit = !state.isOwnMeaning && feed.guess.row_meaning ? state.meaning : "";
+    byAi.hidden = !isNamed && !unit;
+    byAi.textContent = byAi.hidden ? "" : T.decide.tableByAi(isNamed, unit);
+  });
   const mode = bind(
     choice(
       Object.entries(WAYS).filter(([one]) => one !== "replace" || groups.length),
@@ -789,7 +795,11 @@ async function showDecide(feeds, found = { numbers: [], renewed: [] }, isSure = 
     const isNew = some.every((one) => one.draft.isNew);
     for (const one of drafts) {
       one.place.hidden = !one.take.checked;
-      one.name.textContent = nameOf(one.feed);
+      const name = nameOf(one.feed);
+      one.name.textContent = name;
+      one.block.setAttribute("aria-label", name);
+      // 이름을 따로 붙였으면 프로그램이 부르는 이름도 보인다.
+      one.sent.hidden = name === one.feed.dataset;
     }
     title.textContent =
       drafts.length === 1
@@ -802,6 +812,8 @@ async function showDecide(feeds, found = { numbers: [], renewed: [] }, isSure = 
   for (const one of await Promise.all(feeds.map((feed) => draftOf(feed, tables, found)))) {
     one.take = make("input", { type: "checkbox", checked: true, onchange: settle });
     one.name = make("span", {});
+    one.sent = make("span", { className: "quiet" }, one.feed.dataset);
+    one.block = make("section", { className: "each", role: "group" });
     one.onDraw = settle;
     drafts.push(one);
   }
@@ -843,28 +855,26 @@ async function showDecide(feeds, found = { numbers: [], renewed: [] }, isSure = 
   };
 
   // 여럿 가운데 하나를 치워도 나머지에 적은 것은 남는다.
-  const dismiss = (one, block) => async () => {
+  const dismiss = (one) => async () => {
     await call(`/v1/feeds/${one.feed.feed_id}/dismiss`, {});
     drafts.splice(drafts.indexOf(one), 1);
-    block.remove();
+    one.block.remove();
     if (drafts.length) settle();
     else await showFeeds();
     tell(T.feeds.dismissed);
   };
   const listed = (one) => {
-    const { dataset } = one.feed;
-    const block = make("section", { className: "each", role: "group", "aria-label": nameOf(one.feed) });
-    block.append(
+    one.block.replaceChildren(
       make(
         "div",
         { className: "run-head" },
         make("h2", {}, make("label", {}, one.take, " ", one.name)),
-        nameOf(one.feed) === dataset ? null : make("span", { className: "quiet" }, dataset),
-        button(T.feeds.dismiss, dismiss(one, block), { className: "link" }),
+        one.sent,
+        button(T.feeds.dismiss, dismiss(one), { className: "link" }),
       ),
       one.place,
     );
-    return block;
+    return one.block;
   };
   const [only] = drafts;
   const alone = drafts.length === 1;

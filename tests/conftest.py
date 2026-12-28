@@ -214,6 +214,19 @@ with psycopg.connect(host=folder, dbname=database, user=role, autocommit=True) a
 """
 
 
+def pids_of(server: Server, module: str) -> list[int]:
+    """관리 프로세스가 켠 자식과, 그 자식이 켠 것들."""
+    assert server.process is not None
+    found = subprocess.run(
+        ["ps", "-Ao", "pid=,pgid=,ppid=,args="], capture_output=True, text=True, check=True
+    )
+    rows = [line.split(None, 3) for line in found.stdout.splitlines()]
+    leader = next(
+        pid for pid, _, ppid, args in rows if ppid == str(server.process.pid) and module in args
+    )
+    return [int(leader)] + [int(p) for p, group, _, _ in rows if group == leader and p != leader]
+
+
 def run_python(account: str, code: str, *arguments: str) -> subprocess.CompletedProcess[str]:
     """그 운영체제 계정으로 파이썬 코드를 돌린다. 보통 사용자이면 자기 계정으로만 돌린다."""
     return subprocess.run(

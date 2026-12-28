@@ -15,12 +15,12 @@ from pydantic import Field
 from automaticdb.access import limits
 from automaticdb.access.change import NO_NUL, Strict
 from automaticdb.access.job import ConfirmFeeds
-from automaticdb.access.permission import DATA_LOAD, SCHEMA_APPROVE
+from automaticdb.access.permission import DATA_LOAD, ROLES, SCHEMA_APPROVE, SETTINGS_MANAGE
 from automaticdb.loading.plan import FeedChoices
 from automaticdb.say import Say
 from automaticdb.web.caller import LoggedIn, Person
 from automaticdb.web.envelope import ApiError, success
-from automaticdb.web.filling import COLUMNS, find_unnamed
+from automaticdb.web.filling import COLUMNS, WANTED, find_unnamed
 from automaticdb.web.jobs import hand_over
 from automaticdb.web.pieces import ANSWERED, MOVED, NOT_SEALABLE, UNANSWERED, Stop
 from automaticdb.web.services import services
@@ -33,9 +33,6 @@ _LISTED = 200
 _LOOKED = 5000
 
 Id = Annotated[int, Path(ge=1, le=2**63 - 1)]
-
-#: 이만큼 잇따라 답을 받지 못하면 화면에서 더 기다리게 하지 않는다.
-_TRIES_SHOWN = 3
 
 
 class Seen(Strict):
@@ -67,7 +64,8 @@ def _plain(row: dict[str, Any]) -> dict[str, Any]:
 @router.get("", summary="프로그램이 보낸 자료, 멈춘 조각, 최근의 수집")
 async def list_feeds(request: Request, person: LoggedIn) -> JSONResponse:
     person.require(DATA_LOAD)
-    ai = (await services(request).helper.status())["state"]
+    ai = (await services(request).helper.glance()).state
+    sees_ai = SETTINGS_MANAGE in ROLES[person.role]
     async with (
         services(request).loader.connection() as conn,
         conn.cursor(row_factory=dict_row) as cursor,
@@ -78,7 +76,8 @@ async def list_feeds(request: Request, person: LoggedIn) -> JSONResponse:
                    t.name AS table, t.label AS table_label, t.hidden_at IS NOT NULL AS table_hidden,
                    f.mode, f.group_by, f.renewed, f.sent, f.confirmed_at,
                    f.proposal, f.proposed_at, last.loaded_at,
-                   d.told AS described, d.told_at AS described_at, g.names AS guess, g.tries,
+                   d.told AS described, d.told_at AS described_at, g.names AS guess,
+                   {WANTED} AS wanted,
                    -- 줄 수는 PostgreSQL이 어림해 둔 것이다. 세지 않은 표는 빈 값으로 준다.
                    (SELECT nullif(c.reltuples, -1)::bigint FROM pg_class c
                     WHERE c.oid = to_regclass('business.' || t.name)) AS approx_rows,
@@ -108,12 +107,12 @@ async def list_feeds(request: Request, person: LoggedIn) -> JSONResponse:
         feeds = [_plain(row) for row in await cursor.fetchall()]
         unnamed = {feed["feed_id"] for feed, _ in await find_unnamed(conn, feeds)}
         for feed in feeds:
-            guess, tries = feed.pop("guess") or {}, feed.pop("tries") or 0
+            guess, wanted = feed.pop("guess") or {}, feed.pop("wanted")
             feed["guess"] = {
                 "label": guess.get("label"),
                 "row_meaning": guess.get("row_meaning", ""),
                 # 곧 이름이 더 온다.
-                "pending": ai == "ready" and feed["feed_id"] in unnamed and tries < _TRIES_SHOWN,
+                "pending": ai == "ready" and feed["feed_id"] in unnamed and wanted,
             }
         await cursor.execute(
             f"""
@@ -162,7 +161,7 @@ async def list_feeds(request: Request, person: LoggedIn) -> JSONResponse:
         services(request).namer.wake()
     return success(
         request.state.request_id,
-        {"feeds": feeds, "waiting": waiting, "runs": runs, "ai": ai},
+        {"feeds": feeds, "waiting": waiting, "runs": runs, "ai": ai if sees_ai else None},
     )
 
 

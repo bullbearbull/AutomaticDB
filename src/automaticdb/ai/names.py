@@ -13,6 +13,10 @@ from automaticdb.loading import numbers
 
 #: 한 번에 묻는 컬럼의 수. 많으면 답이 길어져 오래 걸린다.
 MOST_ASKED = 30
+#: 한 번에 묻는 이름의 글자를 모두 더한 수. 답에도 그대로 적으므로, 길면 제때 끝나지 않는다.
+MOST_LETTERS = 600
+#: 모델에게 보이는 이름의 길이. 보내는 쪽이 적은 이름은 길거나 여러 줄일 수 있다.
+_LONGEST_SHOWN = 60
 #: 이보다 긴 이름은 표의 제목으로 쓰기 어렵다.
 _LONGEST = 30
 
@@ -32,12 +36,13 @@ def question(asked: dict[str, Any]) -> dict[str, Any]:
     """`llama-server`에 보낼 것. 없는 컬럼을 지어내거나 빠뜨리지 못하게 답의 모양을 정해 준다."""
     text = "\n".join(
         [
-            f"프로그램: {asked['program']}",
-            f"데이터: {asked['dataset']}",
+            f"프로그램: {_shown(asked['program'])}",
+            f"데이터: {_shown(asked['dataset'])}",
             f"키: {', '.join(asked['keys']) or '없음'}",
             "컬럼:",
             *(
-                f"- {one['name']} ({one['type']})" + (f": {one['label']}" if one["label"] else "")
+                f"- {one['name']} ({one['type']})"
+                + (f": {_shown(one['label'])}" if one["label"] else "")
                 for one in asked["columns"]
             ),
         ]
@@ -63,6 +68,10 @@ def question(asked: dict[str, Any]) -> dict[str, Any]:
             "json_schema": {"name": "names", "schema": shape, "strict": True},
         },
     }
+
+
+def _shown(text: str) -> str:
+    return " ".join(text.split())[:_LONGEST_SHOWN]
 
 
 def _object(fields: dict[str, Any]) -> dict[str, Any]:

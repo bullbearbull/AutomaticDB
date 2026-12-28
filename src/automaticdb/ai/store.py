@@ -123,7 +123,8 @@ class Store:
             file.seek(0, 2)
             while not self._stop.is_set() and file.tell() <= self.model.size:
                 try:
-                    chunk = answer.read(_CHUNK)
+                    # 모이기를 기다리지 않고 온 만큼 받는다. 느린 곳에서도 바로 멈출 수 있다.
+                    chunk = answer.read1(_CHUNK)
                 except (OSError, HTTPException):
                     return
                 if not chunk:

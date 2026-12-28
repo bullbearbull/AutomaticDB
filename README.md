@@ -157,10 +157,10 @@ AutomaticDB를 다시 실행한 뒤 '설정'의 'AI 추천'에서 '내려받고 
 | PC의 메모리 | 모델 | 내려받는 크기 | 추천하는 동안 사용하는 메모리 |
 | --- | --- | --- | --- |
 | 16GB 이상 | [Gemma 4 E4B](https://huggingface.co/google/gemma-4-E4B-it-qat-q4_0-gguf) | 5.2GB | 8.2GB |
-| 8GB 이상 | [Gemma 4 E2B](https://huggingface.co/google/gemma-4-E2B-it-qat-q4_0-gguf) | 3.4GB | 4.9GB |
+| 8GB 이상 | [Gemma 4 E2B](https://huggingface.co/google/gemma-4-E2B-it-qat-q4_0-gguf) | 3.3GB | 4.9GB |
 | 8GB 미만 | 사용할 수 없음 | | |
 
-추천에는 표 하나에 수십 초가 걸립니다. 기다리지 않고 추가해도 됩니다. 5분 동안 할 일이 없으면 AI를 종료해 메모리를 반환합니다. '사용 안 함'을 누르면 모델 파일을 삭제합니다. 다른 곳에 있는 `llama-server`를 사용하려면 환경 변수 `AUTOMATICDB_LLAMA`에 경로를 지정하세요. 컨테이너처럼 사용할 수 있는 메모리가 제한된 곳에서는 `AUTOMATICDB_AI_MEMORY=8`처럼 GB 단위로 지정하세요.
+추천에는 표 하나에 수십 초가 걸립니다. 기다리지 않고 추가해도 됩니다. 하루에 데이터 하나에서 컬럼 500개, 모두 합해 2,000개쯤까지 추천합니다. 5분 동안 할 일이 없으면 AI를 종료해 메모리를 반환합니다. '사용 안 함'을 누르면 모델 파일을 삭제합니다. 다른 곳에 있는 `llama-server`를 사용하려면 환경 변수 `AUTOMATICDB_LLAMA`에 경로를 지정하세요. 컨테이너처럼 사용할 수 있는 메모리가 제한된 곳에서는 `AUTOMATICDB_AI_MEMORY=8`처럼 GB 단위로 지정하세요.
 
 ## 로그인과 토큰
 

@@ -12,25 +12,13 @@ const gigabytes = (bytes) =>
 async function aiPart() {
   const place = make("div", { className: "ai" });
   const change = (use) => async () => draw((await call("/v1/admin/ai", { use })).data);
-  const draw = (status) => {
-    place.replaceChildren(...PARTS[status.state](status));
-    if (status.state === "loading") setTimeout(look, AI_LOOK_MS);
-  };
-  // 이 화면을 떠났으면 그만둔다.
-  const look = async () => {
-    if (!place.isConnected) return;
-    try {
-      draw((await call("/v1/admin/ai")).data);
-    } catch (error) {
-      report(error);
-    }
-  };
+  const draw = (status) => place.replaceChildren(...PARTS[status.state](status));
   // 다시 받으려면 오래 걸린다. 한 번 잘못 누른 것으로 지우지 않게 다시 묻는다.
-  const ask = ({ size }) => {
+  const ask = (status) => {
     const buttons = make("p", { className: "actions" }, button(T.ai.stop, () => buttons.replaceChildren(
-      T.ai.stopAsk(gigabytes(size)),
+      T.ai.stopAsk(gigabytes(status.size)),
       button(T.ai.stopSure, change(false)),
-      button(T.word.cancel, look, { className: "link" }),
+      button(T.word.cancel, () => draw(status), { className: "link" }),
     )));
     return buttons;
   };
@@ -42,13 +30,32 @@ async function aiPart() {
       make("p", {}, T.ai.offer(model, gigabytes(size), gigabytes(uses))),
       make("p", { className: "actions" }, button(T.ai.use, change(true))),
     ],
-    loading: ({ model, size, done }) => [
-      make("p", {}, T.ai.loading(model, gigabytes(done), gigabytes(size))),
-      make("progress", { max: size, value: done, "aria-label": T.ai.progress }),
-      make("p", { className: "quiet" }, T.ai.loadingAbout),
-      make("p", { className: "actions" }, button(T.word.cancel, change(false))),
+    loading: (status) => {
+      const said = make("p", {});
+      const bar = make("progress", { max: status.size, "aria-label": T.ai.progress });
+      const fill = ({ model, size, done }) => {
+        said.textContent = T.ai.loading(model, gigabytes(done), gigabytes(size));
+        bar.value = done;
+      };
+      fill(status);
+      // 누르려던 단추가 사라지지 않게, 달라진 숫자만 고친다.
+      keepAsking(bar, "/v1/admin/ai", AI_LOOK_MS, (now) => {
+        if (now.state === "loading") fill(now);
+        else draw(now);
+        return now.state === "loading";
+      });
+      return [
+        said,
+        bar,
+        make("p", { className: "quiet" }, T.ai.loadingAbout),
+        make("p", { className: "actions" }, button(T.word.cancel, change(false))),
+      ];
+    },
+    ready: (status) => [
+      make("p", {}, T.ai.ready(status.model, gigabytes(status.uses))),
+      status.trouble ? make("p", { className: "notice bad" }, T.ai.trouble) : "",
+      ask(status),
     ],
-    ready: (status) => [make("p", {}, T.ai.ready(status.model, gigabytes(status.uses))), ask(status)],
     failed: ({ why, size }) => [
       make("p", { className: "notice bad" }, T.ai.failed[why](gigabytes(size))),
       make(
@@ -63,22 +70,25 @@ async function aiPart() {
   return place;
 }
 
-// AI가 이름을 짓는 동안 새로 지은 것을 가져온다. `place`가 화면에서 사라지면 그만두고, `take`가 거짓을
-// 돌려주면 더 보지 않는다.
-function watchNames(place, take) {
+// `place`가 화면에 있는 동안 되풀이해 묻는다. 한 번 틀렸다고 그만두지 않고, `take`가 거짓을 돌려주면
+// 더 묻지 않는다.
+function keepAsking(place, path, every, take) {
   setTimeout(async () => {
     if (!place.isConnected) return;
     let data = null;
     try {
-      ({ data } = await call("/v1/feeds"));
+      ({ data } = await call(path));
     } catch (error) {
       // 로그인이 끝났으면 다음에 누를 때 알린다.
       if (error instanceof ApiError && error.code === "not_authenticated") return;
     }
     if (!place.isConnected) return;
-    if (!data || take(data)) watchNames(place, take);
-  }, NAMES_LOOK_MS);
+    if (!data || take(data)) keepAsking(place, path, every, take);
+  }, every);
 }
+
+// AI가 이름을 짓는 동안 새로 지은 것을 가져온다.
+const watchNames = (place, take) => keepAsking(place, "/v1/feeds", NAMES_LOOK_MS, take);
 
 // 이름을 짓고 있는 자료가 있는가.
 const isNaming = (feeds) => feeds.some((feed) => feed.proposal && feed.guess.pending);

@@ -1701,10 +1701,23 @@ def test_the_ai_is_turned_on_and_off(model: Path, screen: Screen) -> None:
     assert off["state"] == "off"
     now = {**off, "state": "loading", "done": int(off["size"] * 0.4)}
     said = {"ok": True, "data": now, "notes": [], "request_id": "x"}
-    page.route("**/v1/admin/ai", lambda route: route.fulfill(json=said))
+    broken = {"ok": False, "error": {"code": "x", "message": "x", "what_to_do": "", "where": None}}
+    asked = iter(range(100))
+
+    def answer(route: Route) -> None:
+        # 한 번 틀려도 계속 본다.
+        is_broken = next(asked) == 1
+        route.fulfill(status=503 if is_broken else 200, json=broken if is_broken else said)
+
+    page.route("**/v1/admin/ai", answer)
     screen.button("내려받고 사용")
     expect(page.get_by_role("progressbar")).to_be_visible()
     screen.picture("51-AI 내려받기")
+    cancel = page.get_by_role("button", name="취소", exact=True)
+    cancel.focus()
+    now["done"] = off["size"] // 2
+    expect(page.get_by_role("progressbar")).to_have_js_property("value", now["done"])
+    expect(cancel).to_be_focused()
     # 내려받는 동안 다른 일을 해도 된다.
     screen.button("다음")
     screen.button("나중에")
@@ -1729,7 +1742,7 @@ def test_the_ai_is_turned_on_and_off(model: Path, screen: Screen) -> None:
     screen.button("삭제")
     expect(page.get_by_text("모델을 내려받습니다")).to_be_visible()
     assert not (server.home / model).exists()
-    assert screen.problems == []
+    assert [re.findall(r"status of (\d+)", one) for one in screen.problems] == [["503"]]
 
 
 def test_names_are_suggested_by_the_ai(model: Path, screen: Screen) -> None:
@@ -1764,7 +1777,7 @@ def test_names_are_suggested_by_the_ai(model: Path, screen: Screen) -> None:
     expect(page.get_by_text("개인정보로 분류하는 컬럼")).to_contain_text(
         "직원 이름 (AI 추천), bank_acct (AI 추천)"
     )
-    expect(page.get_by_text("표 이름은 AI 추천입니다.")).to_be_visible()
+    expect(page.get_by_text("표 이름과 행 단위(기록 한 건)는 AI 추천입니다.")).to_be_visible()
     screen.picture("55-AI 추천")
     screen.button("표 만들고 연동 시작")
     expect(page.get_by_role("status")).to_contain_text("설정했습니다")
@@ -1787,6 +1800,75 @@ def test_names_are_suggested_by_the_ai(model: Path, screen: Screen) -> None:
     screen.picture("56-AI 추천 목록")
     screen.button("추가")
     expect(page.get_by_role("status")).to_contain_text("설정했습니다")
+    assert screen.problems == []
+
+
+def test_names_that_come_late_fit_in(model: Path, screen: Screen) -> None:
+    """화면을 연 뒤에 온 이름이, 하던 일을 지우거나 저장을 막지 않는다."""
+    page, server = screen.page, screen.server
+    program = connect(screen, "staff", "visits")
+    (server.home / model).write_bytes(b"wait")
+    # 프로그램이 이름을 모두 알렸어도, 행 단위는 AI가 지은 것일 수 있다.
+    labels = [{"name": "visit_no", "label": "방문 번호"}, {"name": "place", "label": "장소"}]
+    program.describe({"dataset": "visits", "label": "방문", "columns": labels})
+    program.one(Piece("visits", ["visit_no", "place"], [["v1", "가"]], ["visit_no"]))
+    staff = ["emp_no", "emp_nm"]
+    program.one(Piece("staff", staff, [["a1", "가"]], ["emp_no"]))
+    screen.button("프로그램 연동")
+    screen.button("자세히 보기")
+    screen.title("새 데이터 2종 저장 설정")
+    one = page.get_by_role("group", name="staff", exact=True)
+    called = page.locator(".run-head .quiet").get_by_text("staff", exact=True)
+    expect(called).to_be_hidden()
+    one.locator("summary").click()
+    hiding = one.get_by_label("emp_nm 번호 처리")
+    level = one.get_by_label("emp_nm 민감도")
+    hiding.select_option("other")
+    expect(level).to_have_value("L3")
+
+    (server.home / model).with_suffix(".gguf.go").touch()
+    one = page.get_by_role("group", name="지은 표 이름", exact=True)
+    expect(one.get_by_label("emp_nm 이름")).to_have_value("직원 이름")
+    # 프로그램이 부르는 이름도 남는다.
+    expect(called).to_be_visible()
+    # 가리지 않기로 되돌리면 AI가 올린 등급이다.
+    one.get_by_label("emp_nm 번호 처리").select_option("keep")
+    expect(one.get_by_label("emp_nm 민감도")).to_have_value("L2")
+    visits = page.get_by_role("group", name="방문", exact=True)
+    expect(visits.get_by_text("행 단위(기록 한 건)는 AI 추천입니다.")).to_be_visible()
+    screen.picture("57-늦게 온 이름")
+
+    # 같은 모양의 데이터가 또 왔어도 본 것은 그대로다.
+    program.one(Piece("staff", staff, [[f"a{n}", "나"] for n in range(30)], ["emp_no"]))
+    screen.button("표 2개 만들고 연동 시작")
+    expect(page.get_by_role("status")).to_contain_text("설정했습니다")
+    made = page.evaluate("call('/v1/tables/staff').then((answer) => answer.data)")
+    assert [(c["sensitivity"], c["sensitivity_status"]) for c in made["columns"]] == [
+        ("L0", "not_found"),
+        ("L2", "detected"),
+    ]
+
+
+def test_new_names_do_not_close_a_question(model: Path, screen: Screen) -> None:
+    page, server = screen.page, screen.server
+    program = connect(screen, "firms", "staff")
+    firms = Piece("firms", ["a"], [["1"]], ["a"])
+    program.one(firms)
+    screen.button("프로그램 연동")
+    screen.button("추가")
+    expect(page.get_by_role("status")).to_contain_text("설정했습니다")
+    program.one(firms)
+    (server.home / model).write_bytes(b"wait")
+    program.one(Piece("staff", ["emp_no", "emp_nm"], [["a1", "가"]], ["emp_no"]))
+    screen.button("프로그램 연동")
+    expect(page.get_by_text("AI가 이름을 추천하고 있습니다")).to_be_visible()
+    screen.button("되돌리기")
+    (server.home / model).with_suffix(".gguf.go").touch()
+    expect(page.get_by_text("지은 표 이름 데이터를 추가할까요?")).to_be_visible()
+    # 목록의 이름도 함께 바뀐다.
+    expect(page.locator(".name").get_by_text("지은 표 이름", exact=True)).to_be_visible()
+    screen.button("모두 되돌리기")
+    expect(page.get_by_role("status")).to_contain_text("되돌렸습니다")
     assert screen.problems == []
 
 
