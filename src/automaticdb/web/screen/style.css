@@ -177,7 +177,7 @@ td :is(input:not([type='checkbox'], [type='radio']), select) { font-size: var(--
 .masked { color: var(--muted); border-bottom: 1px dotted var(--edge); } /* 가려서 저장한 값 */
 mark { background: var(--caution); color: inherit; padding: 0 3px; }     /* 잠깐 열어 본 원래 값 */
 .name { font-weight: 500; }
-.name + small, .looks > .quiet, td small { display: block; font-size: var(--size-small); color: var(--muted); }
+.name ~ small, .looks > .quiet, td small { display: block; font-size: var(--size-small); color: var(--muted); }
 
 /* ---- 상태: 모양, 글자, 색의 차례로 알린다 ---- */
 .state { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
@@ -290,7 +290,7 @@ p select { width: auto; }
   body > header > nav { order: 3; flex: 1 0 100%; overflow-x: auto; }
   .scroll :is(th, td) { min-width: 5em; }
   td :is(input:not([type='checkbox'], [type='radio']), select) { min-width: 9em; }
-  .turn-list > li { grid-template-columns: minmax(0, 1fr); }
+  .turn-list > li { grid-template-columns: minmax(0, 1fr); row-gap: var(--s3); }
   .turn-list button { justify-self: start; }
   input, select, textarea { font-size: 16px !important; } /* iOS가 화면을 확대하지 않게 */
   :is(select, input).given { font-size: inherit !important; }

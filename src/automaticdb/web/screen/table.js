@@ -8,6 +8,15 @@ const WHAT = T.tables.whats;
 const typeOf = (column) => labelOf(TYPES, FROM_DB[column.type] || column.type);
 const edit = (what) => call("/v1/changes", what);
 
+// 등급을 먼저 채워 둔 뒤로 사람이 보지 않은 컬럼에 덧붙일 말.
+const JUDGED = { not_found: T.tables.notFound, detected: T.tables.detected };
+
+function levelText({ sensitivity, sensitivity_status: status }) {
+  if (status === "unreviewed") return LEVELS[0][1];
+  const level = labelOf(LEVELS, sensitivity);
+  return JUDGED[status] ? JUDGED[status](level) : level;
+}
+
 async function showTables() {
   const admin = person.role === "admin";
   const { tables } = (await call("/v1/tables")).data;
@@ -179,7 +188,7 @@ async function showTable(name) {
         c.name,
         typeOf(c),
         c.description || "-",
-        c.sensitivity_status === "unreviewed" ? LEVELS[0][1] : labelOf(LEVELS, c.sensitivity),
+        levelText(c),
         c.replacement ? labelOf(HIDING, c.replacement) : "-",
         c.refers_to || "-",
         button(T.word.edit, () => showColumn(name, c.name)),
@@ -250,6 +259,7 @@ async function showColumn(tableName, name) {
   const unit = make("input", { maxLength: 30, value: column.unit || "", placeholder: T.tables.unitExample });
   // 아직 보지 않은 컬럼이면 사람이 골라야 넘어간다.
   const unseen = column.sensitivity_status === "unreviewed";
+  const judged = JUDGED[column.sensitivity_status] ? make("small", {}, T.tables.levelJudged) : null;
   const level = choice(
     [...(unseen ? [["", T.word.pick]] : []), ...LEVELS.slice(1)],
     unseen ? "" : column.sensitivity,
@@ -282,7 +292,7 @@ async function showColumn(tableName, name) {
         field(T.word.name, label),
         field(T.word.description, about),
         field(T.word.unit, unit),
-        field(T.word.level, level),
+        make("label", { className: "field" }, T.word.level, level, judged),
       ),
     ),
     make("h2", {}, T.word.dbName),

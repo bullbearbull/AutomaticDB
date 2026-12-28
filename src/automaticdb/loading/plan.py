@@ -21,6 +21,8 @@ BAD_TABLE = "bad_table"
 
 Sensitivity = Literal["L0", "L1", "L2", "L3"]
 Mode = Literal["append", "upsert", "replace"]
+#: 사람, 보내는 쪽, 같은 프로그램의 앞선 자료, 값을 훑은 규칙.
+Judge = Literal["person", "sender", "known", "rule"]
 
 
 def _usable(text: str) -> str:
@@ -90,6 +92,8 @@ class NewColumn(Strict):
     #: 비어 있으면 아직 아무도 보지 않았다.
     sensitivity: Sensitivity | None = None
     replacement: Replacement | None = None
+    #: 등급과 번호를 누가 정했는가. 먼저 골라 둔 것을 사람이 고치지 않았으면 사람이 본 것이 아니다.
+    judged_by: Judge = "person"
 
     @property
     def seals(self) -> bool:
@@ -125,6 +129,8 @@ class NewColumn(Strict):
 
     @property
     def status(self) -> str:
+        if self.judged_by != "person":
+            return "not_found" if self.level == "L0" else "detected"
         return "confirmed" if self.seals or self.sensitivity else "unreviewed"
 
 
@@ -156,16 +162,8 @@ class NewTable(Strict):
         return self
 
     def _check_subject(self) -> None:
-        if self.subject is None:
-            if any(c.level in PERSONAL or c.status == "unreviewed" for c in self.columns):
-                raise bad_table(
-                    Say(
-                        "개인정보 포함 여부를 선택하세요. 없으면 '개인정보 없음'을 선택하세요.",
-                        "Choose whether there is personal data. If there isn't, choose 'No "
-                        "personal data'.",
-                    )
-                )
-        elif self.subject.column is not None:
+        # 답이 없어도 된다. 개인정보인 컬럼이 있으면, 알려 주는 컬럼이 없다고 적는다.
+        if self.subject is not None and self.subject.column is not None:
             chosen = next((c for c in self.columns if c.name == self.subject.column), None)
             if chosen is None or chosen.seals:
                 raise bad_table(
@@ -352,6 +350,8 @@ class FeedChoice(Strict):
     feed_id: Annotated[int, Field(ge=1, le=2**63 - 1)]
     #: 목록에서 본, 마지막으로 확정한 때. 그 뒤에 다시 확정했으면 모르고 덮지 않는다.
     confirmed_at: Annotated[AwareDatetime, Field(strict=False)] | None
+    #: 목록에서 본, 마지막으로 물은 때. 그 뒤에 온 것이 채워 둔 값을 바꿨을 수 있다.
+    proposed_at: Annotated[AwareDatetime, Field(strict=False)] | None
     plan: FeedPlan
 
 

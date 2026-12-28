@@ -7,10 +7,6 @@
 const RENEWED = T.decide.renewed;
 const RENEWED_NOTE = T.decide.renewedNote;
 const NUMBERS_NOTE = T.decide.numbersNote;
-const NOBODY = T.privacy.nobody;
-const NO_COLUMN = T.privacy.noColumn;
-// 사람보다 먼저 골라 둔 답이 어디서 왔는가. 보호를 낮추는 답은 먼저 고르지 않는다.
-const GUESSED = T.decide.guessed;
 
 // 통째로 바꾸는 것은 보내는 쪽이 그렇게 보낸 자료에서만 고른다. 바뀐 행만 보내는 자료이면 나머지가 지워진다.
 const sentAs = (feed) => feed.proposal || feed.sent || { mode: feed.mode || "append", keys: [] };
@@ -53,6 +49,72 @@ function sheet(rules) {
   return { settle, follow, bind };
 }
 
+// 사람보다 먼저 채워 둔 것. 앞에 정한 컬럼에는 없다.
+function filledOf(column) {
+  const filled = column.filled || {};
+  return {
+    label: plainName(filled.label || column.source, column.name),
+    type: filled.type || column.type,
+    level: filled.sensitivity || column.sensitivity || "",
+    hide: filled.replacement || "",
+    description: filled.description || "",
+    unit: filled.unit || null,
+    from: filled.from || {},
+  };
+}
+
+// 채워 둔 값의 출처. 사람이 고친 값에는 없다. 번호를 어떻게 할지 바꾸면 등급도 사람이 정한 것이다.
+function sourceOf(row, what) {
+  const { filled } = row;
+  const isSame = what === "level" && seals(row.hide) ? row.hide === filled.hide : row[what] === filled[what];
+  return (isSame && filled.from[{ level: "sensitivity", hide: "replacement" }[what] || what]) || "person";
+}
+
+// 새 컬럼으로 만들 때 서버에 보낼 것.
+const columnToAdd = (row) => ({
+  name: row.column.name,
+  label: row.label,
+  description: row.filled.description,
+  unit: row.filled.unit,
+  type: row.type,
+  sensitivity: row.level || null,
+  replacement: row.hide || null,
+  judged_by: sourceOf(row, "level"),
+});
+
+// 채워 둔 값 아래에, 그것이 추측인지 적는다. 보내는 쪽이 적은 것은 컬럼의 이름 옆에 이미 있다.
+function sourceNote(row, what, { follow }, isShown = () => true) {
+  const note = make("span", { className: "quiet" });
+  follow(() => {
+    const source = sourceOf(row, what);
+    note.hidden = !isShown() || !row[what] || ["person", "sender"].includes(source);
+    note.textContent = note.hidden ? "" : T.decide.sources[source];
+  });
+  return note;
+}
+
+// 먼저 올려 둔 보호를 문장으로 보인다. 누르면 표에서 그 칸으로 간다.
+function protectionTale(rows, { follow }, openTable) {
+  const say = (what, tale, isIt) => {
+    const names = make("span", {});
+    const go = () => openTable(what, rows.find(isIt).column.name);
+    const place = make("p", {}, names, " ", make("button", { type: "button", className: "link", onclick: go }, T.word.change));
+    follow(() => {
+      const some = rows.filter(isIt);
+      place.hidden = !some.length;
+      names.textContent = tale(
+        some.map((row) => T.decide.withSource(row.label, T.decide.sources[sourceOf(row, "level")])).join(", "),
+      );
+    });
+    return place;
+  };
+  const isNew = (row) => row.take || row.into === "+";
+  return [
+    say(T.word.level, T.feeds.personal, (row) => isNew(row) && isPersonal(row.level) && !seals(row.hide)),
+    say(T.word.number, T.feeds.masked, (row) => isNew(row) && seals(row.hide)),
+  ];
+}
+
 // 가리는 컬럼은 글자이고 등급이 L3이다. 가리지 않기로 되돌리면 앞에 고른 것도 되돌린다.
 function settleHiding(row, hidden) {
   if (hidden && !row.before) row.before = [row.type, row.level];
@@ -77,8 +139,11 @@ function asking(label, control, ...notes) {
 
 // 번호의 모양이 나온 컬럼을 한데 묻는다. 컬럼마다 다르게 정하려면 아래의 표에서 한다.
 function numberQuestion(rows, { settle, follow }, isAsked, openTable, canSeal = (row) => !row.group) {
-  const asked = () => rows.filter((row) => row.found && isAsked(row));
+  // 가리기로 먼저 골라 둔 컬럼은 묻지 않는다.
+  const isFilled = (row) => seals(row.hide) && sourceOf(row, "hide") !== "person";
+  const asked = () => rows.filter((row) => row.found && isAsked(row) && !isFilled(row));
   const names = make("span", {});
+  const amounts = make("small", {});
   const answer = choice([
     ["", T.word.pick],
     ["inside", T.decide.numbersMask],
@@ -88,6 +153,7 @@ function numberQuestion(rows, { settle, follow }, isAsked, openTable, canSeal = 
   const question = asking(
     names,
     answer,
+    amounts,
     make("small", {}, T.decide.numbersHelp),
   );
   answer.addEventListener("change", () => {
@@ -101,6 +167,10 @@ function numberQuestion(rows, { settle, follow }, isAsked, openTable, canSeal = 
     const [one] = answers;
     question.field.hidden = !now.length;
     names.textContent = T.decide.numbersIn(now.map((row) => row.column.name).join(", "));
+    // 금액으로 보여도 답을 먼저 고르지 않는다. 사람의 번호가 섞인 것은 가려내지 못한다.
+    const looksAmount = now.filter((row) => row.column.seen?.number === "amount").map((row) => row.column.name);
+    amounts.hidden = !looksAmount.length;
+    amounts.textContent = T.decide.looksAmount(looksAmount.join(", "));
     answer.value = answers.size === 1 && ["", "inside", "keep"].includes(one) ? one : "each";
     answer.options[1].disabled = now.some((row) => !canSeal(row));
   });
@@ -174,13 +244,16 @@ const widthOf = (text) => Math.max(4, [...text].reduce((sum, letter) => sum + (l
 function methodTale({ groups, mode, isWhole, isKeyed, keyText, renewedNames, openTable }, { follow }) {
   const before = make("span", {});
   const key = make("button", { type: "button", className: "given", onclick: () => openTable(T.word.key) });
-  const keyPart = make("span", {}, T.decide.keyIs[0], key, T.decide.keyIs[1]);
+  const [keyBefore, keyAfter] = [make("span", {}), make("span", {})];
+  const keyPart = make("span", {}, keyBefore, key, keyAfter);
   const renewed = make("button", { type: "button", className: "given", onclick: () => openTable(RENEWED) });
   const renewedPart = make("span", {}, T.decide.renewedIs[0], renewed, T.decide.renewedIs[1]);
   follow(() => {
     const keys = keyText();
     keyPart.hidden = isWhole() || keys === null;
+    before.hidden = !keyPart.hidden;
     key.textContent = keys || T.decide.noKey;
+    [keyBefore.textContent, keyAfter.textContent] = keys ? T.decide.perKey : T.decide.perNothing;
     before.textContent = isWhole() ? T.decide.groupAgain(groups.join(", ")) : T.decide.again(isKeyed());
     const skips = [...mode.options].find((option) => option.value === "append");
     if (skips) skips.textContent = isKeyed() ? WAYS.append : T.decide.addAgain;
@@ -202,44 +275,39 @@ function modeNote(groups, isWhole, { follow }, state) {
 
 // ---------- 새 표로 만들기 ----------
 
-// 누구의 정보인가에 먼저 골라 둘 답. 보내는 쪽이 개인정보라고 표시한 자료에만 있다.
-function guessWhose(columns) {
-  const marked = columns.filter((c) => c.pii_types.length || ["L2", "L3"].includes(c.sensitivity));
-  if (!marked.length) return { value: "" };
-  const names = marked.map((c) => c.source).join(", ");
-  return { value: "no_column", from: "rule", why: T.decide.marked(names) };
-}
-
 function draftNew(feed, place, hints) {
   const sent = sentAs(feed);
   const groups = groupsOf(feed);
-  const guess = guessWhose(columnsOf(feed));
   const state = {
     label: plainName(feed.dataset, feed.target),
     name: feed.target,
     meaning: "",
+    // 사람이 적기 전에는 키를 따라 채운다.
+    isOwnMeaning: false,
     about: "",
-    whose: guess.value,
-    // 사람이 이 자료에서 따로 답했는가.
-    isOwn: false,
     mode: sent.mode,
   };
-  const rows = columnsOf(feed).map((column) => ({
-    column,
-    take: true,
-    label: plainName(column.source, column.name),
-    type: column.type,
-    key: !groups.length && (sent.keys || []).includes(column.name),
-    level: column.sensitivity || "",
-    hide: "",
-    before: null,
-    group: groups.includes(column.name),
-    found: hints.numbers.includes(column.name),
-  }));
+  const rows = columnsOf(feed).map((column) => {
+    const filled = filledOf(column);
+    return {
+      column,
+      filled,
+      take: true,
+      label: filled.label,
+      type: filled.type,
+      key: !groups.length && (sent.keys || []).includes(column.name),
+      level: filled.level,
+      hide: filled.hide,
+      before: null,
+      group: groups.includes(column.name),
+      found: hints.numbers.includes(column.name),
+    };
+  });
   const isWhole = () => state.mode === "replace";
   const isRenewable = (row) => isWhole() && row.take && !row.group;
   const isRenewed = (row) => isRenewable(row) && hints.picked.has(row.column.name);
   const taken = () => rows.filter((row) => row.take);
+  const keyText = () => taken().filter((row) => row.key).map((row) => row.label).join(", ");
   const kept = sheet(() => {
     for (const row of rows) {
       settleHiding(row, seals(row.hide));
@@ -247,8 +315,12 @@ function draftNew(feed, place, hints) {
       if (isWhole() && row.group) [row.take, row.type] = [true, "text"];
       if (isWhole() || seals(row.hide)) row.key = false;
     }
+    if (!state.isOwnMeaning) state.meaning = T.decide.rowPer(keyText());
+    // 긴 이름은 저장할 수 없다.
+    if (!state.isOwnMeaning && (!keyText() || [...state.meaning].length > 60)) state.meaning = "";
   });
   const { bind, follow } = kept;
+  const ownMeaning = () => (state.isOwnMeaning = true);
 
   const table = folded(
     () => {
@@ -264,7 +336,7 @@ function draftNew(feed, place, hints) {
         "div",
         { className: "pair" },
         field(T.imports.tableDbName, bind(make("input", { maxLength: 63, spellcheck: false }), state, "name")),
-        field(T.rowUnitAsk, bind(make("input", { maxLength: 60, placeholder: T.rowUnitExample }), state, "meaning")),
+        field(T.rowUnitAsk, bind(make("input", { maxLength: 60, placeholder: T.rowUnitExample, oninput: ownMeaning }), state, "meaning")),
         field(T.imports.optionalAbout, bind(make("input", { maxLength: 1000 }), state, "about")),
       ),
     ],
@@ -277,11 +349,17 @@ function draftNew(feed, place, hints) {
     return [
       bind(make("input", { type: "checkbox", ...named(T.word.save) }), row, "take", fixed),
       toldColumn(row.column),
-      bind(make("input", { maxLength: 60, ...named(T.word.name) }), row, "label", left),
+      make(
+        "div",
+        { className: "stack" },
+        bind(make("input", { maxLength: 60, ...named(T.word.name) }), row, "label", left),
+        sourceNote(row, "label", kept),
+      ),
       make(
         "div",
         { className: "stack" },
         bind(choice(TYPES, row.type, named(T.word.type)), row, "type", () => fixed() || hidden() || left()),
+        sourceNote(row, "type", kept, () => !hidden()),
         make(
           "label",
           {},
@@ -295,6 +373,7 @@ function draftNew(feed, place, hints) {
         { className: "stack" },
         bind(choice(hidingFor(row.group), row.hide, named(T.word.number)), row, "hide", left),
         bind(choice(LEVELS, row.level, named(T.word.level)), row, "level", () => hidden() || left()),
+        sourceNote(row, "level", kept),
       ),
     ];
   }
@@ -310,35 +389,8 @@ function draftNew(feed, place, hints) {
     state,
     "mode",
   );
-  const keyText = () => taken().filter((row) => row.key).map((row) => row.label).join(", ");
   const renewedNames = () => rows.filter(isRenewed).map((row) => row.label);
   const numbers = numberQuestion(rows, kept, (row) => row.take, table.open);
-  const guessed = guess.from ? make("small", { className: "guess" }, GUESSED[guess.from]) : null;
-  if (guessed) follow(() => (guessed.hidden = state.whose !== guess.value));
-  const whose = asking(
-    T.privacy.title,
-    bind(
-      choice([
-        ["", T.word.pick],
-        ["nobody", NOBODY],
-        ["no_column", NO_COLUMN],
-        ...rows.map(({ column }) => [`column:${column.name}`, T.privacy.column(column.source)]),
-      ]),
-      state,
-      "whose",
-    ),
-    guessed,
-    guess.from ? make("small", {}, guess.why) : null,
-  );
-  whose.control.addEventListener("change", () => (state.isOwn = Boolean(whose.control.value)));
-  const wrongWhose = () => {
-    if (!state.whose) return T.decide.askPrivacy;
-    const personal = taken().some((row) => row.level === "L2" || row.level === "L3");
-    if (state.whose === "nobody" && personal) return T.decide.notNobody;
-    const [, name] = state.whose.split(":");
-    const fits = !name || taken().some((row) => row.column.name === name && !seals(row.hide));
-    return fits ? "" : T.decide.notThatColumn;
-  };
   const tale = methodTale(
     { groups, mode, isWhole, isKeyed: () => Boolean(keyText()), keyText, renewedNames, openTable: table.open },
     kept,
@@ -350,7 +402,7 @@ function draftNew(feed, place, hints) {
     parts: [
       make("p", { className: "tale" }, T.decide.saveTo[0], place, " ", label, T.decide.saveTo[1], ...tale),
       modeNote(groups, isWhole, kept, state),
-      whose.field,
+      ...protectionTale(rows, kept, table.open),
       numbers.field,
       table.place,
     ],
@@ -358,17 +410,8 @@ function draftNew(feed, place, hints) {
     settle: kept.settle,
     // 번호를 어떻게 할지 답한 컬럼.
     hiding: () => [],
-    // 여러 자료에 같은 답을 한 번에 적는다. 이미 따로 답한 것과 추측해 둔 것은 그대로 둔다.
-    fillWhose(answer) {
-      if (state.isOwn || guess.from) return;
-      state.whose = answer;
-      kept.settle();
-    },
     check() {
-      const wrong = [
-        whose.complain(wrongWhose()),
-        numbers.check(),
-      ];
+      const wrong = numbers.check();
       const inTable = (what) => ({ focus: () => table.open(what) });
       const [why, place] = [
         [!state.label.trim(), T.decide.needLabel, label],
@@ -376,10 +419,9 @@ function draftNew(feed, place, hints) {
         [!taken().length, T.decide.needColumns, inTable(T.word.save)],
         [state.mode === "upsert" && !keyText(), T.decide.needKey, inTable(T.word.key)],
       ].find(([isWrong]) => isWrong)?.slice(1) || ["", null];
-      return { why, control: wrong.find(Boolean) || place };
+      return { why, control: wrong || place };
     },
     plan() {
-      const [answer, column = null] = state.whose.split(":");
       return {
         table: state.name,
         mode: state.mode,
@@ -391,15 +433,7 @@ function draftNew(feed, place, hints) {
           label: state.label,
           row_meaning: state.meaning,
           description: state.about,
-          subject: { answer, column },
-          columns: taken().map((row) => ({
-            name: row.column.name,
-            label: row.label,
-            type: row.type,
-            is_key: row.key,
-            sensitivity: row.level || null,
-            replacement: row.hide || null,
-          })),
+          columns: taken().map((row) => ({ ...columnToAdd(row), is_key: row.key })),
         },
       };
     },
@@ -424,16 +458,19 @@ function draftInto(feed, place, hints, target) {
   const rows = columnsOf(feed).map((column) => {
     const isNew = !Object.hasOwn(known, column.name);
     const same = usable.some((c) => c.name === column.name);
+    const filled = filledOf(column);
     return {
       column,
+      filled,
       isNew,
       // 처음 보는 컬럼은 버리지 않고 더하기를 먼저 권한다.
       into: isNew ? (same ? column.name : "+") : known[column.name] || "",
       canAdd: !same,
-      label: plainName(column.source, column.name),
-      type: column.type,
-      level: column.sensitivity || "",
-      hide: "",
+      label: filled.label,
+      type: filled.type,
+      level: filled.level,
+      // 이미 있는 컬럼의 번호를 어떻게 할지는 먼저 고르지 않는다.
+      hide: isNew && !same ? filled.hide : "",
       before: null,
       group: groups.includes(column.name),
       found: hints.numbers.includes(column.name),
@@ -483,7 +520,7 @@ function draftInto(feed, place, hints, target) {
     );
     into.addEventListener("change", () => {
       // 번호의 답은 고른 컬럼에 한 것이다. 다른 컬럼으로 옮기지 않는다.
-      [row.into, row.hide] = [into.value, ""];
+      [row.into, row.hide] = [into.value, into.value === "+" ? row.filled.hide : ""];
       settle();
     });
     const type = bind(choice(TYPES, row.type, named(T.word.type)), row, "type", () => row.group || seals(row.hide));
@@ -493,8 +530,9 @@ function draftInto(feed, place, hints, target) {
       for (const one of hide.options) one.disabled = seals(one.value) && !canSeal(row);
     });
     const label = bind(make("input", { maxLength: 60, ...named(T.word.name) }), row, "label");
+    const isAdded = () => row.into === "+";
     follow(() => {
-      label.hidden = type.hidden = level.hidden = row.into !== "+";
+      label.hidden = type.hidden = level.hidden = !isAdded();
       hide.hidden = !canHide(row);
     });
     return [
@@ -502,14 +540,23 @@ function draftInto(feed, place, hints, target) {
       make(
         "div",
         {},
-        make("div", { className: "stack" }, into, label),
+        make("div", { className: "stack" }, into, label, sourceNote(row, "label", kept, isAdded)),
         row.isNew ? make("span", { className: "warned" }, T.imports.firstSeen) : null,
         row.found ? make("span", { className: "warned" }, T.decide.looksNumber) : null,
         hiddenBefore.includes(row.column.name)
           ? make("span", { className: "quiet" }, T.decide.toHidden)
           : null,
       ),
-      make("div", { className: "stack" }, hide, type, level, renewedBox(row, kept, hints.picked, isRenewable)),
+      make(
+        "div",
+        { className: "stack" },
+        hide,
+        type,
+        sourceNote(row, "type", kept, () => isAdded() && !seals(row.hide)),
+        level,
+        sourceNote(row, "level", kept, isAdded),
+        renewedBox(row, kept, hints.picked, isRenewable),
+      ),
     ];
   }
 
@@ -551,6 +598,7 @@ function draftInto(feed, place, hints, target) {
             T.decide.renewedPicked(hints.renewed.join(", "), T.decide.go),
           )
         : null,
+      ...protectionTale(rows, kept, openTable),
       numbers.field,
       shownRows,
       rest.length ? table.place : null,
@@ -558,7 +606,6 @@ function draftInto(feed, place, hints, target) {
     open: table.open,
     settle,
     hiding: () => rows.filter((row) => row.hide && row.into !== "+").map((row) => [row.into, row.hide]),
-    fillWhose() {},
     check() {
       const wrong = numbers.check();
       const unnamed = rows.find((row) => row.into === "+" && !row.label.trim());
@@ -576,13 +623,7 @@ function draftInto(feed, place, hints, target) {
         renewed: rows.filter(isRenewed).map((row) => row.column.name),
         add: rows
           .filter((row) => row.into === "+")
-          .map((row) => ({
-            name: row.column.name,
-            label: row.label,
-            type: row.type,
-            sensitivity: row.level || null,
-            replacement: row.hide || null,
-          })),
+          .map(columnToAdd),
         columns: rows.map((row) => ({
           name: row.column.name,
           column: row.into === "+" ? row.column.name : row.into || null,
@@ -642,8 +683,9 @@ async function draftOf(feed, tables, found) {
   return one;
 }
 
-// `found`는 멈춘 조각을 보고 왔을 때, 그 조각에서 찾은 것이다.
-async function showDecide(feeds, found = { numbers: [], renewed: [] }) {
+// `found`는 멈춘 조각을 보고 왔을 때, 그 조각에서 찾은 것이다. `isSure`이면 채워 둔 대로 바로 확정하고,
+// 사람이 보아야 할 것이 남았을 때만 화면을 연다.
+async function showDecide(feeds, found = { numbers: [], renewed: [] }, isSure = false) {
   const tables = (await call("/v1/tables")).data.tables.filter((table) => table.accepts_files);
   const title = make("h1", {});
   const send = make("button", { type: "submit", className: "main" });
@@ -668,7 +710,7 @@ async function showDecide(feeds, found = { numbers: [], renewed: [] }) {
   }
   settle();
 
-  const confirm = action(async () => {
+  const confirm = async () => {
     const some = chosen();
     let first = null;
     for (const one of some) {
@@ -687,11 +729,13 @@ async function showDecide(feeds, found = { numbers: [], renewed: [] }) {
       return tell(T.decide.clash, true);
     }
     try {
-      await call("/v1/feeds/confirm", { feeds: some.map((one) => seenAs(one.feed, one.draft.plan())) });
+      await confirmFeeds(some.map((one) => [one.feed, one.draft.plan()]));
     } catch (error) {
+      if (isAskedAgain(error) && !title.isConnected) return lookAgain(error);
       const at = error instanceof ApiError && /^feeds\[(\d+)\]/.exec(error.where || "");
       if (!at) throw error;
       const one = some[Number(at[1])];
+      if (!title.isConnected) draw();
       one.complain(`${error.message} ${error.whatToDo}`);
       one.draft.open();
       one.place.scrollIntoView({ block: "start" });
@@ -699,7 +743,7 @@ async function showDecide(feeds, found = { numbers: [], renewed: [] }) {
     }
     await showFeeds();
     tell(T.feeds.settled);
-  });
+  };
 
   // 여럿 가운데 하나를 치워도 나머지에 적은 것은 남는다.
   const dismiss = (one, block) => async () => {
@@ -726,15 +770,14 @@ async function showDecide(feeds, found = { numbers: [], renewed: [] }) {
   };
   const [only] = drafts;
   const alone = drafts.length === 1;
-  frame(
+  const draw = () => frame(
     showFeeds,
     make("p", {}, button(T.decide.back, showFeeds, { className: "link" })),
     make(
       "form",
-      { className: "turn-band", noValidate: true, onsubmit: confirm },
+      { className: "turn-band", noValidate: true, onsubmit: action(confirm) },
       title,
       make("p", {}, T.decide.about(only.feed.service)),
-      drafts.filter((one) => one.draft.isNew).length > 1 ? sameWhose(drafts) : null,
       ...drafts.map((one) => (alone ? one.place : listed(one))),
       make(
         "div",
@@ -744,6 +787,12 @@ async function showDecide(feeds, found = { numbers: [], renewed: [] }) {
       ),
     ),
   );
+  // 이미 있는 표에 넣는 것은 사람이 보고 정한다.
+  const isNew = drafts.every((one) => one.draft.isNew);
+  const isReady = () => drafts.every((one) => !one.draft.check().why && !one.draft.check().control) && !clashIn(drafts);
+  if (!isSure || !isNew || !isReady()) draw();
+  if (isSure && isNew) await confirm();
+  else if (isSure) tell(T.decide.tableExists);
 }
 
 // 함께 확정하는 자료끼리 맞지 않는 것. 같은 표나 컬럼을 둘이 만들거나, 같은 컬럼의 번호에 다르게 답한 것이다.
@@ -769,16 +818,4 @@ function clashIn(some) {
     }
   }
   return null;
-}
-
-function sameWhose(drafts) {
-  const answer = choice([
-    ["", T.decide.privacyEach],
-    ["nobody", T.decide.privacySame(NOBODY)],
-    ["no_column", T.decide.privacySame(NO_COLUMN)],
-  ]);
-  answer.addEventListener("change", () => {
-    for (const one of drafts) one.draft.fillWhose(answer.value);
-  });
-  return field(T.decide.privacyForAll, answer);
 }

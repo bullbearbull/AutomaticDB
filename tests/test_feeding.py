@@ -304,6 +304,7 @@ def test_as_many_as_can_wait_are_confirmed_at_once(new_server: Callable[[], Serv
         {
             "feed_id": feed["feed_id"],
             "confirmed_at": None,
+            "proposed_at": feed["proposed_at"],
             "plan": {
                 **shape,
                 "table": feed["target"],
@@ -394,6 +395,111 @@ def test_numbers_are_asked_together_with_the_first_shape(
     rows = [("6", "A", NUMBER, NUMBER, NUMBER, "x")]
     assert program.one(Piece(name, wide, rows, KEYS))["columns"] == ["note", "other"]
     assert office.feed(name)["proposal"]["numbers"] == ["note"]
+
+
+def test_what_is_known_is_filled_in_before_a_person_looks(office: Office, name: str) -> None:
+    other = f"{name}_b"
+    program = office.program(name, other)
+    # 다른 시험이 정한 것과 섞이지 않게, 여기에만 있는 이름으로 보낸다.
+    rows = [(str(n), "A", str(9999990 + n)) for n in range(30)]
+    types = {"firm": {"source_column": "회사"}}
+    program.one(Piece(name, ("row", "firm", "sum"), rows, ("row", "firm"), types=types))
+
+    # 키는 숫자처럼 생겨도 글자로 둔다. 훑어본 값은 어디에도 남기지 않는다.
+    names = office.filled(name, "label", "type")
+    assert names == [[None, "text"], ["회사", "text"], [None, "bigint"]]
+    assert "99999" not in json.dumps(office.feed(name))
+
+    # 누구의 정보인지 묻지 않는다. 사람이 고치지 않은 등급은 사람이 본 것으로 적지 않는다.
+    plan = office.plan(name)
+    del plan["new_table"]["subject"]
+    for column, judge, level in zip(
+        plan["new_table"]["columns"], ("person", "sender", "rule"), ("L0", "L2", None), strict=True
+    ):
+        column |= {"sensitivity": level, "judged_by": judge}
+    plan["new_table"]["columns"][2] |= {"label": "금액", "type": "bigint", "unit": "원"}
+    office.confirm(name, plan)
+    table = office.server.ask(f"/v1/tables/{name}")
+    assert table["subject"] == "no_column"
+    levels = [(c["sensitivity"], c["sensitivity_status"]) for c in table["columns"]]
+    assert levels == [("L0", "confirmed"), ("L2", "detected"), ("L0", "not_found")]
+
+    # 같은 프로그램이 같은 이름으로 보낸 컬럼은 앞서 정한 것을 따른다. 값이 들어갈 때만이다.
+    program.one(Piece(other, ("firm", "sum"), [("A", "5")], ("firm",)))
+    assert office.filled(other, "label", "type", "unit", "sensitivity") == [
+        ["회사", "text", None, "L2"],
+        ["금액", "bigint", "원", "L0"],
+    ]
+    program.one(Piece(other, ("firm", "sum"), [("A", "없음")], ("firm",)))
+    assert office.filled(other, "type") == [["text"], ["text"]]
+
+
+def test_protection_is_proposed_again_after_the_table_is_gone(office: Office, name: str) -> None:
+    program = office.program(name)
+    rows = [(str(n), f"110-222-{33000 + n}", "010-0000-0000") for n in range(30)]
+    types = {f"{name}_no": {"source_column": "계좌번호"}, f"{name}_who": {"sensitivity": "L1"}}
+    piece = Piece(name, ("row", f"{name}_no", f"{name}_who"), rows, ("row",), types=types)
+    program.one(piece)
+    first = office.filled(name, "replacement", "sensitivity")
+    assert first == [[None, "L0"], ["account", "L3"], [None, "L2"]]
+    office.confirm(name)
+
+    # 숨긴 표와 지운 표에 넣던 자료는 처음 온 것과 같다.
+    assert office.server.change(office.device, action="schema.hide", table=name)[0] == 200
+    assert program.one(piece)["reasons"] == ["table_not_available"]
+    assert office.filled(name, "replacement", "sensitivity") == first
+    old = f"UPDATE catalog.table_entry SET hidden_at = '2026-01-01' WHERE name = '{name}'"
+    assert as_account(office.server, KEEPER, "schema_writer", old).returncode == 0
+    assert office.server.change(office.device, action="schema.drop", table=name)[0] == 200
+    assert program.one(piece)["reasons"] == ["new_table"]
+    assert office.feed(name)["table"] is None
+    assert office.filled(name, "replacement", "sensitivity") == first
+
+
+def test_an_answer_to_an_older_question_is_refused(office: Office, name: str) -> None:
+    program = office.program(name)
+    program.one(Piece(name, ("row", "sum"), [(str(n), str(n)) for n in range(30)], ("row",)))
+    looked = office.choice(name, office.plan(name))
+    # 같은 것이 다시 오면 묻는 것도 그대로다.
+    program.one(Piece(name, ("row", "sum"), [(str(n), str(n)) for n in range(30)], ("row",)))
+    assert office.feed(name)["proposed_at"] == looked["proposed_at"]
+    program.one(Piece(name, ("row", "sum"), [("1", "없음")], ("row",)))
+    status, answer = office.server.call("/v1/feeds/confirm", {"feeds": [looked]})
+    assert (status, answer["error"]["where"]) == (409, "feeds[0].proposed_at")
+    assert office.feed(name)["table"] is None
+    office.confirm(name)
+
+
+def test_what_was_not_looked_at_is_not_called_seen(office: Office, name: str) -> None:
+    program = office.program(name)
+    columns = (f"{name}_row", f"{name}_sum")
+    big = Piece(name, columns, [(str(n), "없음") for n in range(40)], columns[:1])
+    # 나눠 올리는 조각은 행이 오기 전에 묻는다.
+    assert open_split(program, big)["state"] == "waiting"
+    program.one(Piece(name, columns, [(str(n), str(n)) for n in range(30)], columns[:1]))
+    assert office.filled(name, "type", "sensitivity") == [["text", None], ["text", None]]
+
+
+def test_what_was_said_once_is_kept(office: Office, name: str) -> None:
+    program = office.program(name, f"{name}_b")
+    who = f"{name}_who"
+    marked = {who: {"sensitivity": "L0", "pii_types": ["name"]}}
+    piece = Piece(name, ("row", who), [("1", "가")], ("row",), types=marked)
+    program.one(piece)
+    assert office.filled(name, "sensitivity")[1] == ["L2"]
+    program.one(Piece(name, piece.columns, piece.rows, ("row",)))
+    assert office.filled(name, "sensitivity")[1] == ["L2"]
+    assert office.feed(name)["proposal"]["columns"][1]["pii_types"] == ["name"]
+
+    # 숨긴 컬럼에 정해 둔 보호도 따른다.
+    plan = office.plan(name)
+    del plan["new_table"]["subject"]
+    plan["new_table"]["columns"][1] |= {"sensitivity": "L3", "replacement": "other"}
+    office.confirm(name, plan)
+    hide = {"action": "schema.hide", "table": name, "column": who}
+    assert office.server.change(office.device, **hide)[0] == 200
+    program.one(Piece(f"{name}_b", piece.columns, piece.rows, ("row",)))
+    assert office.filled(f"{name}_b", "replacement", "sensitivity")[1] == ["other", "L3"]
 
 
 def test_the_list_tells_what_can_be_answered_there(office: Office, name: str) -> None:

@@ -56,6 +56,7 @@ const LOADED = { loaded: T.imports.loaded, rolled_back: T.imports.rolledBack };
 const MOST_BYTES = 50 * 1024 * 1024;
 
 const count = (number) => Number(number).toLocaleString(language);
+const isPersonal = (level) => level === "L2" || level === "L3";
 const seals = (replacement) => Boolean(replacement) && replacement !== "keep";
 const labelOf = (pairs, key) => (pairs.find(([one]) => one === key) || [null, key])[1];
 

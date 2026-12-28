@@ -17,6 +17,7 @@ from automaticdb.access.change import NO_NUL, Strict
 from automaticdb.access.job import ConfirmFeeds
 from automaticdb.access.permission import DATA_LOAD, SCHEMA_APPROVE
 from automaticdb.loading.plan import FeedChoices
+from automaticdb.loading.recommend import Known, recommend
 from automaticdb.say import Say
 from automaticdb.web.caller import LoggedIn, Person
 from automaticdb.web.envelope import ApiError, success
@@ -101,6 +102,7 @@ async def list_feeds(request: Request, person: LoggedIn) -> JSONResponse:
             """
         )
         feeds = [_plain(row) for row in await cursor.fetchall()]
+        await _fill_in(conn, feeds)
         await cursor.execute(
             f"""
             SELECT b.batch_id, b.feed_id, b.service, b.source_name AS dataset, b.run_id,
@@ -145,6 +147,75 @@ async def list_feeds(request: Request, person: LoggedIn) -> JSONResponse:
         )
         runs = [_plain(row) for row in await cursor.fetchall()]
     return success(request.state.request_id, {"feeds": feeds, "waiting": waiting, "runs": runs})
+
+
+async def _fill_in(conn: psycopg.AsyncConnection, feeds: list[dict[str, Any]]) -> None:
+    """물어 둔 컬럼 가운데 처음 보는 것마다, 먼저 채워 둘 값을 적는다.
+
+    넣던 표가 없어졌으면 모두 처음 보는 것과 같다.
+    """
+    asked = [
+        (feed, column)
+        for feed in feeds
+        if feed["proposal"]
+        for column in feed["proposal"]["columns"]
+        if not feed["table"] or feed["table_hidden"] or column["name"] not in feed["columns"]
+    ]
+    known = await _find_known(conn, {(feed["service"], c["name"]) for feed, c in asked})
+    for feed, column in asked:
+        column["filled"] = recommend(
+            column,
+            known.get((feed["service"], column["name"])),
+            is_key=column["name"] in feed["proposal"]["keys"],
+        )
+
+
+async def _find_known(
+    conn: psycopg.AsyncConnection, wanted: set[tuple[str, str]]
+) -> dict[tuple[str, str], Known]:
+    """같은 프로그램이 같은 이름으로 보내 온 컬럼을 앞서 어떻게 정했는가. 숨긴 컬럼에서도 배운다."""
+    if not wanted:
+        return {}
+    services, names = zip(*wanted, strict=True)
+    cursor = await conn.execute(
+        """
+        SELECT DISTINCT ON (f.service, one.key) f.service, one.key, e.label, e.description, e.unit,
+               format_type(a.atttypid, -1),
+               -- 자료마다 다르게 정했으면 등급은 가장 높은 것을 따른다.
+               max(e.sensitivity) OVER (PARTITION BY f.service, one.key),
+               first_value(e.replacement) OVER (
+                   PARTITION BY f.service, one.key
+                   ORDER BY e.replacement IS NULL OR e.replacement = 'keep', f.confirmed_at DESC),
+               e.is_key
+        FROM load.feed f
+        CROSS JOIN LATERAL jsonb_each_text(f.columns) one
+        JOIN unnest(%s::text[], %s::text[]) asked (service, name)
+            ON asked.service = f.service AND asked.name = one.key
+        JOIN catalog.column_entry e
+            ON e.column_id = one.value::bigint AND e.table_id = f.table_id
+        JOIN catalog.table_entry t ON t.table_id = e.table_id
+        JOIN pg_attribute a ON a.attrelid = to_regclass('business.' || t.name)
+            AND a.attname = e.name AND NOT a.attisdropped
+        ORDER BY f.service, one.key, e.hidden_at IS NOT NULL, f.confirmed_at DESC, f.feed_id
+        """,
+        [list(services), list(names)],
+    )
+    return {
+        (service, name): Known(
+            label, description, unit, kind, level, hiding if hiding != "keep" else None, is_key
+        )
+        for (
+            service,
+            name,
+            label,
+            description,
+            unit,
+            kind,
+            level,
+            hiding,
+            is_key,
+        ) in await cursor.fetchall()
+    }
 
 
 @router.post(

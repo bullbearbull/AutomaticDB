@@ -50,6 +50,7 @@ Reason = Literal[
     "no_such_row",
     "no_such_feed",
     "feed_changed",
+    "feed_asked_again",
     "number_answered",
     "table_not_loadable",
     "columns_needed",

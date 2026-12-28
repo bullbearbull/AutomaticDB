@@ -147,8 +147,11 @@ def _create(schema: psycopg.Connection, table: NewTable) -> int:
             }
         )
         _enter(schema, table_id, len(table.columns) + 1, number)
-    if table.subject is not None:
-        _set_subject(schema, table_id, table.subject)
+    subject = table.subject
+    if subject is None and any(c.level in PERSONAL for c in table.columns):
+        subject = Subject(answer="no_column")
+    if subject is not None:
+        _set_subject(schema, table_id, subject)
     return int(table_id)
 
 
@@ -330,7 +333,7 @@ def _change_column(
 ) -> dict[str, Any]:
     if isinstance(wanted, DescribeColumn):
         level = "L3" if column.seals else wanted.sensitivity
-        _need_subject(table, level)
+        _mark_personal(schema, table, level)
         schema.execute(
             "UPDATE catalog.column_entry SET label = %s, description = %s, unit = %s,"
             " sensitivity = %s, sensitivity_status = 'confirmed' WHERE column_id = %s",
@@ -346,10 +349,18 @@ def _change_column(
     return _relate(schema, table, column, wanted.to_table)
 
 
-def _need_subject(table: _Table, level: str) -> None:
-    """개인정보가 있는 표는 누구의 정보인지 답이 있어야 한다."""
-    if level in PERSONAL and table.subject in (None, "nobody"):
+def _mark_personal(schema: psycopg.Connection, table: _Table, level: str) -> None:
+    """개인정보가 든 표라고 적는다. 사람의 정보가 없다고 답해 둔 표이면 그 답부터 바꿔야 한다."""
+    if level not in PERSONAL:
+        return
+    if table.subject == "nobody":
         raise Refusal("subject_needed")
+    if table.subject is None:
+        table.subject = "no_column"
+        schema.execute(
+            "UPDATE catalog.table_entry SET subject = %s WHERE table_id = %s",
+            [table.subject, table.table_id],
+        )
 
 
 def _set_subject(schema: psycopg.Connection, table_id: int, subject: Subject) -> None:
@@ -400,7 +411,7 @@ def _set_subject(schema: psycopg.Connection, table_id: int, subject: Subject) ->
 
 
 def _add_column(schema: psycopg.Connection, table: _Table, new: NewColumn) -> dict[str, Any]:
-    _need_subject(table, new.level)
+    _mark_personal(schema, table, new.level)
     table.lock()
     schema.execute(
         sql.SQL("ALTER TABLE {} ADD COLUMN {} {}").format(
@@ -499,7 +510,7 @@ def _set_replacement(
     if not safe and column.replacement != wanted and table.has_values(column):
         raise Refusal("column_has_values")
     if seals:
-        _need_subject(table, "L3")
+        _mark_personal(schema, table, "L3")
         schema.execute(
             "UPDATE catalog.column_entry SET replacement = %s, sensitivity = 'L3',"
             " sensitivity_status = 'confirmed' WHERE column_id = %s",
@@ -570,7 +581,8 @@ def confirm_feeds(conn: psycopg.Connection, job: ConfirmFeeds) -> dict[str, Any]
                 with _explained():
                     tables.append(_confirm_feed(schema, job.account_id, one))
             except Refusal as refusal:
-                raise Refusal(refusal.reason, where=f"feeds[{index}]") from refusal
+                where = f"feeds[{index}]" + (f".{refusal.where}" if refusal.where else "")
+                raise Refusal(refusal.reason, where=where) from refusal
     return {"tables": tables}
 
 
@@ -580,7 +592,7 @@ def _confirm_feed(schema: psycopg.Connection, account_id: int, choice: FeedChoic
     feed = schema.execute(
         # 넣는 중인 조각이 이 행을 가리키고 있어도 된다.
         "SELECT service, dataset, table_id, columns, coalesce(proposal, sent) ->> 'mode',"
-        " renewed, confirmed_at"
+        " renewed, confirmed_at, proposed_at"
         " FROM load.feed WHERE feed_id = %s FOR NO KEY UPDATE",
         [feed_id],
     ).fetchone()
@@ -588,6 +600,8 @@ def _confirm_feed(schema: psycopg.Connection, account_id: int, choice: FeedChoic
         raise Refusal("no_such_feed")
     if feed[6] != choice.confirmed_at:
         raise Refusal("feed_changed")
+    if feed[7] != choice.proposed_at:
+        raise Refusal("feed_asked_again", where="proposed_at")
     if plan.new_table is not None:
         table_id = _create(schema, plan.new_table)
     else:

@@ -53,7 +53,9 @@ const plainName = (text, other) => {
 };
 const listOf = (names, most = 6) =>
   names.length > most ? T.andMore(names.slice(0, most).join(", "), names.length - most) : names.join(", ");
-const titled = (name, small) => make("span", {}, make("span", { className: "name" }, name), make("small", {}, small));
+// 이름과, 그 아래에 한 줄씩 적을 말.
+const titled = (name, ...lines) =>
+  make("span", {}, make("span", { className: "name" }, name), ...lines.map((line) => make("small", {}, line)));
 
 async function showFeeds() {
   const { feeds, waiting, runs } = (await call("/v1/feeds")).data;
@@ -108,11 +110,11 @@ function turnBand(turns) {
     make(
       "ul",
       { className: "turn-list" },
-      ...turns.map(([name, small, ...buttons]) =>
+      ...turns.map(([name, lines, ...buttons]) =>
         make(
           "li",
           {},
-          make("p", {}, titled(name, small)),
+          make("p", {}, titled(name, ...lines)),
           isAdmin() ? make("div", { className: "actions" }, ...buttons.filter(Boolean)) : null,
         ),
       ),
@@ -120,14 +122,37 @@ function turnBand(turns) {
   );
 }
 
+// 채워 둔 것 가운데 추가하기 전에 사람이 알아야 하는 것. 올려 둔 보호와, 답해야 하는 번호다.
+function noticeOf(columns, unanswered) {
+  const masked = columns.filter((c) => seals(filledOf(c).hide));
+  const personal = columns.filter((c) => !masked.includes(c) && isPersonal(filledOf(c).level));
+  return [
+    [personal, T.feeds.personal],
+    [masked, T.feeds.masked],
+    [unanswered, T.feeds.toCheck],
+  ].filter(([some]) => some.length).map(([some, say]) => say(listOf([...new Set(some.map((c) => filledOf(c).label))])));
+}
+
+// 번호의 모양이 나왔는데 가리기로 골라 두지 않은 컬럼은 사람이 답한다.
+const unansweredIn = ({ proposal }) =>
+  proposal.columns.filter((c) => (proposal.numbers || []).includes(c.name) && !filledOf(c).hide);
+
 function newTurn(feeds) {
   const [feed] = feeds;
   const alone = feeds.length === 1;
-  const columns = feeds.reduce((sum, one) => sum + one.proposal.columns.length, 0);
+  const columns = feeds.flatMap((one) => one.proposal.columns);
+  const unanswered = feeds.flatMap(unansweredIn);
+  const look = () => showDecide(feeds);
+  const add = () => showDecide(feeds, undefined, true);
   return [
-    alone ? feed.dataset : T.feeds.firstMany(feeds.length),
-    T.feeds.firstAbout(feed.service, alone ? "" : listOf(feeds.map((one) => one.dataset)), columns),
-    button(T.feeds.setUp, () => showDecide(feeds), { className: "main" }),
+    alone ? T.feeds.addOne(feed.dataset) : T.feeds.addMany(feeds.length),
+    [
+      T.feeds.firstAbout(feed.service, alone ? "" : listOf(feeds.map((one) => one.dataset))),
+      ...noticeOf(columns, unanswered),
+    ],
+    ...(unanswered.length
+      ? [button(T.feeds.checkAndAdd, look, { className: "main" })]
+      : [button(alone ? T.word.add : T.feeds.addAll, add, { className: "main" }), button(T.feeds.look, look)]),
     alone ? button(T.feeds.dismiss, () => dismissFeed(feed), { className: "link" }) : null,
   ];
 }
@@ -136,25 +161,24 @@ function askedTurn(feed, numbers) {
   const { proposal, columns } = feed;
   const { reasons } = proposal;
   const added = newOf(proposal, columns);
-  const told = proposal.numbers || [];
-  // 보낸 쪽이 이름을 적었고 살필 것이 없는 컬럼은 바로 더한다. 표에 이미 있는 이름이면 더할 수 없다.
-  const plain = added.every(
-    (c) => c.source !== c.name && !c.pii_types.length && !told.includes(c.name) && !feed.existing.includes(c.name),
-  );
+  const unanswered = unansweredIn(feed);
+  // 답할 것이 없는 컬럼은 채워 둔 대로 바로 더한다. 표에 이미 있는 이름이면 더할 수 없다.
+  const plain = !unanswered.length && added.every((c) => !feed.existing.includes(c.name));
   const simple = reasons.length === 1 && reasons[0] === "new_columns" && plain && !numbers.length && !feed.table_hidden;
   const add = () =>
     settleFeed(feed, {
-      add: added.map((c) => ({
-        name: c.name,
-        label: plainName(c.source, c.name),
-        type: c.type,
-        sensitivity: c.sensitivity,
-      })),
+      add: added.map((column) => {
+        const filled = filledOf(column);
+        return columnToAdd({ column, filled, ...filled });
+      }),
       columns: [...sameColumns(feed), ...added.map(({ name }) => ({ name, column: name }))],
     });
   return [
     nameOf(feed),
-    reasons.map((reason) => (ASKS[reason] || (() => T.feeds.asks.other))(proposal, columns)).join(" "),
+    [
+      ...reasons.map((reason) => (ASKS[reason] || (() => T.feeds.asks.other))(proposal, columns)),
+      ...noticeOf(added, unanswered),
+    ],
     simple ? button(T.feeds.addAndTake, add, { className: "main" }) : null,
     button(
       reasons.includes("new_columns") ? T.feeds.chooseColumns : T.feeds.chooseAgain,
@@ -182,7 +206,7 @@ function numbersTurn(feed, numbers, notSealable) {
   ));
   return [
     nameOf(feed),
-    T.feeds.numbers(numbers.join(", ")),
+    [T.feeds.numbers(numbers.join(", "))],
     notSealable.length || numbers.some((name) => feed.group_by.includes(name))
       ? null
       : button(T.feeds.mask, answer("inside"), { className: "main" }),
@@ -193,17 +217,55 @@ function numbersTurn(feed, numbers, notSealable) {
 
 const sameColumns = (feed) => Object.entries(feed.columns).map(([name, column]) => ({ name, column }));
 
-// 확정할 자료 하나. 이 화면을 연 뒤에 누가 다시 정했으면 서버가 거절한다.
-const seenAs = ({ feed_id, confirmed_at }, plan) => ({ feed_id, confirmed_at, plan });
+// 확정할 자료 하나. 이 화면을 연 뒤에 누가 다시 정했거나 새로 물은 것이 있으면 서버가 거절한다.
+const seenAs = ({ feed_id, confirmed_at, proposed_at }, plan) => ({ feed_id, confirmed_at, proposed_at, plan });
+
+// 자료에서 사람이 보고 답한 것. 훑은 값이 늘었을 뿐이면 같다.
+const askOf = ({ proposal }) =>
+  proposal &&
+  JSON.stringify([
+    proposal.reasons, proposal.missing, proposal.mode, proposal.keys, [...(proposal.numbers || [])].sort(),
+    proposal.columns
+      .map(({ name, source, type, pii_types, filled, seen }) => [name, source, type, pii_types, filled, seen?.number])
+      .sort(([one], [other]) => (one < other ? -1 : 1)),
+  ]);
+
+// 확정한다. 그 사이에 새 데이터가 왔어도 사람이 본 것이 그대로이면 그대로 확정한다.
+async function confirmFeeds(choices) {
+  const send = () => call("/v1/feeds/confirm", { feeds: choices.map(([feed, plan]) => seenAs(feed, plan)) });
+  try {
+    return await send();
+  } catch (error) {
+    if (!isAskedAgain(error)) throw error;
+    const now = new Map((await call("/v1/feeds")).data.feeds.map((feed) => [feed.feed_id, feed]));
+    for (const [feed] of choices) {
+      const one = now.get(feed.feed_id);
+      if (!one || askOf(one) !== askOf(feed)) throw error;
+    }
+    for (const [feed] of choices) feed.proposed_at = now.get(feed.feed_id).proposed_at;
+    return send();
+  }
+}
+
+const isAskedAgain = (error) => error instanceof ApiError && (error.where || "").endsWith(".proposed_at");
+
+// 채워 둔 값이 달라졌으면 목록을 새로 그려 다시 보게 한다.
+async function lookAgain(error) {
+  await showFeeds();
+  tell(`${error.message} ${T.feeds.lookAgain}`, true);
+}
 
 // 넣는 표와 방법은 그대로 두고, 적은 것만 바꿔 확정한다.
 async function settleFeed(feed, change) {
   const { table, mode, group_by } = feed;
   // 숨긴 컬럼에 정해 둔 것은 서버가 그대로 둔다.
   const renewed = feed.renewed.filter((name) => feed.columns[name]);
-  await call("/v1/feeds/confirm", {
-    feeds: [seenAs(feed, { table, mode, group_by, renewed, ...change })],
-  });
+  try {
+    await confirmFeeds([[feed, { table, mode, group_by, renewed, ...change }]]);
+  } catch (error) {
+    if (isAskedAgain(error)) return lookAgain(error);
+    throw error;
+  }
   await showFeeds();
   tell(T.feeds.settled);
 }
