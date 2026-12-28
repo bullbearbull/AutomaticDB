@@ -31,6 +31,8 @@ def _usable(text: str) -> str:
 
 Text = Annotated[str, Field(max_length=1000, pattern=NO_NUL), AfterValidator(_usable)]
 Unit = Annotated[str, Field(max_length=30, pattern=NO_NUL), AfterValidator(_usable)]
+#: 한 줄에 담긴 것. 공시 한 건, 직원 한 명처럼 적는다. 비어 있으면 아직 아무도 적지 않았다.
+RowMeaning = Annotated[str, Field(max_length=60, pattern=NO_NUL), AfterValidator(_usable)]
 SystemId = Annotated[str, Field(pattern="^sk_[0-9a-f]{32}$")]
 
 #: 자료를 한 번에 이만큼까지 확정한다. 확정하지 않은 새 자료를 받는 수와 같다.
@@ -108,8 +110,7 @@ ROW_NUMBER = "row_no"
 class NewTable(Strict):
     name: Name
     label: Label
-    #: 한 줄은 무엇인가.
-    row_meaning: Label
+    row_meaning: RowMeaning = ""
     description: Text = ""
     columns: Annotated[list[NewColumn], Field(min_length=1, max_length=MOST_COLUMNS)]
     subject: Subject | None = None
@@ -283,7 +284,7 @@ class _ColumnChange(_TableChange):
 class DescribeTable(_TableChange):
     action: Literal["table.describe"]
     label: Label
-    row_meaning: Label
+    row_meaning: RowMeaning
     description: Text
 
 

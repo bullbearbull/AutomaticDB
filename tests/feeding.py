@@ -180,7 +180,6 @@ class Office:
             "new_table": {
                 "name": feed["target"],
                 "label": feed["target"],
-                "row_meaning": "한 줄",
                 "subject": {"answer": "nobody"},
                 "columns": columns,
             },

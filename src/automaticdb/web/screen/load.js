@@ -30,6 +30,8 @@ const HIDING = [
   ["inside", "글 속의 번호만 가리기"],
   ["keep", "그런 번호가 아님"],
 ];
+const ROW_ASK = "한 줄에 담긴 것(없어도 됩니다)";
+const ROW_EXAMPLE = "예: 발주 한 건";
 const DELIMITERS = [
   [",", "쉼표"],
   ["\t", "탭"],
@@ -270,7 +272,7 @@ function drawNew(job, found, systems) {
   });
   const label = make("input", { required: true, maxLength: 60, value: found.new_table.label });
   const name = make("input", { required: true, maxLength: 63, value: found.new_table.name, spellcheck: false });
-  const meaning = make("input", { required: true, maxLength: 60, placeholder: "예: 발주 한 건" });
+  const meaning = make("input", { maxLength: 60, placeholder: ROW_EXAMPLE });
   const about = make("input", { maxLength: 1000 });
   const whose = choice([
     ["", "고르세요"],
@@ -343,7 +345,7 @@ function drawNew(job, found, systems) {
         { className: "pair" },
         field("표의 이름", label),
         field("DB에서 쓸 이름(영어 소문자)", name),
-        field("한 줄은 무엇인가", meaning),
+        field(ROW_ASK, meaning),
         field("설명(없어도 됩니다)", about),
       ),
       make("h2", {}, "열"),

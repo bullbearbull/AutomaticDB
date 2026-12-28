@@ -156,7 +156,7 @@ def test_a_file_goes_in_through_the_screen(screen: Screen, tmp_path: Path) -> No
     expect(page.get_by_label("주민등록번호 번호")).to_have_value("resident")
     expect(page.get_by_label("연락처 등급")).to_have_value("L2")
     expect(page.get_by_label("DB에서 쓸 이름(영어 소문자)")).to_have_value("jikwon_myeongbu")
-    page.get_by_label("한 줄은 무엇인가").fill("직원 한 명")
+    page.get_by_label("한 줄에 담긴 것").fill("직원 한 명")
     screen.picture("8-넣을 곳")
     # 답하지 않은 것이 있으면 넘어가지 않는다.
     screen.button("검사하기")
@@ -180,6 +180,7 @@ def test_a_file_goes_in_through_the_screen(screen: Screen, tmp_path: Path) -> No
     # 가린 값만 보이고, 기기로 확인하면 원래 값이 보인다.
     screen.button("표 보기")
     screen.title("직원 명부")
+    expect(page.get_by_text("한 줄에 담긴 것: 직원 한 명")).to_be_visible()
     row = page.get_by_role("row", name="김철수")
     expect(row).to_contain_text("[주민등록번호]")
     expect(row).to_contain_text("예전 번호 [주민등록번호]")
@@ -244,7 +245,6 @@ def test_a_table_is_changed_through_the_screen(screen: Screen) -> None:
     text = "번호,거래처,금액\nA-1,가나,1200\nA-2,다라,3400\n"
     page.get_by_label("파일").set_input_files(csv("발주.csv", text))
     screen.button("파일 읽기")
-    page.get_by_label("한 줄은 무엇인가").fill("발주 한 건")
     page.get_by_label("누구의 정보인가").select_option("사람의 정보가 없음")
     screen.button("검사하기")
     screen.title("검사한 결과")
@@ -288,7 +288,10 @@ def test_a_table_is_changed_through_the_screen(screen: Screen) -> None:
     expect(page.get_by_role("button", name="아주 지우기")).to_be_disabled()
     screen.button("되살리기")
     expect(page.get_by_role("heading", name="숨긴 것")).to_have_count(0)
-    page.get_by_role("row", name="발주 (balju)").get_by_role("button", name="열기").click()
+    # 한 줄에 담긴 것은 적지 않아도 표가 된다.
+    row = page.get_by_role("row", name="발주 (balju)")
+    expect(row.get_by_role("cell", name="-", exact=True)).to_be_visible()
+    row.get_by_role("button", name="열기").click()
     expect(page.get_by_role("columnheader", name="금액 (원)")).to_be_visible()
     expect(page.get_by_text("거래처에 낸 발주")).to_be_visible()
     seen = [re.findall(r"status of (\d+)", problem) for problem in screen.problems]
@@ -357,7 +360,7 @@ def test_what_a_program_sends_is_settled_through_the_screen(screen: Screen) -> N
     expect(page.get_by_label("rcept_no 이름")).to_have_value("접수번호")
     expect(page.get_by_label("넣는 방법")).to_have_value("upsert")
     page.get_by_label("표의 이름").fill("공시")
-    page.get_by_label("한 줄은 무엇인가").fill("공시 한 건")
+    page.get_by_label("한 줄에 담긴 것").fill("공시 한 건")
     page.get_by_label("note 넣기").uncheck()
     expect(page.get_by_label("note 이름")).to_be_disabled()
     screen.picture("21-새 표로 받기")
@@ -532,18 +535,20 @@ def test_many_new_sources_are_settled_together(screen: Screen) -> None:
     screen.picture("32-여러 자료를 한 번에 정하기")
 
     # 쓰지 않을 것은 치우고, 나중에 정할 것은 뺀다. 나머지에 적은 것은 남는다.
-    block["companies"].get_by_label("한 줄은 무엇인가").fill("회사 하나")
+    whose = "누구의 정보인가"
+    block["companies"].get_by_label(whose).select_option("nobody")
     block["owners"].get_by_role("button", name="치우기").click()
     screen.title("처음 온 자료 4가지 넣을 곳 정하기")
     page.get_by_role("checkbox", name="notes").uncheck()
-    expect(block["notes"].get_by_label("한 줄은 무엇인가")).to_be_hidden()
-    expect(block["companies"].get_by_label("한 줄은 무엇인가")).to_have_value("회사 하나")
+    expect(block["notes"].get_by_label(whose)).to_be_hidden()
+    expect(block["companies"].get_by_label(whose)).to_have_value("nobody")
 
-    # 답을 한 번에 적어도, 개인정보라고 표시해 온 자료는 사람이 따로 본다.
+    # 개인정보라고 표시해 온 자료에는 추측이라고 적고 먼저 골라 둔다. 한 번에 적는 답이 덮지 않는다.
+    expect(block["filings"]).to_contain_text("추측해서 골라 두었습니다")
     page.get_by_label("누구의 정보인지 한 번에 답하기").select_option("모두 사람의 정보가 없음")
-    expect(block["statements"].get_by_label("누구의 정보인가")).to_have_value("nobody")
-    expect(block["filings"].get_by_label("누구의 정보인가")).to_have_value("")
-    expect(block["filings"]).to_contain_text("개인정보라고 표시한 컬럼: corp_name")
+    expect(block["statements"].get_by_label(whose)).to_have_value("nobody")
+    expect(block["filings"].get_by_label(whose)).to_have_value("no_column")
+    expect(block["filings"]).to_contain_text("표시한 컬럼이 있습니다: corp_name")
     screen.button("표 3개를 만들고 받기")
     expect(page.get_by_role("status")).to_contain_text("아직 답하지 않은 것이 있습니다")
     expect(block["companies"].get_by_text("'jurir_no' 컬럼에 번호 모양이 있습니다")).to_be_visible()
@@ -551,9 +556,6 @@ def test_many_new_sources_are_settled_together(screen: Screen) -> None:
     block["companies"].get_by_label("같은 모양이 있습니다: jurir_no").select_option(
         "그런 번호가 아님"
     )
-    block["filings"].get_by_label("한 줄은 무엇인가").fill("공시 한 건")
-    block["filings"].get_by_label("누구의 정보인가").select_option("no_column")
-    block["statements"].get_by_label("한 줄은 무엇인가").fill("계정 하나")
 
     # 하나라도 안 되면 모두 그대로 두고, 그 자료 옆에 까닭을 적는다.
     block["statements"].get_by_text("DB 이름 보기").click()
@@ -591,7 +593,6 @@ def test_what_stops_later_is_answered_on_the_list(screen: Screen) -> None:
     screen.button("프로그램 자료")
     screen.button("넣을 곳 정하기")
     page.get_by_label("표의 이름").fill("회사")
-    page.get_by_label("한 줄은 무엇인가").fill("회사 하나")
     page.get_by_label("누구의 정보인가").select_option("no_column")
     screen.button("표를 만들고 받기")
     expect(page.get_by_role("status")).to_contain_text("정했습니다")
@@ -666,7 +667,6 @@ def test_groups_are_replaced_through_the_screen(screen: Screen) -> None:
     expect(page.get_by_label("month 타입")).to_be_disabled()
     expect(page.get_by_label("price 키")).to_be_disabled()
     page.get_by_label("표의 이름").fill("거래")
-    page.get_by_label("한 줄은 무엇인가").fill("거래 한 건")
     page.get_by_label("누구의 정보인가").select_option("사람의 정보가 없음")
     screen.picture("26-묶음마다 바꾸기")
     # 다른 방법을 고르면, 보내는 쪽과 다르다고 알린다.
@@ -749,7 +749,6 @@ def test_choices_that_keep_data_coming_are_made_at_once(screen: Screen) -> None:
     expect(page.get_by_label("receipt 새로 낼 때마다 달라짐")).not_to_be_checked()
     expect(page.get_by_label("firm 새로 낼 때마다 달라짐")).to_be_hidden()
     page.get_by_label("표의 이름").fill("재무제표")
-    page.get_by_label("한 줄은 무엇인가").fill("계정 하나")
     page.get_by_label("누구의 정보인가").select_option("사람의 정보가 없음")
     screen.picture("28-번호와 달라지는 컬럼 정하기")
     screen.button("표를 만들고 받기")
@@ -990,7 +989,6 @@ def test_more_than_a_thousand_wrong_rows_on_screen(screen: Screen) -> None:
     shown = page.locator("table").first.locator("tbody tr").all_inner_texts()
     assert shown == [f"{line}\t틀린행" for line in range(12, 17)]
 
-    page.get_by_label("한 줄은 무엇인가").fill("사람 한 명")
     page.get_by_label("누구의 정보인가").select_option("사람의 정보가 없음")
     screen.button("검사하기")
     screen.title("검사한 결과")

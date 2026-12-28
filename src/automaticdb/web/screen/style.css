@@ -145,6 +145,7 @@ input[type='file'] { width: 100%; padding: var(--s4); border: 1px dashed var(--e
 /* 틀린 칸: 빨간 밑줄만 두지 않고 고칠 말을 꼭 붙인다 */
 [aria-invalid='true'] { border-bottom: 2px solid var(--alert) !important; }
 .field > .wrong { color: var(--alert); font-weight: 500; }
+.field > .guess { color: inherit; font-weight: 500; }
 .pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 0 var(--s6); }
 .pair .field { max-width: none; }
 fieldset { margin: 0 0 var(--s4); border: 0; border-top: 1px solid var(--rule); padding: var(--s3) 0 0; }

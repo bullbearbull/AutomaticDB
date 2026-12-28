@@ -293,6 +293,8 @@ def test_numbers_are_asked_together_with_the_first_shape(
     plan["new_table"]["columns"][2:] = [{**title, "replacement": "keep"}]
     office.confirm(name, plan)
     assert program.one(first)["state"] == "loaded"
+    # 한 줄에 담긴 것은 적지 않아도 된다.
+    assert office.server.ask(f"/v1/tables/{name}")["row_meaning"] == ""
 
     # 답한 컬럼과 넣지 않기로 한 컬럼은 다시 묻지 않는다.
     wide = ("no", "corp", "title", "memo", "note", "other")

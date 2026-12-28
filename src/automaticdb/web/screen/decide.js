@@ -13,6 +13,8 @@ const NUMBERS_NOTE =
   "고르지 않으면 그런 모양이 나올 때 묻습니다.";
 const NOBODY = "사람의 정보가 없음";
 const NO_COLUMN = "사람의 정보가 있지만, 누구인지 알려 주는 컬럼이 없음";
+// 사람보다 먼저 골라 둔 답이 어디서 왔는가. 보호를 낮추는 답은 먼저 고르지 않는다.
+const GUESSED = { rule: "추측해서 골라 두었습니다." };
 
 // 통째로 바꾸는 것은 보내는 쪽이 그렇게 보낸 자료에서만 고른다. 바뀐 행만 보내는 자료이면 나머지가 지워진다.
 const sentAs = (feed) => feed.proposal || feed.sent || { mode: feed.mode || "append", keys: [] };
@@ -74,11 +76,11 @@ function settleHiding(row, hidden) {
 }
 
 // 사람이 답해야 하는 칸. 답이 비면 할 말을 칸 아래에 적는다.
-function asking(label, control, note = "") {
+function asking(label, control, ...notes) {
   const wrong = make("small", { className: "wrong", hidden: true });
   return {
     control,
-    field: make("label", { className: "field" }, label, control, note ? make("small", {}, note) : null, wrong),
+    field: make("label", { className: "field" }, label, control, ...notes, wrong),
     complain(text) {
       wrong.textContent = text;
       wrong.hidden = !text;
@@ -98,7 +100,11 @@ function numberQuestion(rows, { settle, follow }, isAsked, openTable) {
     ["keep", "그런 번호가 아님"],
     ["each", "컬럼마다 따로 정하기"],
   ]);
-  const question = asking(names, answer, "가리면 화면과 표에는 번호의 종류만 보입니다.");
+  const question = asking(
+    names,
+    answer,
+    make("small", {}, "금액이나 회사의 번호도 같은 모양일 수 있습니다. 가리면 화면과 표에는 번호의 종류만 보입니다."),
+  );
   answer.addEventListener("change", () => {
     if (answer.value === "each") return openTable(`${asked()[0].column.name} 번호`);
     for (const row of asked()) row.hide = answer.value;
@@ -224,15 +230,24 @@ function modeNote(groups, isWhole, { follow }, state) {
 
 // ---------- 새 표로 만들기 ----------
 
+// 누구의 정보인가에 먼저 골라 둘 답. 보내는 쪽이 개인정보라고 표시한 자료에만 있다.
+function guessWhose(columns) {
+  const marked = columns.filter((c) => c.pii_types.length || ["L2", "L3"].includes(c.sensitivity));
+  if (!marked.length) return { value: "" };
+  const names = marked.map((c) => c.source).join(", ");
+  return { value: "no_column", from: "rule", why: `보내는 쪽이 개인정보라고 표시한 컬럼이 있습니다: ${names}` };
+}
+
 function draftNew(feed, place, hints) {
   const sent = sentAs(feed);
   const groups = groupsOf(feed);
+  const guess = guessWhose(columnsOf(feed));
   const state = {
     label: feed.dataset.slice(0, 60),
     name: feed.target,
     meaning: "",
     about: "",
-    whose: "",
+    whose: guess.value,
     mode: sent.mode,
   };
   const rows = columnsOf(feed).map((column) => ({
@@ -275,6 +290,7 @@ function draftNew(feed, place, hints) {
         "div",
         { className: "pair" },
         field("DB에서 쓸 이름(영어 소문자)", bind(make("input", { maxLength: 63, spellcheck: false }), state, "name")),
+        field(ROW_ASK, bind(make("input", { maxLength: 60, placeholder: ROW_EXAMPLE }), state, "meaning")),
         field("설명(없어도 됩니다)", bind(make("input", { maxLength: 1000 }), state, "about")),
       ),
     ],
@@ -323,8 +339,8 @@ function draftNew(feed, place, hints) {
   const keyText = () => taken().filter((row) => row.key).map((row) => row.label).join(", ");
   const renewedNames = () => rows.filter(isRenewed).map((row) => row.label);
   const numbers = numberQuestion(rows, kept, (row) => row.take, table.open);
-  const meaning = asking("한 줄은 무엇인가", bind(make("input", { maxLength: 60, placeholder: "예: 공시 한 건" }), state, "meaning"));
-  const marked = columnsOf(feed).filter((c) => c.pii_types.length);
+  const guessed = guess.from ? make("small", { className: "guess" }, `${GUESSED[guess.from]} 다르면 바꾸세요.`) : null;
+  if (guessed) follow(() => (guessed.hidden = state.whose !== guess.value));
   const whose = asking(
     "누구의 정보인가",
     bind(
@@ -337,7 +353,8 @@ function draftNew(feed, place, hints) {
       state,
       "whose",
     ),
-    marked.length ? `보내는 쪽이 개인정보라고 표시한 컬럼: ${marked.map((c) => c.source).join(", ")}` : "",
+    guessed,
+    guess.from ? make("small", {}, guess.why) : null,
   );
   const wrongWhose = () => {
     if (!state.whose) return "고르세요. 사람의 정보가 없는 것도 답입니다.";
@@ -358,20 +375,19 @@ function draftNew(feed, place, hints) {
     parts: [
       make("p", { className: "tale" }, place, " ", label, "에 넣습니다. ", ...tale),
       modeNote(groups, isWhole, kept, state),
-      make("div", { className: "pair" }, meaning.field, whose.field),
+      whose.field,
       numbers.field,
       table.place,
     ],
     open: table.open,
-    // 여러 자료에 같은 답을 한 번에 적는다. 이미 따로 답한 것은 두고, 개인정보 표시가 있으면 사람이 본다.
+    // 여러 자료에 같은 답을 한 번에 적는다. 이미 따로 답한 것과 추측해 둔 것은 그대로 둔다.
     fillWhose(answer, before) {
-      if (state.whose !== before || (answer === "nobody" && marked.length)) return;
+      if (state.whose !== before || guess.from) return;
       state.whose = answer;
       kept.settle();
     },
     check() {
       const wrong = [
-        meaning.complain(state.meaning.trim() ? "" : "한 줄이 무엇인지 적어 주세요."),
         whose.complain(wrongWhose()),
         numbers.check(),
       ];
