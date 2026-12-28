@@ -486,6 +486,8 @@ async function issueToken(label, ability, tables, days) {
 async function showTokens(issued = null) {
   const { tokens } = (await call("/v1/admin/tokens")).data;
   const { tables } = (await call("/v1/tables")).data;
+  // 발급한 토큰만 먼저 보인 사이에 다른 화면으로 갔으면 덮지 않는다.
+  if (issued && !document.getElementById("token")) return;
   const label = make("input", { required: true, maxLength: 60, placeholder: T.tokens.example });
   const use = choice(USES, "data:read");
   const days = periodChoice();

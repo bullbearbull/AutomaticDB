@@ -1487,6 +1487,8 @@ def test_the_screen_speaks_english(screen: Screen) -> None:
     page.get_by_label("Name", exact=True).fill("collector")
     page.get_by_label("Access").select_option("Write-only")
     page.get_by_label("Table names the program sends").fill("filings, prices")
+    held: list[Route] = []
+    page.route("**/v1/tables", held.append, times=1)
     screen.button("Issue token")
     token = page.locator("#token")
     expect(token).to_contain_text("adb_")
@@ -1495,6 +1497,12 @@ def test_the_screen_speaks_english(screen: Screen) -> None:
     prices = Piece("prices", ["area", "price"], [("a", "1")], ["area"], "replace")
     program.send(filings, prices)
     screen.button("Feeds")
+    screen.title("1 item needs setup")
+    # 토큰의 목록이 늦게 와도, 그사이에 연 화면을 덮지 않는다.
+    with page.expect_response("**/v1/tables") as late:
+        held[0].continue_()
+    late.value.finished()
+    page.evaluate("new Promise((done) => setTimeout(done, 100))")
     screen.title("1 item needs setup")
     screen.picture("e5-feeds")
     assert not hangul.search(shown(screen))
@@ -1546,6 +1554,7 @@ def test_the_first_setup_leads_the_way(screen: Screen) -> None:
     screen.button("이전")
     screen.title("사용할 언어를 선택하세요")
     screen.button("다음")
+    screen.title("관리자 등록")
     # 닫았다 열면 하던 단계부터 한다.
     page.reload()
     screen.title("관리자 등록")
