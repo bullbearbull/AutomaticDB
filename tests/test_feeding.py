@@ -396,6 +396,46 @@ def test_numbers_are_asked_together_with_the_first_shape(
     assert office.feed(name)["proposal"]["numbers"] == ["note"]
 
 
+def test_what_is_known_is_filled_in_before_a_person_looks(office: Office, name: str) -> None:
+    other = f"{name}_b"
+    program = office.program(name, other)
+    # 다른 시험이 정한 것과 섞이지 않게, 여기에만 있는 이름으로 보낸다.
+    rows = [(str(n), "A", str(7000000 + n)) for n in range(30)]
+    types = {"firm": {"source_column": "회사"}}
+    program.one(Piece(name, ("row", "firm", "sum"), rows, ("row", "firm"), types=types))
+
+    def filled(dataset: str, *what: str) -> list[Any]:
+        columns = office.feed(dataset)["proposal"]["columns"]
+        return [[column["filled"][one] for one in what] for column in columns]
+
+    # 키는 숫자처럼 생겨도 글자로 둔다. 훑어본 값은 어디에도 남기지 않는다.
+    assert filled(name, "label", "type") == [[None, "text"], ["회사", "text"], [None, "bigint"]]
+    assert "70000" not in json.dumps(office.feed(name))
+
+    # 누구의 정보인지 묻지 않는다. 사람이 고치지 않은 등급은 사람이 본 것으로 적지 않는다.
+    plan = office.plan(name)
+    del plan["new_table"]["subject"]
+    for column, judge, level in zip(
+        plan["new_table"]["columns"], ("person", "sender", "rule"), ("L0", "L2", None), strict=True
+    ):
+        column |= {"sensitivity": level, "judged_by": judge}
+    plan["new_table"]["columns"][2] |= {"label": "금액", "type": "bigint", "unit": "원"}
+    office.confirm(name, plan)
+    table = office.server.ask(f"/v1/tables/{name}")
+    assert table["subject"] == "no_column"
+    levels = [(c["sensitivity"], c["sensitivity_status"]) for c in table["columns"]]
+    assert levels == [("L0", "confirmed"), ("L2", "detected"), ("L0", "not_found")]
+
+    # 같은 프로그램이 같은 이름으로 보낸 컬럼은 앞서 정한 것을 따른다. 값이 들어갈 때만이다.
+    program.one(Piece(other, ("firm", "sum"), [("A", "5")], ("firm",)))
+    assert filled(other, "label", "type", "unit", "sensitivity") == [
+        ["회사", "text", None, "L2"],
+        ["금액", "bigint", "원", "L0"],
+    ]
+    program.one(Piece(other, ("firm", "sum"), [("A", "없음")], ("firm",)))
+    assert filled(other, "type") == [["text"], ["text"]]
+
+
 def test_the_list_tells_what_can_be_answered_there(office: Office, name: str) -> None:
     other = f"{name}_b"
     program = office.program(name)

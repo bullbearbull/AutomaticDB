@@ -120,5 +120,10 @@ class Guess:
             return
         self._left = [kind for kind in self._left if fits(plain, kind)]
 
+    @property
+    def left(self) -> list[ColumnType]:
+        """지금까지 본 값이 모두 들어가는 타입."""
+        return list(self._left)
+
     def answer(self, *, seen: int) -> ColumnType:
         return self._left[0] if self._left and seen else "text"

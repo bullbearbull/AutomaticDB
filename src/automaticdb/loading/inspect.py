@@ -10,6 +10,8 @@ from typing import Any
 
 from automaticdb.loading import numbers
 from automaticdb.loading.csv_file import CsvFile, Misfit, Shape, measure, no_titles, read_rows
+from automaticdb.loading.naming import is_code
+from automaticdb.loading.scan import has_contact
 from automaticdb.loading.values import ColumnType, Guess
 
 _SAMPLES = 3
@@ -18,25 +20,11 @@ _LONGEST_SAMPLE = 80
 _LINES = 10
 _SHOWN_MISFITS = 5
 
-#: 앞자리 0이나 모양이 뜻을 갖는 것. 숫자처럼 생겼어도 글자로 둔다.
-_CODE_TITLE = re.compile("번호|코드|사번|(^|[^a-z])(no|id|code)([^a-z]|$)", re.IGNORECASE)
-#: userId처럼 대문자로 이어 붙인 Id, Code, No. video처럼 낱말 속에 든 id와 구별한다.
-_CODE_TITLE_CAMEL = re.compile("[a-z](Id|ID|Code|CODE|No|NO)(?![a-z])")
 _MONEY = re.compile(
     r"[+-]?[₩￦$€¥£]?\s*[+-]?[0-9]{1,3}(,[0-9]{3})+(\.[0-9]+)?\s*원?"
     r"|[₩￦$€¥£]\s*[0-9.]+"
     r"|[+-]?[0-9]+(\.[0-9]+)?원"
 )
-_CONTACT = re.compile(
-    r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"
-    r"|(?<![0-9-])0[0-9]{1,2}[-. ]?[0-9]{3,4}[-. ]?[0-9]{4}(?![0-9-])"
-)
-#: 연락처는 칸의 앞쪽에서만 찾는다. 긴 칸을 끝까지 보면 길이의 제곱만큼 느려진다.
-_CONTACT_WITHIN = 200
-
-
-def _has_contact(text: str) -> bool:
-    return _CONTACT.search(text, 0, _CONTACT_WITHIN) is not None
 
 
 def show(text: str) -> str:
@@ -73,7 +61,7 @@ class _ColumnLook:
         if kind is not None:
             self.found[kind] += 1
             self.found_line = self.found_line or line
-        elif len(plain) >= 6 and _has_contact(plain):
+        elif has_contact(plain):
             self.contacts += 1
         elif _MONEY.fullmatch(plain):
             self.money += 1
@@ -86,10 +74,7 @@ class _ColumnLook:
     def describe(self, index: int, rows: int) -> dict[str, Any]:
         replacement = numbers.propose(self.title)
         kind: ColumnType = self.guess.answer(seen=self.filled)
-        if replacement or (
-            kind in ("bigint", "numeric")
-            and (_CODE_TITLE.search(self.title) or _CODE_TITLE_CAMEL.search(self.title))
-        ):
+        if replacement or (kind in ("bigint", "numeric") and is_code(self.title)):
             kind = "text"
         return {
             "index": index,
@@ -109,7 +94,7 @@ class _ColumnLook:
 
 def inspect(file: CsvFile, *, drop_empty_tail: bool, fill_short: bool) -> dict[str, Any]:
     shape = measure(file)
-    if any(_has_contact(title) for title in shape.titles):
+    if any(has_contact(title) for title in shape.titles):
         raise no_titles()
     columns = [_ColumnLook(title) for title in shape.titles]
     misfits: Counter[Misfit] = Counter()

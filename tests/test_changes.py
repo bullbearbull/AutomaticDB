@@ -192,6 +192,23 @@ def test_personal_columns_need_to_say_whose(made: tuple[Server, str]) -> None:
     assert any("번호" in "".join(one["used_by"]) for one in systems)
 
 
+def test_a_table_is_marked_when_a_column_turns_personal(pair: tuple[Server, Device]) -> None:
+    server, _ = pair
+    key = {"beonho": {"is_key": True}}
+    personal = {"column": "bigo", "label": "비고", "description": "", "unit": None}
+    personal["sensitivity"] = "L2"
+    # 묻지 않은 표는 개인정보가 있다고 적는다.
+    Load(server, "번호,비고\n1,\n", "not_asked", new=key, subject=None).run()
+    assert server.ask("/v1/tables/not_asked")["subject"] is None
+    assert edit(server, "column.describe", "not_asked", **personal)[0] == 200
+    assert server.ask("/v1/tables/not_asked")["subject"] == "no_column"
+    # 사람이 없다고 답한 것은 저절로 바꾸지 않는다.
+    Load(server, "번호,비고\n1,\n", "answered", new=key, subject={"answer": "nobody"}).run()
+    status, answer = edit(server, "column.describe", "answered", **personal)
+    assert (status, answer["error"]["code"]) == (409, "conflict")
+    assert server.ask("/v1/tables/answered")["subject"] == "nobody"
+
+
 @pytest.mark.parametrize(
     ("change", "status"),
     [

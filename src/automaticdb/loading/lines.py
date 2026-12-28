@@ -12,6 +12,7 @@ from itertools import islice
 
 from automaticdb.loading import numbers
 from automaticdb.loading.rows import CHUNK, NumbersFound, Staged, Target, prepare
+from automaticdb.loading.scan import ColumnScan
 from automaticdb.loading.sealing import BatchSeal
 from automaticdb.say import Say
 
@@ -212,3 +213,14 @@ def find_numbers(
     for line in rows:
         look(_read_row(line, rows.count, width))
     return [name for index, name in names.items() if index not in left]
+
+
+def scan_rows(rows: Rows, width: int, names: dict[int, str]) -> dict[str, ColumnScan]:
+    """`names`에 적은 컬럼을 끝까지 훑는다."""
+    scans = {index: ColumnScan() for index in names}
+    for line in rows:
+        cells = _read_row(line, rows.count, width)
+        for index, scan in scans.items():
+            if cell := cells[index]:
+                scan.see(cell)
+    return {name: scans[index] for index, name in names.items()}

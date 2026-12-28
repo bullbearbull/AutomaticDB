@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, TypeVar
@@ -22,11 +22,12 @@ from automaticdb.loading.lines import (
     NumbersSeen,
     Rows,
     UnreadableLines,
-    find_numbers,
     prepare_lines,
+    scan_rows,
 )
 from automaticdb.loading.plan import Mode
 from automaticdb.loading.rows import Target
+from automaticdb.loading.scan import Seen, merge
 from automaticdb.say import Say
 from automaticdb.web.caller import Token, out_of_scope
 from automaticdb.web.envelope import ApiError
@@ -528,7 +529,7 @@ async def _ask(
     told: Announcement,
     fit: _Fit,
     before: dict[str, Any] | None,
-    numbers: Sequence[str] = (),
+    seen: Mapping[str, Seen] | None = None,
 ) -> dict[str, Any]:
     """받은 모양을 화면에 올린다. 행은 저장하지 않는다."""
     cursor = await conn.execute(
@@ -540,9 +541,11 @@ async def _ask(
         # 행을 읽는 사이에 사람이 확정했다. 이미 답한 것을 다시 묻지 않는다.
         raise busy()
     shown = row[0]
-    columns = _merge(shown["columns"] if shown else [], told.table)
+    seen = seen or {}
+    columns = _merge(shown["columns"] if shown else [], told.table, seen)
     # 앞선 판이 물어 둔 것에는 없다.
-    found = {*numbers, *(shown.get("numbers", []) if shown else [])}
+    found = set(shown.get("numbers", []) if shown else [])
+    found |= {name for name, one in seen.items() if one["number"]}
     wanted = {
         "reasons": fit.reasons,
         "missing": [name for name in fit.columns if name in feed.columns],
@@ -560,7 +563,9 @@ async def _ask(
     return _answer(_named(told), before["batch_id"] if before else None, "waiting", asked)
 
 
-def _merge(shown: list[dict[str, Any]], told: AnnouncedTable) -> list[dict[str, Any]]:
+def _merge(
+    shown: list[dict[str, Any]], told: AnnouncedTable, seen: Mapping[str, Seen]
+) -> list[dict[str, Any]]:
     """컬럼은 조각마다 다를 수 있다. 지금까지 온 것을 모두 모아 한 번에 묻는다."""
     columns = {column["name"]: column for column in shown}
     now = {
@@ -571,6 +576,9 @@ def _merge(shown: list[dict[str, Any]], told: AnnouncedTable) -> list[dict[str, 
             "required": not column.nullable,
             "sensitivity": column.sensitivity,
             "pii_types": list(column.pii_types),
+            "seen": merge(
+                columns.get(column.target_column, {}).get("seen"), seen.get(column.target_column)
+            ),
         }
         for column in told.columns
     }
@@ -658,8 +666,8 @@ async def _work(
     fit = _fit(feed, table, told.table)
     if table is None or fit.reasons:
         # 넣지 못해도 행은 왔다. 번호를 어떻게 할지도 함께 물어, 확정한 뒤에 또 멈추지 않게 한다.
-        numbers = await _look_for_numbers(conn, rows, told, feed, fit)
-        return await _ask(conn, feed, told, fit, before, numbers)
+        seen = await _look_over(conn, rows, told, feed, fit)
+        return await _ask(conn, feed, told, fit, before, seen)
     if feed.proposal is not None and _is_settled(feed):
         # 물었던 것이 저절로 풀렸다.
         await conn.execute(
@@ -721,10 +729,10 @@ def _is_settled(feed: _Feed) -> bool:
     )
 
 
-async def _look_for_numbers(
+async def _look_over(
     conn: psycopg.AsyncConnection, rows: Rows, told: Announcement, feed: _Feed, fit: _Fit
-) -> list[str]:
-    """사람이 답하지 않은 컬럼 가운데, 신분 번호의 모양이 든 것."""
+) -> dict[str, Seen]:
+    """사람이 답하지 않은 컬럼을 훑어, 무엇을 권할지와 신분 번호의 모양이 있는지 본다."""
     # 표가 있으면, 답한 컬럼과 넣지 않기로 한 컬럼과 숨긴 컬럼은 묻지 않는다.
     settled = set(feed.columns) if fit.targets else set()
     settled -= {target.title for target in fit.targets if target.replacement is None}
@@ -734,11 +742,12 @@ async def _look_for_numbers(
         if column.target_column not in settled
     }
     try:
-        numbers = await while_awake(conn, find_numbers, rows, len(told.table.columns), asked)
+        scans = await while_awake(conn, scan_rows, rows, len(told.table.columns), asked)
     except UnreadableLines as error:
         raise unreadable_rows(error) from error
     _verify(rows, told)
-    return numbers
+    titles = {column.target_column: column.source_column for column in told.table.columns}
+    return {name: scan.result(f"{name} {titles[name]}") for name, scan in scans.items()}
 
 
 async def while_awake(

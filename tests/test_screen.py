@@ -359,14 +359,13 @@ def test_what_a_program_sends_is_settled_through_the_screen(screen: Screen) -> N
     assert program.one(first)["state"] == "waiting"
     screen.button("프로그램 연동")
     screen.title("설정이 필요한 항목이 1건 있습니다")
-    expect(page.get_by_role("listitem")).to_contain_text(
-        "컬럼 4개의 이름과 타입은 미리 입력해 두었습니다"
-    )
+    expect(page.get_by_role("listitem")).to_contain_text("filings 데이터를 추가할까요?")
+    expect(page.get_by_role("listitem")).to_contain_text("이름과 타입을 자동으로 채웠습니다")
     expect(page.get_by_role("row", name="filings")).to_contain_text("설정 필요")
     screen.picture("20-프로그램 자료")
-    screen.button("저장 설정")
+    screen.button("자세히 보기")
     screen.title("filings 저장 설정")
-    expect(page.locator(".tale")).to_contain_text("키: 접수번호. 같은 키의 행이 다시 들어오면")
+    expect(page.locator(".tale")).to_contain_text("접수번호마다 한 행씩 저장하고, 같은 행이 다시")
     screen.picture("20-새 표의 문장")
     # 사람이 볼 것이 없는 컬럼은 접어 둔다.
     expect(page.get_by_label("rcept_no 키")).to_have_count(0)
@@ -375,16 +374,16 @@ def test_what_a_program_sends_is_settled_through_the_screen(screen: Screen) -> N
     expect(page.get_by_label("rcept_no 이름")).to_have_value("접수번호")
     expect(page.get_by_label("저장 방식")).to_have_value("upsert")
     page.get_by_label("표 이름").fill("공시")
+    # 행의 뜻은 키를 따라 채워 두고, 사람이 적으면 그대로 둔다.
+    expect(page.get_by_label("행 단위")).to_have_value("접수번호마다 한 행")
+    page.get_by_label("rcept_no 이름").fill("접수 번호")
+    expect(page.get_by_label("행 단위")).to_have_value("접수 번호마다 한 행")
     page.get_by_label("행 단위").fill("공시 한 건")
+    page.get_by_label("rcept_no 이름").fill("접수번호")
+    expect(page.get_by_label("행 단위")).to_have_value("공시 한 건")
     page.get_by_label("note 저장").uncheck()
     expect(page.get_by_label("note 이름")).to_be_disabled()
     screen.picture("21-새 표로 받기")
-    screen.button("표 만들고 연동 시작")
-    expect(
-        page.get_by_text("개인정보 포함 여부를 선택하세요. 없으면 '개인정보 없음'을 선택하세요.")
-    ).to_be_visible()
-    expect(page.get_by_label("개인정보 포함 여부")).to_be_focused()
-    page.get_by_label("개인정보 포함 여부").select_option("개인정보 없음")
     screen.button("표 만들고 연동 시작")
     expect(page.get_by_role("status")).to_contain_text("설정했습니다")
     screen.title("설정할 항목이 없습니다")
@@ -412,8 +411,7 @@ def test_what_a_program_sends_is_settled_through_the_screen(screen: Screen) -> N
     assert program.one(wider)["reasons"] == ["new_columns"]
     screen.button("프로그램 연동")
     expect(page.get_by_role("listitem")).to_contain_text("새 컬럼이 있습니다: market")
-    # 보낸 쪽이 이름을 적지 않은 컬럼은 바로 더하지 않는다.
-    expect(page.get_by_role("button", name="컬럼 추가하고 받기")).to_have_count(0)
+    expect(page.get_by_role("button", name="컬럼 추가하고 받기")).to_be_visible()
     screen.button("컬럼 설정")
     expect(page.get_by_label("저장할 표")).to_have_value("filings")
     expect(page.get_by_label("market 저장할 컬럼")).to_have_value("+")
@@ -482,7 +480,7 @@ def test_what_a_program_sends_is_settled_through_the_screen(screen: Screen) -> N
     expect(page.get_by_role("button", name="그대로 저장")).to_have_count(0)
     screen.button("번호 처리 방법 선택")
     screen.title("filings 저장 설정")
-    question = page.get_by_label("주민등록번호나 카드번호로 보이는 값이 있습니다: corp_name")
+    question = page.get_by_label("corp_name 컬럼에 주민등록번호나 카드번호가")
     screen.button("설정 저장")
     expect(page.get_by_text("'corp_name' 컬럼에 번호로 보이는 값이 있습니다")).to_be_visible()
     expect(question).to_be_focused()
@@ -544,36 +542,36 @@ def test_many_new_sources_are_settled_together(screen: Screen) -> None:
     # 여럿이어도 한 건으로 묻고, 한 화면에서 한 번에 답한다.
     screen.button("프로그램 연동")
     screen.title("설정이 필요한 항목이 1건 있습니다")
-    expect(page.get_by_role("listitem")).to_contain_text("새 데이터 5종")
+    expect(page.get_by_role("listitem")).to_contain_text("새 데이터 5종을 추가할까요?")
+    expect(page.get_by_role("listitem")).to_contain_text("확인이 필요한 컬럼: jurir_no.")
+    expect(page.get_by_role("listitem")).to_contain_text("개인정보로 분류하는 컬럼: corp_name.")
+    # 답할 것이 있으면 보지 않고 추가할 수 없다.
+    expect(page.get_by_role("button", name="모두 추가")).to_have_count(0)
     screen.picture("31-여러 자료가 처음 왔을 때")
-    screen.button("저장 설정")
+    screen.button("확인하고 추가")
     screen.title("새 데이터 5종 저장 설정")
     block = {name: page.get_by_role("group", name=name) for name in names}
     screen.picture("32-여러 자료를 한 번에 정하기")
 
     # 쓰지 않을 것은 치우고, 나중에 정할 것은 뺀다. 나머지에 적은 것은 남는다.
-    whose = "개인정보 포함 여부"
-    block["companies"].get_by_label(whose).select_option("nobody")
+    block["statements"].get_by_label("표 이름").fill("재무제표")
     block["owners"].get_by_role("button", name="무시").click()
     screen.title("새 데이터 4종 저장 설정")
     page.get_by_role("checkbox", name="notes").uncheck()
-    expect(block["notes"].get_by_label(whose)).to_be_hidden()
-    expect(block["companies"].get_by_label(whose)).to_have_value("nobody")
-
-    # 개인정보라고 표시해 온 자료에는 추측이라고 적고 먼저 골라 둔다. 한 번에 적는 답이 덮지 않는다.
-    expect(block["filings"]).to_contain_text("추정해서 미리 선택했습니다")
-    page.get_by_label("개인정보 포함 여부 한 번에 선택").select_option("모두 '개인정보 없음'")
-    expect(block["statements"].get_by_label(whose)).to_have_value("nobody")
-    expect(block["filings"].get_by_label(whose)).to_have_value("no_column")
-    expect(block["filings"]).to_contain_text("표시한 컬럼이 있습니다: corp_name")
+    expect(block["notes"].get_by_label("표 이름")).to_be_hidden()
+    expect(block["statements"].get_by_label("표 이름")).to_have_value("재무제표")
+    expect(block["filings"]).to_contain_text("분류하는 컬럼: corp_name (프로그램이 표시).")
+    block["filings"].get_by_role("button", name="변경").click()
+    expect(block["filings"].get_by_label("corp_name 민감도")).to_be_focused()
+    expect(block["filings"].get_by_label("corp_name 민감도")).to_have_value("L2")
     screen.button("표 3개 만들고 연동 시작")
     expect(page.get_by_role("status")).to_contain_text("아직 선택하지 않은 항목이 있습니다")
     expect(
         block["companies"].get_by_text("'jurir_no' 컬럼에 번호로 보이는 값이 있습니다")
     ).to_be_visible()
     screen.picture("33-답이 빈 곳")
-    block["companies"].get_by_label("보이는 값이 있습니다: jurir_no").select_option(
-        "개인 번호가 아님"
+    block["companies"].get_by_label("jurir_no 컬럼에 주민등록번호나").select_option(
+        "아니요, 그대로 저장"
     )
 
     # 함께 받는 자료끼리 맞지 않으면 보내기 전에 알린다.
@@ -606,45 +604,37 @@ def test_many_new_sources_are_settled_together(screen: Screen) -> None:
 def test_names_and_answers_stay_as_the_person_left_them(screen: Screen) -> None:
     page = screen.page
     program = connect(screen, "firms", "people", "notes", "races")
-    whose = "개인정보 포함 여부"
-
     # 줄바꿈이 든 이름은 다듬어 채운다. 물어보는 칸은 이름의 끝이 같은 다른 컬럼으로 가지 않는다.
     types = {"corp_no": {"source_column": "회사\n번호 "}}
     firms = Piece("firms", ["id", "corp_no", "no"], [("1", "x", "9001011234567")], ["id"])
     firms.types = types
     program.one(firms)
     screen.button("프로그램 연동")
-    screen.button("저장 설정")
-    page.get_by_label("보이는 값이 있습니다: no").select_option("컬럼별로 선택")
+    screen.button("확인하고 추가")
+    page.get_by_label("no 컬럼에 주민등록번호나").select_option("컬럼별로 선택")
     expect(page.get_by_label("no 번호 처리", exact=True)).to_be_focused()
     expect(page.get_by_label("corp_no 이름")).to_have_value("회사 번호")
     page.get_by_label("no 번호 처리", exact=True).select_option("가리지 않음(개인 번호가 아님)")
-    page.get_by_label(whose).select_option("no_column")
     screen.button("표 만들고 연동 시작")
     expect(page.get_by_role("status")).to_contain_text("설정했습니다")
     assert program.one(firms)["state"] == "loaded"
 
-    # 따로 고른 답은 한 번에 적는 답이 덮지 않고, 다른 표를 골라 보고 돌아와도 적은 것이 남는다.
+    # 다른 표를 골라 보고 돌아와도 적은 것이 남는다.
     names = ("people", "notes", "races")
     program.send(*(Piece(one, ["no", "memo"], [("1", "x")], ["no"]) for one in names))
     screen.button("프로그램 연동")
-    screen.button("저장 설정")
+    screen.button("자세히 보기")
     block = {name: page.get_by_role("group", name=name) for name in names}
-    block["people"].get_by_label(whose).select_option("no_column")
-    every = page.get_by_label("개인정보 포함 여부 한 번에 선택")
-    every.select_option("모두 '개인정보 있음, 누구인지 구분하는 컬럼은 없음'")
-    every.select_option("모두 '개인정보 없음'")
-    expect(block["people"].get_by_label(whose)).to_have_value("no_column")
-    expect(block["notes"].get_by_label(whose)).to_have_value("nobody")
     block["people"].get_by_text("DB 이름 보기").click()
     block["people"].get_by_label("표 이름").fill("사람")
     block["people"].get_by_label("memo 저장").uncheck()
+    block["people"].get_by_label("no 민감도").select_option("L1")
     block["people"].get_by_label("저장할 표").select_option("firms")
     expect(block["people"].get_by_label("memo 저장할 컬럼")).to_be_visible()
     block["people"].get_by_label("저장할 표").select_option("새 표")
     expect(block["people"].get_by_label("표 이름")).to_have_value("사람")
     expect(block["people"].get_by_label("memo 저장")).not_to_be_checked()
-    expect(block["people"].get_by_label(whose)).to_have_value("no_column")
+    expect(block["people"].get_by_label("no 민감도")).to_have_value("L1")
     screen.button("표 3개 만들고 연동 시작")
     expect(page.get_by_role("status")).to_contain_text("설정했습니다")
 
@@ -661,6 +651,116 @@ def test_names_and_answers_stay_as_the_person_left_them(screen: Screen) -> None:
     assert screen.problems == []
 
 
+def test_what_is_filled_in_is_added_at_once(screen: Screen) -> None:
+    """설명 없이 온 자료도, 답할 것이 없으면 아무것도 적지 않고 추가한다. 번호는 지어낸 것이다."""
+    page, server = screen.page, screen.server
+    program = connect(screen, "people", "sales", "logs", "sensors", "twins")
+    few = range(30)
+    people = Piece(
+        "people",
+        ["id", "phone", "rrn"],
+        [(f"P{n}", f"010-1234-{1000 + n}", f"x{n}") for n in few],
+        ["id"],
+        types={"rrn": {"source_column": "주민등록번호"}},
+    )
+    sales = Piece(
+        "sales",
+        ["no", "day", "amount"],
+        [(f"S{n}", "2026-01-02", str(7**n % 10**11)) for n in few],
+        ["no"],
+    )
+    logs = Piece("logs", ["body"], [(f"글 {n}",) for n in few], [], "append")
+    first = [people, sales, logs]
+    assert {one["reasons"][0] for one in program.send(*first)} == {"new_table"}
+
+    screen.button("프로그램 연동")
+    item = page.get_by_role("listitem")
+    expect(item).to_contain_text("새 데이터 3종을 추가할까요?")
+    # 올려 둔 보호는 누르기 전에 보인다.
+    expect(item).to_contain_text("개인정보로 분류하는 컬럼: phone.")
+    expect(item).to_contain_text("번호를 가려서 저장하는 컬럼: 주민등록번호.")
+    screen.picture("41-한 번에 추가하기")
+    screen.button("자세히 보기")
+    block = {name: page.get_by_role("group", name=name) for name in ("people", "sales", "logs")}
+    expect(block["people"]).to_contain_text("분류하는 컬럼: phone (자동 추정).")
+    expect(block["logs"]).to_contain_text("키 없이 들어오는 순서대로 저장하고")
+    block["sales"].get_by_text("DB 이름 보기").click()
+    expect(block["sales"].get_by_label("day 타입")).to_have_value("date")
+    expect(block["sales"].get_by_label("amount 타입")).to_have_value("bigint")
+    screen.picture("42-채워 둔 것 자세히")
+    screen.button("프로그램 연동")
+    screen.button("모두 추가")
+    expect(page.get_by_role("status")).to_contain_text("설정했습니다")
+    screen.title("설정할 항목이 없습니다")
+    assert {one["state"] for one in program.send(*first)} == {"loaded"}
+
+    # 사람이 보지 않은 등급은 확인한 것과 섞이지 않는다.
+    marks = as_account(
+        server,
+        WEB,
+        LOADER_ROLE,
+        "SELECT string_agg(name || ' ' || sensitivity || ' ' || sensitivity_status, ',' "
+        "ORDER BY name) FROM catalog.column_entry "
+        "WHERE name IN ('phone', 'rrn', 'day', 'body')",
+    )
+    assert marks.stdout.strip() == (
+        "body L0 not_found,day L0 not_found,phone L2 detected,rrn L3 detected"
+    )
+    screen.button("표")
+    page.get_by_role("row", name="people").get_by_role("button", name="열기").click()
+    expect(page.get_by_text("x3", exact=True)).to_have_count(0)
+    screen.button("표 설정")
+    row = page.get_by_role("row", name="phone")
+    expect(row).to_contain_text("개인정보(이름, 연락처 등) · 자동 분류")
+    expect(page.get_by_role("row", name="id")).to_contain_text("일반 · 확인 전")
+    screen.picture("43-자동으로 분류한 컬럼")
+    row.get_by_role("button", name="수정").click()
+    expect(page.get_by_text("저장하면 확인한 것으로 기록합니다")).to_be_visible()
+    screen.button("저장")
+    expect(page.get_by_role("status")).to_contain_text("저장했습니다")
+    expect(page.get_by_text("저장하면 확인한 것으로 기록합니다")).to_have_count(0)
+
+    # 같은 프로그램이 같은 이름으로 다시 보내면 앞에 정한 대로 채운다. 이름은 몰라도 된다.
+    twins = [Piece(one, ["no", "phone"], [("1", None)], ["no"], target="twins") for one in "ab"]
+    program.send(*twins)
+    screen.button("프로그램 연동")
+    expect(item).to_contain_text("개인정보로 분류하는 컬럼: phone.")
+    # 채워 둔 대로 추가할 수 없으면 화면을 열어 까닭을 적는다.
+    screen.button("모두 추가")
+    screen.title("새 데이터 2종 저장 설정")
+    expect(page.get_by_role("status")).to_contain_text("서로 맞지 않는 데이터가 있어")
+    expect(page.get_by_text("phone (앞서 설정한 값)")).to_have_count(2)
+    page.get_by_role("checkbox", name="b", exact=True).uncheck()
+    screen.button("표 1개 만들고 연동 시작")
+    expect(page.get_by_role("status")).to_contain_text("설정했습니다")
+    # 이미 있는 표에 넣는 것도 보고 정한다.
+    screen.button("추가")
+    screen.title("b 저장 설정")
+    expect(page.get_by_role("status")).to_contain_text("같은 이름의 표가 이미 있는")
+    screen.button("설정 저장")
+    expect(page.get_by_role("status")).to_contain_text("설정했습니다")
+
+    # 금액으로 보여도 답을 먼저 고르지 않고, 그렇게 보인다고만 적는다.
+    amounts = [str(3**n) for n in range(1, 25)] + [str(5 * 10**12 + n) for n in range(20)]
+    shaped = Piece("sensors", ["price"], [(one,) for one in [*amounts, "9001011234567"]], [])
+    shaped.mode = "append"
+    program.one(shaped)
+    screen.button("프로그램 연동")
+    expect(page.get_by_role("button", name="추가", exact=True)).to_have_count(0)
+    screen.button("확인하고 추가")
+    question = page.get_by_label("price 컬럼에 주민등록번호나")
+    expect(question).to_have_value("")
+    expect(page.get_by_text("금액으로 보이는 컬럼: price")).to_be_visible()
+    screen.picture("44-번호인지 묻기")
+    screen.button("표 만들고 연동 시작")
+    expect(question).to_be_focused()
+    question.select_option("아니요, 그대로 저장")
+    screen.button("표 만들고 연동 시작")
+    expect(page.get_by_role("status")).to_contain_text("설정했습니다")
+    assert program.one(shaped)["state"] == "loaded"
+    assert screen.problems == []
+
+
 def test_datasets_of_one_table_agree_before_they_are_sent(screen: Screen) -> None:
     page = screen.page
     program = connect(screen, "firms")
@@ -672,8 +772,7 @@ def test_datasets_of_one_table_agree_before_they_are_sent(screen: Screen) -> Non
 
     program.one(piece("base", "1", "x", "5"))
     screen.button("프로그램 연동")
-    screen.button("저장 설정")
-    page.get_by_label("개인정보 포함 여부").select_option("no_column")
+    screen.button("자세히 보기")
     screen.button("표 만들고 연동 시작")
     expect(page.get_by_role("status")).to_contain_text("설정했습니다")
 
@@ -682,16 +781,16 @@ def test_datasets_of_one_table_agree_before_they_are_sent(screen: Screen) -> Non
         piece("a", "2", "900101-1234567", "5", "x"), piece("b", "3", "9001011234567", "5", "x")
     )
     screen.button("프로그램 연동")
-    screen.button("저장 설정")
+    screen.button("확인하고 추가")
     block = {name: page.get_by_role("group", name=name, exact=True) for name in "ab"}
     expect(block["b"].get_by_label("저장할 표")).to_have_value("firms")
-    block["a"].get_by_label("보이는 값이 있습니다").select_option("번호를 가려서 저장")
-    block["b"].get_by_label("보이는 값이 있습니다").select_option("개인 번호가 아님")
+    block["a"].get_by_label("들어 있나요?").select_option("예, 가려서 저장")
+    block["b"].get_by_label("들어 있나요?").select_option("아니요, 그대로 저장")
     block["b"].get_by_label("note 저장할 컬럼").select_option("저장 안 함")
     screen.button("데이터 2종 설정 저장")
     expect(block["b"].get_by_text("'a' 데이터에서는 같은 표의 'memo' 컬럼에")).to_be_visible()
     screen.picture("38-서로 맞지 않는 답")
-    block["b"].get_by_label("보이는 값이 있습니다").select_option("번호를 가려서 저장")
+    block["b"].get_by_label("들어 있나요?").select_option("예, 가려서 저장")
     # 같은 컬럼을 둘이 더할 수도 없다.
     block["b"].get_by_label("note 저장할 컬럼").select_option("새 컬럼으로 추가")
     screen.button("데이터 2종 설정 저장")
@@ -707,9 +806,9 @@ def test_datasets_of_one_table_agree_before_they_are_sent(screen: Screen) -> Non
     expect(page.get_by_role("listitem")).to_contain_text("보류했습니다: price.")
     expect(page.get_by_role("button", name="가려서 저장")).to_have_count(0)
     screen.button("컬럼별로 선택")
-    question = page.get_by_label("보이는 값이 있습니다: price")
+    question = page.get_by_label("price 컬럼에 주민등록번호나")
     expect(question.locator("option", has_text="가려서 저장")).to_be_disabled()
-    question.select_option("개인 번호가 아님")
+    question.select_option("아니요, 그대로 저장")
     screen.button("설정 저장")
     expect(page.get_by_role("status")).to_contain_text("설정했습니다")
     expect(page.get_by_text("다시 보내면 처음부터 다시 검사합니다")).to_be_visible()
@@ -730,9 +829,8 @@ def test_what_stops_later_is_answered_on_the_list(screen: Screen) -> None:
     first = firms(("1", "가", None))
     program.one(first)
     screen.button("프로그램 연동")
-    screen.button("저장 설정")
+    screen.button("자세히 보기")
     page.get_by_label("표 이름").fill("회사")
-    page.get_by_label("개인정보 포함 여부").select_option("no_column")
     screen.button("표 만들고 연동 시작")
     expect(page.get_by_role("status")).to_contain_text("설정했습니다")
     assert program.one(first)["state"] == "loaded"
@@ -797,7 +895,7 @@ def test_groups_are_replaced_through_the_screen(screen: Screen) -> None:
     first = deals(300)
     assert program.one(first)["reasons"] == ["new_table"]
     screen.button("프로그램 연동")
-    screen.button("저장 설정")
+    screen.button("자세히 보기")
     screen.title("deals 저장 설정")
     expect(page.get_by_label("저장 방식")).to_have_value("replace")
     expect(page.get_by_text("area, month 값이 같은 행을 한 그룹으로 보고")).to_be_visible()
@@ -806,7 +904,6 @@ def test_groups_are_replaced_through_the_screen(screen: Screen) -> None:
     expect(page.get_by_label("month 타입")).to_be_disabled()
     expect(page.get_by_label("price 키")).to_be_disabled()
     page.get_by_label("표 이름").fill("거래")
-    page.get_by_label("개인정보 포함 여부").select_option("개인정보 없음")
     screen.picture("26-묶음마다 바꾸기")
     # 다른 방법을 고르면, 보내는 쪽과 다르다고 알린다.
     page.get_by_label("저장 방식").select_option("append")
@@ -866,9 +963,9 @@ def test_choices_that_keep_data_coming_are_made_at_once(screen: Screen) -> None:
     first = accounts("r1", "0")
     assert program.one(first)["reasons"] == ["new_table"]
     screen.button("프로그램 연동")
-    screen.button("저장 설정")
+    screen.button("확인하고 추가")
     # 처음 온 행에 번호의 모양이 있으면, 확정한 뒤에 멈추지 않게 여기에서 함께 묻는다.
-    question = page.get_by_label("주민등록번호나 카드번호로 보이는 값이 있습니다: amount")
+    question = page.get_by_label("amount 컬럼에 주민등록번호나 카드번호가")
     expect(question).to_have_value("")
     question.select_option("컬럼별로 선택")
     expect(page.get_by_label("amount 번호 처리")).to_have_value("")
@@ -882,13 +979,12 @@ def test_choices_that_keep_data_coming_are_made_at_once(screen: Screen) -> None:
     # 가리지 않기로 되돌리면 앞에 고른 타입과 등급으로 돌아간다.
     page.get_by_label("before 번호 처리").select_option("아직 선택하지 않음")
     expect(page.get_by_label("before 타입")).to_have_value("numeric")
-    expect(page.get_by_label("before 민감도")).to_have_value("")
+    expect(page.get_by_label("before 민감도")).to_have_value("L0")
     page.get_by_label("before 타입").select_option("text")
     expect(page.get_by_label("firm 번호 처리").locator("option")).to_have_count(2)
     expect(page.get_by_label("receipt 비교에서 제외")).not_to_be_checked()
     expect(page.get_by_label("firm 비교에서 제외")).to_be_hidden()
     page.get_by_label("표 이름").fill("재무제표")
-    page.get_by_label("개인정보 포함 여부").select_option("개인정보 없음")
     screen.picture("28-번호와 달라지는 컬럼 정하기")
     screen.button("표 만들고 연동 시작")
     expect(page.get_by_role("status")).to_contain_text("설정했습니다")
@@ -899,7 +995,7 @@ def test_choices_that_keep_data_coming_are_made_at_once(screen: Screen) -> None:
     screen.button("프로그램 연동")
     page.get_by_role("row", name="주민등록번호나 카드번호").get_by_role("button").click()
     screen.button("번호 처리 방법 선택")
-    question = page.get_by_label("주민등록번호나 카드번호로 보이는 값이 있습니다: before")
+    question = page.get_by_label("before 컬럼에 주민등록번호나 카드번호가")
     question.select_option("컬럼별로 선택")
     expect(page.get_by_label("before 번호 처리")).to_be_focused()
     expect(page.get_by_label("amount 번호 처리")).to_be_hidden()
@@ -1337,10 +1433,11 @@ def test_the_screen_speaks_english(screen: Screen) -> None:
     screen.title("1 item needs setup")
     screen.picture("e5-feeds")
     assert not hangul.search(shown(screen))
-    page.get_by_role("listitem").get_by_role("button", name="Set up").click()
+    page.get_by_role("listitem").get_by_role("button", name="View details").click()
     screen.title("Set up 2 new datasets")
-    expect(page.locator(".tale").first).to_contain_text("If a row with the same key comes again")
-    page.get_by_label("Personal data for all").select_option("All: No personal data")
+    expect(page.locator(".tale").first).to_contain_text(
+        "One row is saved per no. If the same row comes again"
+    )
     screen.picture("e6-decide")
     assert not hangul.search(shown(screen))
     screen.button("Create 2 tables and connect")
