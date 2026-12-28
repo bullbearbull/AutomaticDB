@@ -11,10 +11,11 @@ from fastapi.responses import Response
 _FOLDER = Path(__file__).parent
 
 _HEADERS = {
-    # 이 프로그램이 준 스크립트와 모양만 쓰고, 다른 화면 안에 들어가지 않는다.
+    # 이 프로그램이 준 스크립트, 모양, 글꼴만 쓰고, 다른 화면 안에 들어가지 않는다.
     "Content-Security-Policy": (
-        "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
-        "img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+        "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; "
+        "connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; "
+        "frame-ancestors 'none'"
     ),
     "Cross-Origin-Opener-Policy": "same-origin",
     "Cross-Origin-Resource-Policy": "same-origin",
@@ -44,3 +45,18 @@ def script(name: Literal["app", "feed", "load", "table"]) -> Response:
 @router.get("/screen/style.css")
 def style() -> Response:
     return _file("style.css", "text/css; charset=utf-8")
+
+
+@router.get("/screen/fonts/{name}.woff2")
+def font(
+    name: Literal[
+        "hahmlet-korean-wght-normal",
+        "hahmlet-latin-wght-normal",
+        "IBMPlexSansKR-Medium",
+        "IBMPlexSansKR-Regular",
+    ],
+) -> Response:
+    answer = _file(f"fonts/{name}.woff2", "font/woff2")
+    # 모두 1.5MB이고 달라지지 않으므로, 화면을 열 때마다 다시 받지 않게 한다.
+    answer.headers["Cache-Control"] = "max-age=86400"
+    return answer

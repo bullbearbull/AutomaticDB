@@ -160,3 +160,10 @@ uv run pytest
 ## 라이선스
 
 [Apache License 2.0](LICENSE). 내려받는 PostgreSQL에는 그쪽의 라이선스가 적용됩니다.
+
+화면의 글꼴은 SIL Open Font License 1.1이고, 고치지 않은 파일을 그대로 넣었습니다. 전문은 글꼴 옆에 있습니다.
+
+| 글꼴 | 받은 곳 | 전문 |
+| --- | --- | --- |
+| Hahmlet | [@fontsource-variable/hahmlet](https://www.npmjs.com/package/@fontsource-variable/hahmlet) 6.0.0 | [LICENSE-Hahmlet.txt](src/automaticdb/web/screen/fonts/LICENSE-Hahmlet.txt) |
+| IBM Plex Sans KR | [@ibm/plex-sans-kr](https://www.npmjs.com/package/@ibm/plex-sans-kr) 1.1.0 | [LICENSE-IBM-Plex-Sans-KR.txt](src/automaticdb/web/screen/fonts/LICENSE-IBM-Plex-Sans-KR.txt) |
