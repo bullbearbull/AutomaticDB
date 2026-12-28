@@ -66,7 +66,8 @@ def child_environment(**extra: str) -> dict[str, str]:
 
 def web_connections(workers: int) -> int:
     """웹이 가장 많이 열 때의 접속 수."""
-    return workers * WEB_POOL_SIZE * 3
+    # AI에게 묻는 동안 하나를 더 쓴다.
+    return workers * (WEB_POOL_SIZE * 3 + 1)
 
 
 def server_command(

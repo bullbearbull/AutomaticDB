@@ -85,11 +85,11 @@ const columnToAdd = (row) => ({
 // 채워 둔 값 아래에, 그것이 어디서 왔는지 적는다. 받은 그대로인 이름과 글자 타입에는 적지 않는다.
 function sourceNote(row, what, { follow }, isShown = () => true) {
   const note = make("span", { className: "quiet" });
-  const isPlain = {
-    label: row.filled.label === plainName(row.column.source, row.column.name),
-    type: row.filled.type === "text",
-  }[what];
   follow(() => {
+    const isPlain = {
+      label: row.filled.label === plainName(row.column.source, row.column.name),
+      type: row.filled.type === "text",
+    }[what];
     const source = sourceOf(row, what);
     note.hidden = !isShown() || !row[what] || source === "person" || (source === "sender" && isPlain);
     note.textContent = note.hidden ? "" : T.decide.sources[source];
@@ -117,6 +117,29 @@ function protectionTale(rows, { follow }, openTable) {
     say(T.word.level, T.feeds.personal, (row) => isNew(row) && isPersonal(row.level) && !seals(row.hide)),
     say(T.word.number, T.feeds.masked, (row) => isNew(row) && seals(row.hide)),
   ];
+}
+
+// 화면을 연 뒤에 AI가 지은 이름과 올린 등급을, 사람이 고치지 않은 칸에만 채운다.
+function refill(rows) {
+  for (const row of rows) {
+    const before = row.filled;
+    row.filled = filledOf(row.column);
+    if (row.label === before.label) row.label = row.filled.label;
+    // 번호를 가리기로 했으면, 되돌릴 때 쓸 등급을 고친다.
+    if (row.before) {
+      if (row.before[1] === before.level) row.before[1] = row.filled.level;
+    } else if (row.level === before.level) row.level = row.filled.level;
+  }
+}
+
+// 그 사이에 채워진 것을 옮겨 적는다. 값이나 모양이 달라진 것은 확정할 때 서버가 가려낸다.
+function takeNames(feed, now) {
+  Object.assign(feed.guess, now.guess);
+  const filled = new Map((now.proposal?.columns || []).map((column) => [column.name, column.filled]));
+  for (const column of feed.proposal?.columns || []) {
+    const { label, sensitivity, from } = filled.get(column.name) || {};
+    if (column.filled && from) Object.assign(column.filled, { label, sensitivity, from });
+  }
 }
 
 // 가리는 컬럼은 글자이고 등급이 L3이다. 가리지 않기로 되돌리면 앞에 고른 것도 되돌린다.
@@ -319,11 +342,12 @@ function draftNew(feed, place, hints) {
   const sent = sentAs(feed);
   const groups = groupsOf(feed);
   const { label: told, row_meaning = "", description = "", reasons } = feed.described;
+  const tableLabel = () => plainName(told || feed.guess.label || feed.dataset, feed.target);
   const state = {
-    label: plainName(told || feed.dataset, feed.target),
+    label: tableLabel(),
     name: feed.target,
     meaning: row_meaning,
-    // 프로그램도 사람도 적지 않았으면 키를 따라 채운다.
+    // 프로그램도 사람도 적지 않았으면 AI가 지은 것이나 키를 따라 채운다.
     isOwnMeaning: Boolean(row_meaning),
     about: description,
     mode: sent.mode,
@@ -358,9 +382,10 @@ function draftNew(feed, place, hints) {
       if (isWhole() && row.group) [row.take, row.type] = [true, "text"];
       if (isWhole() || seals(row.hide)) row.key = false;
     }
-    if (!state.isOwnMeaning) state.meaning = T.decide.rowPer(keyText());
+    if (state.isOwnMeaning) return;
+    state.meaning = feed.guess.row_meaning || (keyText() && T.decide.rowPer(keyText()));
     // 긴 이름은 저장할 수 없다.
-    if (!state.isOwnMeaning && (!keyText() || [...state.meaning].length > 60)) state.meaning = "";
+    if ([...state.meaning].length > 60) state.meaning = "";
   });
   const { bind, follow } = kept;
   const ownMeaning = () => (state.isOwnMeaning = true);
@@ -423,6 +448,14 @@ function draftNew(feed, place, hints) {
 
   const label = bind(make("input", { className: "given", maxLength: 60, "aria-label": T.imports.tableName }), state, "label");
   follow(() => (label.size = widthOf(state.label)));
+  let given = state.label;
+  const byAi = make("p", { className: "quiet" });
+  follow(() => {
+    const isNamed = !told && Boolean(feed.guess.label) && state.label === tableLabel();
+    const unit = !state.isOwnMeaning && feed.guess.row_meaning ? state.meaning : "";
+    byAi.hidden = !isNamed && !unit;
+    byAi.textContent = byAi.hidden ? "" : T.decide.tableByAi(isNamed, unit);
+  });
   const mode = bind(
     choice(
       Object.entries(WAYS).filter(([one]) => one !== "replace" || groups.length),
@@ -445,6 +478,7 @@ function draftNew(feed, place, hints) {
     isNew: true,
     parts: [
       make("p", { className: "tale" }, T.decide.saveTo[0], place, " ", label, T.decide.saveTo[1], ...tale),
+      byAi,
       modeNote(groups, isWhole, kept, state),
       ...protectionTale(rows, kept, table.open),
       ...numbers.fields,
@@ -452,6 +486,12 @@ function draftNew(feed, place, hints) {
     ],
     open: table.open,
     settle: kept.settle,
+    refill() {
+      refill(rows);
+      if (state.label === given) state.label = tableLabel();
+      given = tableLabel();
+      kept.settle();
+    },
     explained: numbers.explained,
     doubted: numbers.doubted,
     // 번호를 어떻게 할지 답한 컬럼.
@@ -652,6 +692,10 @@ function draftInto(feed, place, hints, target) {
     ],
     open: table.open,
     settle,
+    refill() {
+      refill(rows);
+      settle();
+    },
     explained: numbers.explained,
     doubted: numbers.doubted,
     hiding: () => rows.filter((row) => row.hide && row.into !== "+").map((row) => [row.into, row.hide]),
@@ -724,6 +768,10 @@ async function draftOf(feed, tables, found) {
     const target = table ? (await call(`/v1/tables/${encodeURIComponent(table)}`)).data : null;
     return target ? draftInto(feed, place, hints, target) : draftNew(feed, place, hints);
   };
+  one.refill = (now) => {
+    takeNames(feed, now);
+    for (const draft of drafts.values()) draft.refill();
+  };
   one.complain = (text) => {
     wrong.textContent = text;
     wrong.hidden = !text;
@@ -745,7 +793,14 @@ async function showDecide(feeds, found = { numbers: [], renewed: [] }, isSure = 
   const settle = () => {
     const some = chosen();
     const isNew = some.every((one) => one.draft.isNew);
-    for (const one of drafts) one.place.hidden = !one.take.checked;
+    for (const one of drafts) {
+      one.place.hidden = !one.take.checked;
+      const name = nameOf(one.feed);
+      one.name.textContent = name;
+      one.block.setAttribute("aria-label", name);
+      // 이름을 따로 붙였으면 프로그램이 부르는 이름도 보인다.
+      one.sent.hidden = name === one.feed.dataset;
+    }
     title.textContent =
       drafts.length === 1
         ? T.decide.title(nameOf(drafts[0].feed))
@@ -756,6 +811,9 @@ async function showDecide(feeds, found = { numbers: [], renewed: [] }, isSure = 
   };
   for (const one of await Promise.all(feeds.map((feed) => draftOf(feed, tables, found)))) {
     one.take = make("input", { type: "checkbox", checked: true, onchange: settle });
+    one.name = make("span", {});
+    one.sent = make("span", { className: "quiet" }, one.feed.dataset);
+    one.block = make("section", { className: "each", role: "group" });
     one.onDraw = settle;
     drafts.push(one);
   }
@@ -797,50 +855,64 @@ async function showDecide(feeds, found = { numbers: [], renewed: [] }, isSure = 
   };
 
   // 여럿 가운데 하나를 치워도 나머지에 적은 것은 남는다.
-  const dismiss = (one, block) => async () => {
+  const dismiss = (one) => async () => {
     await call(`/v1/feeds/${one.feed.feed_id}/dismiss`, {});
     drafts.splice(drafts.indexOf(one), 1);
-    block.remove();
+    one.block.remove();
     if (drafts.length) settle();
     else await showFeeds();
     tell(T.feeds.dismissed);
   };
   const listed = (one) => {
-    const name = nameOf(one.feed);
-    const { dataset } = one.feed;
-    const block = make("section", { className: "each", role: "group", "aria-label": name });
-    block.append(
+    one.block.replaceChildren(
       make(
         "div",
         { className: "run-head" },
-        make("h2", {}, make("label", {}, one.take, ` ${name}`)),
-        name === dataset ? null : make("span", { className: "quiet" }, dataset),
-        button(T.feeds.dismiss, dismiss(one, block), { className: "link" }),
+        make("h2", {}, make("label", {}, one.take, " ", one.name)),
+        one.sent,
+        button(T.feeds.dismiss, dismiss(one), { className: "link" }),
       ),
       one.place,
     );
-    return block;
+    return one.block;
   };
   const [only] = drafts;
   const alone = drafts.length === 1;
-  const draw = () => frame(
-    showFeeds,
-    make("p", {}, button(T.decide.back, showFeeds, { className: "link" })),
-    make(
-      "form",
-      { className: "turn-band", noValidate: true, onsubmit: action(confirm) },
-      title,
-      make("p", {}, T.decide.about(only.feed.service)),
-      explainedOf(drafts),
-      ...drafts.map((one) => (alone ? one.place : listed(one))),
+  // 이름을 기다리지 않고 저장해도 된다.
+  const naming = make("p", { className: "naming", "aria-live": "polite", hidden: true }, T.feeds.naming);
+  const watch = () => {
+    naming.hidden = !isNaming(drafts.map((one) => one.feed));
+    if (naming.hidden) return;
+    watchNames(title, (data) => {
+      const now = new Map(data.feeds.map((feed) => [feed.feed_id, feed]));
+      for (const one of drafts) if (now.has(one.feed.feed_id)) one.refill(now.get(one.feed.feed_id));
+      settle();
+      watch();
+      return false;
+    });
+  };
+  const draw = () => {
+    watch();
+    frame(
+      showFeeds,
+      make("p", {}, button(T.decide.back, showFeeds, { className: "link" })),
       make(
-        "div",
-        { className: "actions" },
-        send,
-        alone && only.feed.proposal ? button(T.feeds.dismiss, () => dismissFeed(only.feed)) : null,
+        "form",
+        { className: "turn-band", noValidate: true, onsubmit: action(confirm) },
+        title,
+        make("p", {}, T.decide.about(only.feed.service)),
+        naming,
+        explainedOf(drafts),
+        ...drafts.map((one) => (alone ? one.place : listed(one))),
+        make(
+          "div",
+          { className: "actions" },
+          send,
+          alone && only.feed.proposal ? button(T.feeds.dismiss, () => dismissFeed(only.feed)) : null,
+        ),
       ),
-    ),
-  );
+    );
+  };
   // 이미 있는 표에 넣는 것은 사람이 보고 정한다.
   const isNew = drafts.every((one) => one.draft.isNew);
   const isReady = () => drafts.every((one) => !one.draft.check().why && !one.draft.check().control) && !clashIn(drafts);

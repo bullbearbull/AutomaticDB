@@ -99,7 +99,7 @@ const KO = {
   // 처음 설정 창
   setup: {
     title: "처음 설정",
-    steps: { language: "언어", admin: "관리자", safety: "보안", connect: "프로그램 연결" },
+    steps: { language: "언어", admin: "관리자", safety: "보안", ai: "AI 추천", connect: "프로그램 연결" },
     back: "이전",
     next: "다음",
     later: "나중에",
@@ -112,6 +112,7 @@ const KO = {
       "토큰 발급이나 표 삭제처럼 중요한 변경은 패스키로 한 번 더 확인합니다. " +
       "이런 변경을 하려면 패스키를 몇 개 등록해 두어야 하는지 정합니다. 나중에 '설정'에서 바꿀 수 있습니다.",
     registered: "등록된 패스키",
+    aiTitle: "AI가 컬럼 이름을 추천하게 할까요?",
     connectTitle: "데이터를 보낼 프로그램을 연결하세요",
     connectAbout:
       "데이터를 수집하는 프로그램은 토큰으로 접속합니다. 여기서 발급하는 토큰으로는 데이터를 저장할 수만 있습니다. " +
@@ -120,7 +121,7 @@ const KO = {
     connected: "토큰을 발급했습니다",
     connectedAbout: "토큰을 프로그램의 설정에 입력하세요. 프로그램이 데이터를 처음 보내면 '프로그램 연동'에 표시됩니다.",
     doneTitle: "설정을 마쳤습니다",
-    doneAbout: "언어와 필요한 패스키 수는 '설정'에서, 패스키와 토큰은 '패스키'와 '토큰'에서 바꿀 수 있습니다.",
+    doneAbout: "언어, 필요한 패스키 수, AI 추천은 '설정'에서, 패스키와 토큰은 '패스키'와 '토큰'에서 바꿀 수 있습니다.",
     howMany: (n) => `${count(n)}개`,
     issued: (n) => `토큰 ${count(n)}개 발급`,
     notConnected: "아직 연결하지 않음",
@@ -223,6 +224,40 @@ const KO = {
       `차단하면 이미 등록한 것도 14일 뒤부터 사용할 수 없습니다. 차단하려면 보안 키처럼 동기화되지 않는 패스키가 ${needed}개 이상 있어야 합니다.`,
     syncedBlock: "차단",
     syncedAllow: "허용",
+  },
+
+  // 이 컴퓨터에서 실행하는 AI.
+  ai: {
+    title: "AI 추천",
+    about:
+      "새로 들어온 데이터의 컬럼 이름을 보고, 알아보기 쉬운 이름을 추천하고 개인정보로 보이는 컬럼을 찾아냅니다. " +
+      "추천한 값은 표를 만들기 전에 바꿀 수 있습니다.",
+    private: "이 컴퓨터에서만 실행하며, 데이터를 외부로 보내지 않습니다. 컬럼 이름과 타입만 보고 저장된 값은 보지 않습니다.",
+    states: { unavailable: "사용할 수 없음", off: "사용 안 함", loading: "내려받는 중", ready: "사용 중", failed: "내려받지 못함" },
+    offer: (model, size, uses) =>
+      `이 컴퓨터에 맞는 ${model} 모델을 내려받습니다(${size}). 이름을 추천하는 동안 메모리를 ${uses}까지 사용하고, 5분 동안 할 일이 없으면 반환합니다.`,
+    use: "내려받고 사용",
+    loading: (model, done, size) => `${model} 모델을 내려받고 있습니다. ${size} 중 ${done}`,
+    loadingAbout: "다른 화면으로 이동해도 계속 내려받습니다.",
+    progress: "내려받은 양",
+    ready: (model, uses) => `${model} 모델을 사용하고 있습니다. 이름을 추천하는 동안 메모리를 ${uses}까지 사용합니다.`,
+    trouble:
+      "최근에 이름을 추천하지 못했습니다. 모델이 실행되지 않거나 제때 응답하지 않았습니다. 계속되면 '사용 안 함'을 눌러 모델을 삭제하고 다시 내려받으세요.",
+    stop: "사용 안 함",
+    stopAsk: (size) => `모델 파일(${size})을 삭제합니다. 다시 사용하려면 새로 내려받아야 합니다.`,
+    stopSure: "삭제",
+    unavailable: {
+      not_built: () =>
+        "이 설치에는 AI 실행 파일이 없습니다. 서버 PC의 설치 폴더에서 `uv run --with cmake --with ninja python tools/build_llama.py`를 실행하고 다시 시작하세요.",
+      small_memory: (memory) => `메모리가 8GB 이상인 컴퓨터에서 사용할 수 있습니다. 이 컴퓨터의 메모리: ${memory}`,
+      not_running: () =>
+        "AI가 실행되고 있지 않습니다. 서버를 관리자 권한으로 실행한다면 서버 PC에서 `automaticdb setup-accounts`를 실행하고 다시 시작하세요.",
+    },
+    failed: {
+      no_space: (size) => `디스크 공간이 부족합니다. 모델(${size})을 저장하고도 2GB가 남아야 합니다. 공간을 확보하고 다시 시도하세요.`,
+      network: () => "연결이 끊겨 내려받지 못했습니다. 인터넷 연결을 확인하고 다시 시도하세요. 받은 데까지는 남아 있습니다.",
+      wrong_file: () => "받은 파일이 올바르지 않아 삭제했습니다. 다시 시도하세요.",
+    },
   },
 
   types: {
@@ -516,6 +551,11 @@ const KO = {
     toCheckFound: (names) => `주민등록번호나 카드번호로 보이는 값이 있어 확인이 필요한 컬럼: ${names}.`,
     toCheck: (names) => `개인 번호인지 확인이 필요한 컬럼: ${names}.`,
     renewed: (names) => `값이 바뀌거나 비어도 확인 없이 저장하는 컬럼: ${names}.`,
+    namedByAi: "AI가 추천한 이름이 있습니다.",
+    rowUnitByAi: (units) => `AI가 추천한 행 단위가 있습니다: ${units}`,
+    naming: "AI가 이름을 추천하고 있습니다. 기다리지 않고 추가해도 됩니다.",
+    aiOffer: "이름이 없는 컬럼이 있습니다. AI 추천을 켜면 알아보기 쉬운 이름을 추천합니다.",
+    aiSettings: "AI 추천 설정",
     reason: (names, reason) => `프로그램의 설명 (${names}): ${reason}`,
     addAll: "모두 추가",
     look: "자세히 보기",
@@ -654,7 +694,9 @@ const KO = {
     markedAs: (types) => `프로그램이 표시한 유형: ${types}`,
     aboutColumn: (about, unit) => [about, unit && `단위: ${unit}`].filter(Boolean).join(" · "),
     // 먼저 채워 둔 값이 어디서 왔는가. 사람이 정한 것에는 적지 않는다.
-    sources: { sender: "프로그램이 표시", known: "이전 데이터와 동일", rule: "자동 추정" },
+    sources: { sender: "프로그램이 표시", known: "이전 데이터와 동일", rule: "자동 추정", ai: "AI 추천" },
+    tableByAi: (isNamed, unit) =>
+      `${[isNamed && "표 이름", unit && `행 단위(${unit})`].filter(Boolean).join("과 ")}${unit ? "는" : "은"} AI 추천입니다.`,
     withSource: (name, source) => (source ? `${name} (${source})` : name),
 
     columns: (taken, left) => `컬럼 ${count(taken)}개${left ? `(저장 안 함 ${count(left)}개)` : ""}와 DB 이름 보기`,

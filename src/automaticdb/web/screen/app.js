@@ -37,9 +37,9 @@ function tell(text, bad = false) {
   message.hidden = !text;
 }
 
-// 글 속의 `automaticdb ...`는 명령으로 보인다. 컬럼이나 파일의 이름에 든 `는 그대로 둔다.
+// 글 속의 `automaticdb ...`와 `uv ...`는 명령으로 보인다. 컬럼이나 파일의 이름에 든 `는 그대로 둔다.
 function prose(text) {
-  return text.split(/`(automaticdb [^`]+)`/).map((part, i) => (i % 2 ? make("code", {}, part) : part));
+  return text.split(/`((?:automaticdb|uv) [^`]+)`/).map((part, i) => (i % 2 ? make("code", {}, part) : part));
 }
 
 function field(label, control) {
@@ -570,14 +570,23 @@ async function showTokens(issued = null) {
 }
 
 async function showSettings() {
-  const policy = person.role === "admin" ? await loginPolicy() : [];
+  const more = person.role === "admin" ? [...(await loginPolicy()), ...(await aiSettings())] : [];
   frame(
     showSettings,
     make("h1", {}, T.settings.title),
     make("h2", {}, T.settings.language),
     field(T.settings.languageAbout, languageChoice()),
-    ...policy,
+    ...more,
   );
+}
+
+async function aiSettings() {
+  return [
+    make("h2", { id: "ai" }, T.ai.title),
+    make("p", {}, T.ai.about),
+    make("p", { className: "quiet" }, T.ai.private),
+    await aiPart(),
+  ];
 }
 
 function languageChoice(properties = {}) {

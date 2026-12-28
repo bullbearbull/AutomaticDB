@@ -11,7 +11,7 @@ from collections.abc import Callable
 import pytest
 
 from automaticdb.postgres import ACCESS_ROLE
-from tests.conftest import KEEPER, Server, as_account, wait_for
+from tests.conftest import KEEPER, Server, as_account, pids_of, wait_for
 from tests.device import Device
 from tests.loading import Load
 
@@ -19,19 +19,6 @@ from tests.loading import Load
 def _postgres_pid(server: Server) -> int:
     lines = (server.home / "postgres" / "data" / "postmaster.pid").read_text().splitlines()
     return int(lines[0])
-
-
-def _pids(server: Server, module: str) -> list[int]:
-    """관리 프로세스가 켠 자식과, 그 자식이 켠 것들."""
-    assert server.process is not None
-    found = subprocess.run(
-        ["ps", "-Ao", "pid=,pgid=,ppid=,args="], capture_output=True, text=True, check=True
-    )
-    rows = [line.split(None, 3) for line in found.stdout.splitlines()]
-    leader = next(
-        pid for pid, _, ppid, args in rows if ppid == str(server.process.pid) and module in args
-    )
-    return [int(leader)] + [int(p) for p, group, _, _ in rows if group == leader and p != leader]
 
 
 def _alive(pid: int) -> bool:
@@ -70,7 +57,7 @@ def test_data_survives_restarts_and_crashes(new_server: Callable[[], Server]) ->
     assert "이미 실행 중" in again.stderr
 
     # 끄고 켠다.
-    old = _pids(server, "automaticdb.web")
+    old = pids_of(server, "automaticdb.web")
     assert "종료했습니다" in server.command("stop").stdout
     assert server.process is not None and server.process.wait(10) == 0
     assert not any(_alive(pid) for pid in old)
@@ -89,7 +76,7 @@ def test_data_survives_restarts_and_crashes(new_server: Callable[[], Server]) ->
     assert count() == 40
 
     # 웹의 어미만 죽는다. 남은 워커가 포트를 잡고 있지 않아야 한다.
-    old = _pids(server, "automaticdb.web")
+    old = pids_of(server, "automaticdb.web")
     assert len(old) > 2
     os.kill(old[0], signal.SIGKILL)
     wait_for(lambda: not any(_alive(pid) for pid in old), "남은 워커 치우기")
@@ -97,7 +84,7 @@ def test_data_survives_restarts_and_crashes(new_server: Callable[[], Server]) ->
     assert count() == 40
 
     # 집행이 죽어도 조회는 되고, 곧 다시 이어진다.
-    [keeper] = _pids(server, "automaticdb.keeper")
+    [keeper] = pids_of(server, "automaticdb.keeper")
     os.kill(keeper, signal.SIGKILL)
     assert count() == 40
     wait_for(lambda: "집행이(가) 멈췄습니다" in server.output.read_text(), "집행 다시 켜기")
@@ -105,7 +92,7 @@ def test_data_survives_restarts_and_crashes(new_server: Callable[[], Server]) ->
     wait_for(lambda: server.call("/v1/admin/confirmations", proposal)[0] == 200, "집행이 일하기")
 
     # 관리 프로세스가 갑자기 죽는다. 웹과 집행은 스스로 끝나고, 다시 켜면 남은 PostgreSQL을 치운다.
-    old = _pids(server, "automaticdb.web") + _pids(server, "automaticdb.keeper")
+    old = pids_of(server, "automaticdb.web") + pids_of(server, "automaticdb.keeper")
     before = _postgres_pid(server)
     server.process.kill()
     server.process.wait()
@@ -135,7 +122,7 @@ def test_work_given_up_is_not_done_later(new_server: Callable[[], Server]) -> No
     server = new_server()
     server.start()
     server.register()
-    [keeper] = _pids(server, "automaticdb.keeper")
+    [keeper] = pids_of(server, "automaticdb.keeper")
 
     def waiting() -> str:
         answer = as_account(server, KEEPER, ACCESS_ROLE, "SELECT count(*) FROM access.confirmation")

@@ -21,8 +21,8 @@ BAD_TABLE = "bad_table"
 
 Sensitivity = Literal["L0", "L1", "L2", "L3"]
 Mode = Literal["append", "upsert", "replace"]
-#: 사람, 보내는 쪽, 같은 프로그램의 앞선 자료, 값을 훑은 규칙.
-Judge = Literal["person", "sender", "known", "rule"]
+#: 사람, 보내는 쪽, 같은 프로그램의 앞선 자료, 값을 훑은 규칙, 이 컴퓨터의 AI.
+Judge = Literal["person", "sender", "known", "rule", "ai"]
 
 
 def _usable(text: str) -> str:

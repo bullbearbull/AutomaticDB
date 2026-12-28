@@ -4,7 +4,10 @@
 
 const ASKS = {
   new_columns: (proposal, known) => {
-    const names = newOf(proposal, known).map((c) => (c.source === c.name ? c.name : `${c.source}(${c.name})`));
+    const names = newOf(proposal, known).map((c) => {
+      const { label } = filledOf(c);
+      return label === c.name ? c.name : T.named(label, c.name);
+    });
     return T.feeds.asks.newColumns(names.join(", "));
   },
   missing_required: ({ missing }) =>
@@ -52,7 +55,7 @@ const plainName = (text, other) => {
 };
 // 받은 이름으로 찾는다. constructor처럼 어디에나 있는 이름이면, 적지 않은 것도 있는 것으로 보인다.
 const own = (object, name) => (Object.hasOwn(object, name) ? object[name] : undefined);
-const nameOf = (feed) => feed.table_label || plainName(feed.described.label || "", feed.dataset);
+const nameOf = (feed) => feed.table_label || plainName(feed.described.label || feed.guess.label || "", feed.dataset);
 // 프로그램이 그런 번호가 아니라고 적은 까닭을, 까닭이 같은 컬럼끼리 묶는다. 까닭 하나는 한 줄이다. 줄을
 // 바꿔 적은 까닭이 화면의 다른 말처럼 보이지 않게 한다.
 function reasonsFor(pairs, say = T.feeds.reason) {
@@ -70,23 +73,51 @@ const titled = (name, ...lines) =>
   make("span", {}, make("span", { className: "name" }, name), ...lines.map((line) => make("small", {}, line)));
 
 async function showFeeds() {
-  const { feeds, waiting, runs } = (await call("/v1/feeds")).data;
-  const settled = feeds.filter((feed) => feed.table);
-  const listed = feeds.filter((feed) => feed.table || feed.proposal);
-  const stopped = waiting.filter((piece) => !piece.answered);
-  const turns = turnsOf(feeds, stopped);
+  const { data } = await call("/v1/feeds");
+  const { feeds, waiting, runs } = data;
+  const stopped = stoppedIn(data);
+  const [top, list] = [topPart(data), listPart(data)];
+  refreshNames(data, [top, list]);
   frame(
     showFeeds,
-    turns.length ? turnBand(turns) : calm(settled, stopped),
+    top,
     runs.length ? lastRun(runs, feeds, stopped) : null,
     waiting.length ? make("h2", {}, T.feeds.waiting) : null,
     waiting.length ? stoppedList(waiting, feeds) : null,
-    listed.length ? make("h2", {}, T.feeds.list) : null,
+    list ? make("h2", {}, T.feeds.list) : null,
     make("p", { className: "quiet" }, T.feeds.publicOnly),
-    listed.length ? feedList(listed, stopped) : null,
+    list,
     runs.length ? make("h2", {}, T.feeds.runs) : null,
     runs.length ? runList(runs) : null,
   );
+}
+
+const stoppedIn = ({ waiting }) => waiting.filter((piece) => !piece.answered);
+
+function topPart(data) {
+  const { feeds, ai } = data;
+  const turns = turnsOf(feeds, stoppedIn(data));
+  if (turns.length) return turnBand(turns, namingNote(feeds, ai));
+  return calm(feeds.filter((feed) => feed.table), stoppedIn(data));
+}
+
+function listPart(data) {
+  const listed = data.feeds.filter((feed) => feed.table || feed.proposal);
+  return listed.length ? feedList(listed, stoppedIn(data)) : null;
+}
+
+// AI가 지은 이름이 오면 그 이름이 보이는 곳만 새로 그린다. 다른 곳에서 하던 일은 그대로 둔다.
+function refreshNames(data, parts) {
+  if (!isNaming(data.feeds)) return;
+  // 누르려던 단추나 답하던 물음이 사라지지 않게, 그 안을 보고 있으면 기다린다.
+  const isUsed = (part) => part.contains(document.activeElement) || part.querySelector("[data-asking]");
+  watchNames(parts[0], (now) => {
+    if (namesIn(now.feeds) === namesIn(data.feeds) || parts.some(isUsed)) return true;
+    const fresh = [topPart(now), listPart(now) || make("div", {})];
+    fresh.forEach((part, index) => parts[index].replaceWith(part));
+    refreshNames(now, fresh);
+    return false;
+  });
 }
 
 // ---------- 사람이 정할 것 ----------
@@ -113,12 +144,26 @@ function turnsOf(feeds, stopped) {
   ];
 }
 
-function turnBand(turns) {
+// 화면에 보이는 이름과 등급. 달라졌을 때만 새로 그린다.
+const namesIn = (feeds) =>
+  JSON.stringify(feeds.map(({ feed_id, proposal, guess }) => [feed_id, guess, proposal?.columns.map((c) => c.filled)]));
+
+// 이름 없이 온 컬럼이 있을 때, AI가 짓고 있는지나 켤 수 있는지 알린다.
+function namingNote(feeds, ai) {
+  if (!isAdmin()) return null;
+  if (isNaming(feeds)) return make("p", { className: "naming", "aria-live": "polite" }, T.feeds.naming);
+  const isUnnamed = (column) => column.filled && !column.filled.label;
+  if (ai !== "off" || !feeds.some((feed) => feed.proposal?.columns.some(isUnnamed))) return null;
+  return make("p", {}, T.feeds.aiOffer, " ", button(T.feeds.aiSettings, showSettings, { className: "link" }));
+}
+
+function turnBand(turns, note) {
   return make(
     "section",
     { className: "turn-band" },
     make("h1", {}, isAdmin() ? T.feeds.turns(turns.length) : T.feeds.turnsForAdmin(turns.length)),
     make("p", {}, T.feeds.turnsAbout),
+    note,
     make(
       "ul",
       { className: "turn-list" },
@@ -164,6 +209,16 @@ function renewedIn({ proposal, described }) {
   return proposal.columns.filter((c) => wanted.has(c.name) && !proposal.keys.includes(c.name));
 }
 
+// 추가하면 AI가 지은 이름이나 행 단위가 그대로 저장되는가.
+function noticeOfAi(columns, feeds = []) {
+  const isNamed =
+    columns.some((c) => filledOf(c).from.label === "ai") ||
+    feeds.some(({ described, guess }) => !described.label && guess.label);
+  if (isNamed) return [T.feeds.namedByAi];
+  const units = feeds.filter(({ described, guess }) => !described.row_meaning && guess.row_meaning);
+  return units.length ? [T.feeds.rowUnitByAi(listOf([...new Set(units.map((one) => one.guess.row_meaning))]))] : [];
+}
+
 function newTurn(feeds) {
   const [feed] = feeds;
   const alone = feeds.length === 1;
@@ -178,6 +233,7 @@ function newTurn(feeds) {
     alone ? T.feeds.addOne(nameOf(feed)) : T.feeds.addMany(feeds.length),
     [
       T.feeds.firstAbout(feed.service, alone ? "" : listOf(feeds.map(nameOf))),
+      ...noticeOfAi(columns, feeds),
       ...noticeOf(columns, asks),
       ...(renewed.length ? [T.feeds.renewed(renewed.join(", "))] : []),
     ],
@@ -208,6 +264,7 @@ function askedTurn(feed, numbers) {
     nameOf(feed),
     [
       ...reasons.map((reason) => (ASKS[reason] || (() => T.feeds.asks.other))(proposal, columns)),
+      ...noticeOfAi(added),
       ...noticeOf(added, [asks]),
     ],
     simple ? button(T.feeds.addAndTake, add, { className: "main" }) : null,
@@ -230,11 +287,15 @@ function numbersTurn(feed, numbers, notSealable) {
       })),
     });
   // 가리지 않고 넣은 번호는 다시 가릴 수 없다. 한 번 잘못 누른 것으로 넣지 않게 다시 묻는다.
-  const keep = button(T.feeds.keep, () => keep.parentElement.replaceChildren(
-    T.feeds.keepAsk,
-    button(T.feeds.keepSure, answer("keep")),
-    button(T.word.cancel, showFeeds, { className: "link" }),
-  ));
+  const keep = button(T.feeds.keep, () => {
+    const place = keep.parentElement;
+    place.dataset.asking = "";
+    place.replaceChildren(
+      T.feeds.keepAsk,
+      button(T.feeds.keepSure, answer("keep")),
+      button(T.word.cancel, showFeeds, { className: "link" }),
+    );
+  });
   return [
     nameOf(feed),
     [T.feeds.numbers(numbers.join(", ")), ...reasonsFor(numbers.map((name) => [name, own(feed.described.reasons, name)]))],

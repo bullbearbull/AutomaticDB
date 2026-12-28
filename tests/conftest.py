@@ -32,6 +32,11 @@ from tests.device import Device
 
 START_LIMIT_S = 60
 
+# 이 컴퓨터에 만들어 둔 AI가 있어도, 따로 적은 시험이 아니면 쓰지 않는다.
+os.environ["AUTOMATICDB_LLAMA"] = "/nonexistent"
+# 메모리가 작은 컴퓨터에서도 같은 모델을 고른 것으로 시험한다.
+os.environ["AUTOMATICDB_AI_MEMORY"] = "16"
+
 DEDICATED = os.geteuid() == 0
 WEB = WEB_ACCOUNT if DEDICATED else current_account()
 KEEPER = KEEPER_ACCOUNT if DEDICATED else current_account()
@@ -207,6 +212,19 @@ with psycopg.connect(host=folder, dbname=database, user=role, autocommit=True) a
         cursor = conn.execute(text)
     print(cursor.fetchone()[0] if cursor.description else "done")
 """
+
+
+def pids_of(server: Server, module: str) -> list[int]:
+    """관리 프로세스가 켠 자식과, 그 자식이 켠 것들."""
+    assert server.process is not None
+    found = subprocess.run(
+        ["ps", "-Ao", "pid=,pgid=,ppid=,args="], capture_output=True, text=True, check=True
+    )
+    rows = [line.split(None, 3) for line in found.stdout.splitlines()]
+    leader = next(
+        pid for pid, _, ppid, args in rows if ppid == str(server.process.pid) and module in args
+    )
+    return [int(leader)] + [int(p) for p, group, _, _ in rows if group == leader and p != leader]
 
 
 def run_python(account: str, code: str, *arguments: str) -> subprocess.CompletedProcess[str]:

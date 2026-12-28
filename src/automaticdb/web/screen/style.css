@@ -235,7 +235,7 @@ mark { background: var(--caution); color: inherit; padding: 0 3px; }     /* 잠�
 .strokes .now::before { background: var(--ink); width: min(6px, 100%); height: 100%; }
 .strokes .stop::before { background: var(--alert); width: min(6px, 100%); height: 100%; border-radius: 3px; }
 /* 조각 수를 모를 때 */
-progress { appearance: none; display: block; width: 100%; height: 6px; border: 0; background: color-mix(in srgb, var(--ink) 16%, var(--paper)); }
+progress { appearance: none; display: block; width: 100%; margin-bottom: var(--s3); height: 6px; border: 0; background: color-mix(in srgb, var(--ink) 16%, var(--paper)); }
 progress::-webkit-progress-bar { background: color-mix(in srgb, var(--ink) 16%, var(--paper)); }
 progress::-webkit-progress-value { background: var(--ink); }
 progress::-moz-progress-bar { background: var(--ink); }

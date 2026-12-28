@@ -229,14 +229,20 @@ def _number_key(options: argparse.Namespace) -> int:
 
 
 def _setup_accounts(_options: argparse.Namespace) -> int:
-    from automaticdb.layout import DB_ACCOUNT, KEEPER_ACCOUNT, WEB_ACCOUNT, account_exists
+    from automaticdb.layout import (
+        AI_ACCOUNT,
+        DB_ACCOUNT,
+        KEEPER_ACCOUNT,
+        WEB_ACCOUNT,
+        account_exists,
+    )
 
     tool = shutil.which("useradd")
     if not sys.platform.startswith("linux") or tool is None:
         raise SetupError("전용 계정은 아직 리눅스에서만 만들 수 있습니다.")
     if os.geteuid() != 0:
         raise SetupError("관리자 권한으로 실행하세요. (예: sudo automaticdb setup-accounts)")
-    for name in (DB_ACCOUNT, WEB_ACCOUNT, KEEPER_ACCOUNT):
+    for name in (DB_ACCOUNT, WEB_ACCOUNT, KEEPER_ACCOUNT, AI_ACCOUNT):
         if account_exists(name):
             print(f"이미 있습니다: {name}")
             continue
