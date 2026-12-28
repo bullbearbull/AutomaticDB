@@ -18,6 +18,8 @@ from pydantic import (
 )
 from pydantic_core import PydanticCustomError
 
+from automaticdb.access import limits
+
 #: DB에 글자로 적을 수 없는 NUL을 받지 않는다.
 NO_NUL = r"^[^\x00]*$"
 #: 이름에 쓸 수 없는 글자가 있다는 오류.
@@ -95,6 +97,13 @@ class SetLoginPolicy(Strict):
     synced_devices: Literal["allowed", "restricted"]
 
 
+class SetChangeDevices(Strict):
+    """되돌리기 어려운 변경에 필요한 기기의 수를 정한다."""
+
+    action: Literal["change_devices.set"]
+    devices: Annotated[int, Field(ge=1, le=limits.MOST_DEVICES)]
+
+
 class HideOrDrop(Strict):
     """표나 컬럼을 숨기거나, 숨긴 지 오래된 것을 지운다."""
 
@@ -123,7 +132,13 @@ class RevealNumbers(Strict):
 
 
 Change = Annotated[
-    AddDevice | RemoveDevice | IssueToken | SetLoginPolicy | HideOrDrop | RevealNumbers,
+    AddDevice
+    | RemoveDevice
+    | IssueToken
+    | SetLoginPolicy
+    | SetChangeDevices
+    | HideOrDrop
+    | RevealNumbers,
     Field(discriminator="action"),
 ]
 read_change: TypeAdapter[Change] = TypeAdapter(Change)

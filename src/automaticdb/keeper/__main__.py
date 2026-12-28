@@ -96,7 +96,7 @@ def _answer(
     except ValidationError:
         return {"refused": "not_readable"}
     except Refusal as refusal:
-        return {"refused": refusal.reason}
+        return {"refused": refusal.reason, "needed": refusal.needed}
 
 
 def _run(conn: psycopg.Connection, site: Site, keys: Path, job: Job) -> dict[str, Any]:

@@ -72,7 +72,8 @@ async def list_devices(request: Request, person: LoggedIn) -> JSONResponse:
         """,
         {"account": person.account_id, "current": person.device_id},
     )
-    return success(request.state.request_id, {"devices": rows})
+    policy = await _rows(request, "SELECT devices_for_change FROM access.login_policy", {})
+    return success(request.state.request_id, {"devices": rows, **policy[0]})
 
 
 @router.post("/devices", summary="기기의 답을 보내 기기를 더 등록한다")
@@ -145,8 +146,22 @@ async def stop_token(
 @router.get("/settings", summary="로그인의 설정")
 async def read_settings(request: Request, person: LoggedIn) -> JSONResponse:
     person.require(SETTINGS_MANAGE)
-    rows = await _rows(request, "SELECT synced_devices, changed_at FROM access.login_policy", {})
-    return success(request.state.request_id, {"login_policy": rows[0]})
+    rows = await _rows(
+        request,
+        """
+        SELECT synced_devices, changed_at, devices_for_change,
+               -- 내가 계속 쓸 수 있는 기기. 이보다 큰 수로는 올릴 수 없다.
+               (SELECT count(*) FROM access.usable_device
+                WHERE account_id = %(account)s AND usable_until IS NULL) AS lasting_devices,
+               (SELECT count(*) FROM access.usable_device
+                WHERE account_id = %(account)s) AS usable_devices
+        FROM access.login_policy
+        """,
+        {"account": person.account_id},
+    )
+    policy = rows[0]
+    mine = {name: policy.pop(name) for name in ("usable_devices", "lasting_devices")}
+    return success(request.state.request_id, {"login_policy": policy, **mine})
 
 
 @router.post("/confirmations", summary="바꿀 것을 적고, 기기로 확인할 것을 받는다")

@@ -15,11 +15,12 @@ from automaticdb.process import say
 
 
 class Refusal(Exception):
-    """맡은 일을 하지 않는 까닭. 이름만 웹에 돌려준다."""
+    """맡은 일을 하지 않는 까닭. 이름과, 있어야 하는 기기의 수만 웹에 돌려준다."""
 
-    def __init__(self, reason: Reason) -> None:
+    def __init__(self, reason: Reason, *, needed: int | None = None) -> None:
         super().__init__(reason)
         self.reason = reason
+        self.needed = needed
 
 
 def connect(folder: str) -> psycopg.Connection:

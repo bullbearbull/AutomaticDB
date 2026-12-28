@@ -126,6 +126,7 @@ _NEW_TOKEN = (
         "UPDATE access.api_token SET expires_at = now() + interval '1 year'",
         "INSERT INTO access.api_token_table VALUES (1, 1)",
         "UPDATE access.login_policy SET synced_devices = 'allowed'",
+        "UPDATE access.login_policy SET devices_for_change = 1",
         # 코드와, 기기에 묻고 답을 기다리는 것은 볼 수도 없다.
         "SELECT * FROM access.invitation",
         "SELECT * FROM access.registration",

@@ -22,6 +22,7 @@ from automaticdb.access.change import (
     IssueToken,
     RemoveDevice,
     RevealNumbers,
+    SetChangeDevices,
     SetLoginPolicy,
     read_change,
 )
@@ -34,7 +35,7 @@ from automaticdb.access.permission import (
     SETTINGS_MANAGE,
     TOKEN_ISSUE,
 )
-from automaticdb.keeper import reveal, schema
+from automaticdb.keeper import change_devices, reveal, schema
 from automaticdb.keeper.database import Refusal, fetch_one, record
 from automaticdb.keeper.registration import (
     open_registration,
@@ -46,11 +47,13 @@ from automaticdb.keeper.registration import (
 _NEEDS = {
     IssueToken: TOKEN_ISSUE,
     SetLoginPolicy: SETTINGS_MANAGE,
+    SetChangeDevices: SETTINGS_MANAGE,
     HideOrDrop: SCHEMA_APPROVE,
     RevealNumbers: NUMBER_REVEAL,
 }
-#: 기기가 하나뿐이어도 하는 것. 바꾸는 것이 없거나, 기기를 늘리는 일이다.
-_ONE_DEVICE = (AddDevice, RevealNumbers)
+#: 정한 수보다 기기가 적어도 하는 것. 바꾸는 것이 없거나, 자기 기기를 더하고 지우는 일이다.
+#: 여럿을 함께 잃은 사람이 잃은 기기를 모두 지울 수 있어야 한다. 마지막 하나는 따로 지킨다.
+_ANY_DEVICES = (AddDevice, RemoveDevice, RevealNumbers)
 
 
 def propose(conn: psycopg.Connection, site: Site, job: ProposeChange) -> dict[str, Any]:
@@ -132,8 +135,9 @@ def _check(conn: psycopg.Connection, account_id: int, change: Change) -> None:
     needed = _NEEDS.get(type(change))
     if needed is not None and needed not in ROLES[role]:
         raise Refusal("not_allowed")
-    if not isinstance(change, _ONE_DEVICE) and devices < limits.DEVICES_FOR_CHANGE:
-        raise Refusal("second_device_needed")
+    wanted = change_devices.needed(conn)
+    if not isinstance(change, _ANY_DEVICES) and devices < wanted:
+        raise Refusal("more_devices_needed", needed=wanted)
     if isinstance(change, RemoveDevice):
         _check_removal(conn, account_id, change.device_id)
     elif isinstance(change, IssueToken):
@@ -143,7 +147,9 @@ def _check(conn: psycopg.Connection, account_id: int, change: Change) -> None:
     elif isinstance(change, RevealNumbers):
         reveal.check(conn, change)
     elif isinstance(change, SetLoginPolicy) and change.synced_devices == "restricted":
-        _check_fixed_devices(conn, account_id)
+        _check_fixed_devices(conn, account_id, wanted)
+    elif isinstance(change, SetChangeDevices) and change.devices > wanted:
+        _check_lasting_devices(conn, account_id, change.devices)
 
 
 def _check_removal(conn: psycopg.Connection, account_id: int, device_id: int) -> None:
@@ -162,15 +168,26 @@ def _check_removal(conn: psycopg.Connection, account_id: int, device_id: int) ->
         raise Refusal("last_device")
 
 
-def _check_fixed_devices(conn: psycopg.Connection, account_id: int) -> None:
-    """막고 14일이 지나도 기기가 둘 이상 남아야 한다. 그래야 이 설정을 다시 바꿀 수 있다."""
+def _check_fixed_devices(conn: psycopg.Connection, account_id: int, wanted: int) -> None:
+    """막고 14일이 지나도 변경에 필요한 수가 남아야 한다. 그래야 이 설정을 다시 바꿀 수 있다."""
     (count,) = fetch_one(
         conn,
         "SELECT count(*) FROM access.device WHERE account_id = %s AND NOT synced",
         [account_id],
     )
-    if count < limits.DEVICES_FOR_CHANGE:
-        raise Refusal("fixed_devices_needed")
+    if count < wanted:
+        raise Refusal("fixed_devices_needed", needed=wanted)
+
+
+def _check_lasting_devices(conn: psycopg.Connection, account_id: int, wanted: int) -> None:
+    """올린 뒤에도 스스로 되돌릴 수 있어야 한다. 곧 못 쓰게 될 기기는 세지 않는다."""
+    (count,) = fetch_one(
+        conn,
+        "SELECT count(*) FROM access.usable_device WHERE account_id = %s AND usable_until IS NULL",
+        [account_id],
+    )
+    if count < wanted:
+        raise Refusal("lasting_devices_needed", needed=wanted)
 
 
 def _find_tables(conn: psycopg.Connection, change: IssueToken) -> list[int]:
@@ -209,6 +226,9 @@ def _apply(
         return schema.hide_or_drop(conn, job.account_id, change)
     if isinstance(change, RevealNumbers):
         return reveal.reveal(conn, keys, job.account_id, change, job.answer_key)
+    if isinstance(change, SetChangeDevices):
+        change_devices.set_needed(conn, job.account_id, change.devices)
+        return {"devices": change.devices}
     set_synced_devices(conn, job.account_id, change.synced_devices)
     return {"synced_devices": change.synced_devices}
 
