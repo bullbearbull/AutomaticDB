@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import gzip
 import hashlib
 import itertools
@@ -10,11 +11,12 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
 from automaticdb.postgres import ACCESS_ROLE, LOADER_ROLE
+from automaticdb.web.pieces import while_awake
 from tests.conftest import KEEPER, WEB, Server, as_account
 from tests.feeding import Office, Piece, Program, hours_from_now, moment
 from tests.loading import Load
@@ -236,7 +238,7 @@ def test_new_datasets_are_confirmed_together_or_not_at_all(office: Office, name:
     unread = {**last, "mode": "append", "group_by": ["no"]}
     status, answer = office.settle(**{**plans, names[2]: unread})
     assert (status, answer["error"]["where"]) == (400, "feeds[2].plan")
-    twice = {"feed_id": office.feed(names[0])["feed_id"], "plan": first}
+    twice = office.choice(names[0], first)
     assert office.server.call("/v1/feeds/confirm", {"feeds": [twice, twice]})[0] == 400
     assert [office.server.call(f"/v1/tables/{one}")[0] for one in names] == [404] * 3
     assert [office.feed(one)["table"] for one in names] == [None] * 3
@@ -244,6 +246,50 @@ def test_new_datasets_are_confirmed_together_or_not_at_all(office: Office, name:
     status, answer = office.settle(**plans)
     assert (status, len(answer["data"]["tables"])) == (200, 3)
     assert [a["state"] for a in program.send(*pieces)] == ["loaded"] * 3
+
+
+def test_a_choice_made_on_an_old_list_is_refused(
+    office: Office, program: Program, name: str
+) -> None:
+    office.start(program, Piece(name, COLUMNS, [("1", "A", "x")], KEYS))
+    plan = {
+        "table": name,
+        "mode": "upsert",
+        "columns": [{"name": one, "column": one} for one in COLUMNS],
+    }
+    old = office.choice(name, {**plan, "mode": "append"})
+    office.confirm(name, plan)
+    status, answer = office.server.call("/v1/feeds/confirm", {"feeds": [old]})
+    assert (status, answer["error"]["where"]) == (409, "feeds[0]")
+    assert "다시 정했습니다" in answer["error"]["message"]
+    assert office.feed(name)["mode"] == "upsert"
+
+
+def test_datasets_of_one_table_cannot_answer_differently_about_numbers(
+    office: Office, name: str
+) -> None:
+    others = [f"{name}_{one}" for one in "ab"]
+    program = office.program(name)
+    office.start(program, Piece(name, COLUMNS, [("1", "A", "x")], KEYS))
+    subject = {"action": "table.subject", "table": name, "subject": {"answer": "no_column"}}
+    office.server.ask("/v1/changes", subject)
+    program.send(*(Piece(one, COLUMNS, [("2", "A", NUMBER)], KEYS, target=name) for one in others))
+
+    def plan(answer: str) -> dict[str, Any]:
+        columns = [{"name": one, "column": one} for one in COLUMNS]
+        return {
+            "table": name,
+            "mode": "upsert",
+            "columns": [*columns[:2], {**columns[2], "replacement": answer}],
+        }
+
+    status, answer = office.settle(**dict(zip(others, (plan("inside"), plan("keep")), strict=True)))
+    assert (status, answer["error"]["where"]) == (409, "feeds[1]")
+    assert "이미 다르게 정했습니다" in answer["error"]["message"]
+    columns = office.server.ask(f"/v1/tables/{name}")["columns"]
+    assert [one["replacement"] for one in columns] == [None] * 3
+    same = dict.fromkeys(others, plan("inside"))
+    assert office.settle(**same)[0] == 200
 
 
 def test_as_many_as_can_wait_are_confirmed_at_once(new_server: Callable[[], Server]) -> None:
@@ -257,6 +303,7 @@ def test_as_many_as_can_wait_are_confirmed_at_once(new_server: Callable[[], Serv
     choices = [
         {
             "feed_id": feed["feed_id"],
+            "confirmed_at": None,
             "plan": {
                 **shape,
                 "table": feed["target"],
@@ -269,6 +316,52 @@ def test_as_many_as_can_wait_are_confirmed_at_once(new_server: Callable[[], Serv
     assert len(set(made["tables"])) == 200
     assert {feed["proposal"] is None for feed in office.feeds()["feeds"]} == {True}
     assert programs[1].one(pieces[-1])["state"] == "loaded"
+
+
+def test_what_was_answered_while_rows_were_read_is_not_asked_again(
+    office: Office, program: Program, name: str
+) -> None:
+    piece = Piece(name, COLUMNS, [("1", "A", "x")], KEYS)
+    program.one(piece)
+    # 확정하는 트랜잭션이 끝나기 전에 조각을 읽고, 물을 것을 적으려고 기다리게 한다.
+    confirm = f"""
+        DO $$ BEGIN
+            UPDATE load.feed SET confirmed_at = now(), proposal = NULL WHERE dataset = '{name}';
+            PERFORM pg_advisory_xact_lock(1);
+            WHILE NOT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted
+                              AND transactionid = pg_current_xact_id()::xid)
+            LOOP PERFORM pg_sleep(0.05); END LOOP;
+        END $$
+    """
+    done = []
+    person = threading.Thread(
+        target=lambda: done.append(as_account(office.server, KEEPER, "schema_writer", confirm))
+    )
+    person.start()
+    deadline = time.monotonic() + 20
+    while ask_db(office, "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory'") == "0":
+        assert time.monotonic() < deadline
+    answer = program.one(piece)
+    person.join()
+    assert done[0].returncode == 0, done[0].stderr
+    assert answer["error"]["retry"] == "later"
+    assert office.feed(name)["proposal"] is None
+
+
+def test_a_long_look_at_the_rows_keeps_the_connection(monkeypatch: pytest.MonkeyPatch) -> None:
+    said: list[str] = []
+
+    class Connection:
+        async def execute(self, statement: str) -> None:
+            said.append(statement)
+
+    def work(answer: str) -> str:
+        time.sleep(0.2)
+        return answer
+
+    monkeypatch.setattr("automaticdb.web.pieces._KEEP_AWAKE", 0.01)
+    assert asyncio.run(while_awake(cast(Any, Connection()), work, "끝")) == "끝"
+    assert len(said) > 1
 
 
 def test_numbers_are_asked_together_with_the_first_shape(
@@ -301,6 +394,50 @@ def test_numbers_are_asked_together_with_the_first_shape(
     rows = [("6", "A", NUMBER, NUMBER, NUMBER, "x")]
     assert program.one(Piece(name, wide, rows, KEYS))["columns"] == ["note", "other"]
     assert office.feed(name)["proposal"]["numbers"] == ["note"]
+
+
+def test_the_list_tells_what_can_be_answered_there(office: Office, name: str) -> None:
+    other = f"{name}_b"
+    program = office.program(name)
+    types = {"title": {"type": "bigint"}, "memo": {"source_column": "비고"}}
+    office.start(program, Piece(name, COLUMNS, [("1", "A", "5")], KEYS, types=types))
+    plain: dict[str, Any] = {
+        "table": name,
+        "mode": "upsert",
+        "columns": [{"name": one, "column": one} for one in COLUMNS],
+    }
+    program.one(Piece(other, COLUMNS, [("1", "A", "5")], KEYS, target=name, types=types))
+    office.confirm(other, plain)
+
+    # 글자가 아닌 컬럼의 번호는 가릴 수 없다. 앞의 여섯 자리가 생일이 되는 지어낸 금액이다.
+    number = program.one(Piece(name, COLUMNS, [("2", "A", "9001011234567")], KEYS, types=types))
+    wrong = program.one(Piece(name, COLUMNS, [("3", "A", "x")], KEYS, types=types))
+    assert (number["reasons"], wrong["reasons"]) == (["numbers_found"], ["too_many_wrong"])
+
+    def waiting(answer: dict[str, Any], *what: str) -> list[Any]:
+        found = office.feeds()["waiting"]
+        (piece,) = [one for one in found if one["batch_id"] == answer["batch_id"]]
+        return [piece[one] for one in what]
+
+    assert waiting(number, "numbers", "not_sealable", "answered") == [["title"], ["title"], False]
+    office.accept(wrong["batch_id"], "too_many_wrong", left_out=1)
+    assert waiting(wrong, "accepted", "answered") == [True, True]
+
+    # 넣을 곳을 다시 정하면, 앞의 결과를 보고 넣기로 한 것은 남지 않는다.
+    answered = [*plain["columns"][:2], {**plain["columns"][2], "replacement": "keep"}]
+    office.confirm(name, {**plain, "columns": answered})
+    assert waiting(wrong, "accepted", "answered") == [False, True]
+    assert waiting(number, "numbers", "answered") == [[], True]
+
+    # 같은 표에 넣는 다른 자료가 먼저 더한 컬럼은 또 더할 수 없다.
+    wide = (*COLUMNS, "memo")
+    for one in (name, other):
+        program.one(Piece(one, wide, [("4", "A", "5", "x")], KEYS, target=name, types=types))
+    assert [office.feed(one)["existing"] for one in (name, other)] == [list(COLUMNS)] * 2
+    memo = {"name": "memo", "label": "비고", "type": "text", "sensitivity": "L0"}
+    more = [*plain["columns"], {"name": "memo", "column": "memo"}]
+    office.confirm(name, {**plain, "add": [memo], "columns": more})
+    assert office.feed(other)["existing"] == list(wide)
 
 
 def test_the_list_tells_how_far_each_dataset_has_come(

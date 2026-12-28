@@ -558,12 +558,18 @@ def test_many_new_sources_are_settled_together(screen: Screen) -> None:
         "그런 번호가 아님"
     )
 
-    # 하나라도 안 되면 모두 그대로 두고, 그 자료 옆에 까닭을 적는다.
+    # 함께 받는 자료끼리 맞지 않으면 보내기 전에 알린다.
     block["statements"].get_by_text("DB 이름 보기").click()
     block["statements"].get_by_label("DB에서 쓸 이름").fill("filings")
     screen.button("표 3개를 만들고 받기")
+    expect(page.get_by_role("status")).to_contain_text("서로 맞지 않는 자료가 있어")
+    expect(
+        block["statements"].get_by_text("'filings'에서도 같은 이름의 표(filings)를 만듭니다")
+    ).to_be_visible()
+    # 하나라도 안 되면 모두 그대로 두고, 그 자료 옆에 까닭을 적는다.
+    block["statements"].get_by_label("DB에서 쓸 이름").fill("Statements")
+    screen.button("표 3개를 만들고 받기")
     expect(page.get_by_role("status")).to_contain_text("'statements' 때문에")
-    expect(block["statements"].get_by_text("같은 이름의 표가 이미 있습니다")).to_be_visible()
     screen.picture("34-하나 때문에 모두 그대로")
     block["statements"].get_by_label("DB에서 쓸 이름").fill("statements")
     screen.button("표 3개를 만들고 받기")
@@ -576,7 +582,121 @@ def test_many_new_sources_are_settled_together(screen: Screen) -> None:
     assert {one["state"] for one in answers} == {"loaded"}
     # 서버가 한 번 거절했다.
     (refused,) = screen.problems
-    assert "409" in refused
+    assert "400" in refused
+
+
+def test_names_and_answers_stay_as_the_person_left_them(screen: Screen) -> None:
+    page = screen.page
+    program = connect(screen, "firms", "people", "notes", "races")
+    whose = "누구의 정보인가"
+
+    # 줄바꿈이 든 이름은 다듬어 채운다. 물어보는 칸은 이름의 끝이 같은 다른 컬럼으로 가지 않는다.
+    types = {"corp_no": {"source_column": "회사\n번호 "}}
+    firms = Piece("firms", ["id", "corp_no", "no"], [("1", "x", "9001011234567")], ["id"])
+    firms.types = types
+    program.one(firms)
+    screen.button("프로그램 자료")
+    screen.button("넣을 곳 정하기")
+    page.get_by_label("같은 모양이 있습니다: no").select_option("컬럼마다 따로 정하기")
+    expect(page.get_by_label("no 번호", exact=True)).to_be_focused()
+    expect(page.get_by_label("corp_no 이름")).to_have_value("회사 번호")
+    page.get_by_label("no 번호", exact=True).select_option("그런 번호가 아님")
+    page.get_by_label(whose).select_option("no_column")
+    screen.button("표를 만들고 받기")
+    expect(page.get_by_role("status")).to_contain_text("정했습니다")
+    assert program.one(firms)["state"] == "loaded"
+
+    # 따로 고른 답은 한 번에 적는 답이 덮지 않고, 다른 표를 골라 보고 돌아와도 적은 것이 남는다.
+    names = ("people", "notes", "races")
+    program.send(*(Piece(one, ["no", "memo"], [("1", "x")], ["no"]) for one in names))
+    screen.button("프로그램 자료")
+    screen.button("넣을 곳 정하기")
+    block = {name: page.get_by_role("group", name=name) for name in names}
+    block["people"].get_by_label(whose).select_option("no_column")
+    every = page.get_by_label("누구의 정보인지 한 번에 답하기")
+    every.select_option("모두 사람의 정보가 있지만, 누구인지 알려 주는 컬럼이 없음")
+    every.select_option("모두 사람의 정보가 없음")
+    expect(block["people"].get_by_label(whose)).to_have_value("no_column")
+    expect(block["notes"].get_by_label(whose)).to_have_value("nobody")
+    block["people"].get_by_text("DB 이름 보기").click()
+    block["people"].get_by_label("표의 이름").fill("사람")
+    block["people"].get_by_label("memo 넣기").uncheck()
+    block["people"].get_by_label("넣을 표").select_option("firms")
+    expect(block["people"].get_by_label("memo 넣을 컬럼")).to_be_visible()
+    block["people"].get_by_label("넣을 표").select_option("새 표")
+    expect(block["people"].get_by_label("표의 이름")).to_have_value("사람")
+    expect(block["people"].get_by_label("memo 넣기")).not_to_be_checked()
+    expect(block["people"].get_by_label(whose)).to_have_value("no_column")
+    screen.button("표 3개를 만들고 받기")
+    expect(page.get_by_role("status")).to_contain_text("정했습니다")
+
+    # 브라우저가 쓰는 이름과 같은 컬럼도 처음 보는 컬럼이다.
+    types = {"constructor": {"source_column": "제조사"}}
+    program.one(Piece("races", ["no", "constructor"], [("1", "x")], ["no"], types=types))
+    screen.button("프로그램 자료")
+    expect(page.get_by_role("listitem")).to_contain_text("제조사(constructor)")
+    screen.button("컬럼 정하기")
+    expect(page.get_by_label("constructor 넣을 컬럼")).to_have_value("+")
+    screen.button("프로그램 자료")
+    screen.button("더하고 받기")
+    expect(page.get_by_role("status")).to_contain_text("정했습니다")
+    assert screen.problems == []
+
+
+def test_datasets_of_one_table_agree_before_they_are_sent(screen: Screen) -> None:
+    page = screen.page
+    program = connect(screen, "firms")
+    types = {"price": {"type": "bigint"}}
+
+    def piece(dataset: str, *row: str) -> Piece:
+        columns = ["no", "memo", "price", "note"][: len(row)]
+        return Piece(dataset, columns, [row], ["no"], target="firms", types=types)
+
+    program.one(piece("base", "1", "x", "5"))
+    screen.button("프로그램 자료")
+    screen.button("넣을 곳 정하기")
+    page.get_by_label("누구의 정보인가").select_option("no_column")
+    screen.button("표를 만들고 받기")
+    expect(page.get_by_role("status")).to_contain_text("정했습니다")
+
+    # 같은 컬럼의 번호에 다르게 답하면 어느 것과 다른지 알린다. 번호는 지어낸 것이다.
+    program.send(
+        piece("a", "2", "900101-1234567", "5", "x"), piece("b", "3", "9001011234567", "5", "x")
+    )
+    screen.button("프로그램 자료")
+    screen.button("넣을 곳 정하기")
+    block = {name: page.get_by_role("group", name=name, exact=True) for name in "ab"}
+    expect(block["b"].get_by_label("넣을 표")).to_have_value("firms")
+    block["a"].get_by_label("같은 모양이 있습니다").select_option("번호를 가려서 넣기")
+    block["b"].get_by_label("같은 모양이 있습니다").select_option("그런 번호가 아님")
+    block["b"].get_by_label("note 넣을 컬럼").select_option("넣지 않음")
+    screen.button("자료 2가지 받기")
+    expect(block["b"].get_by_text("'a'에서는 같은 표의 'memo' 컬럼에 든 번호를")).to_be_visible()
+    screen.picture("38-서로 맞지 않는 답")
+    block["b"].get_by_label("같은 모양이 있습니다").select_option("번호를 가려서 넣기")
+    # 같은 컬럼을 둘이 더할 수도 없다.
+    block["b"].get_by_label("note 넣을 컬럼").select_option("새 컬럼으로 더하기")
+    screen.button("자료 2가지 받기")
+    expect(block["b"].get_by_text("같은 표에 'note' 컬럼을 더합니다")).to_be_visible()
+    block["b"].get_by_label("note 넣을 컬럼").select_option("넣지 않음")
+    screen.button("자료 2가지 받기")
+    expect(page.get_by_role("status")).to_contain_text("정했습니다")
+
+    # 글자가 아닌 컬럼에는 가리는 단추를 내지 않는다.
+    amount = piece("a", "4", "x", "9001011234567")
+    assert program.one(amount)["columns"] == ["price"]
+    screen.button("프로그램 자료")
+    expect(page.get_by_role("listitem")).to_contain_text("멈췄습니다: price.")
+    expect(page.get_by_role("button", name="가려서 넣기")).to_have_count(0)
+    screen.button("하나씩 정하기")
+    question = page.get_by_label("같은 모양이 있습니다: price")
+    expect(question.locator("option", has_text="가려서 넣기")).to_be_disabled()
+    question.select_option("그런 번호가 아님")
+    screen.button("이대로 받기")
+    expect(page.get_by_role("status")).to_contain_text("정했습니다")
+    expect(page.get_by_text("다시 보내면 처음부터 다시 검사합니다")).to_be_visible()
+    assert program.one(amount)["state"] == "loaded"
+    assert screen.problems == []
 
 
 def test_what_stops_later_is_answered_on_the_list(screen: Screen) -> None:

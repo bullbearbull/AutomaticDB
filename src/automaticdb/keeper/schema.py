@@ -28,6 +28,7 @@ from automaticdb.loading.plan import (
     ChangeType,
     DescribeColumn,
     DescribeTable,
+    FeedChoice,
     FeedPlan,
     NewColumn,
     NewTable,
@@ -564,23 +565,26 @@ def confirm_feeds(conn: psycopg.Connection, job: ConfirmFeeds) -> dict[str, Any]
         for index, one in enumerate(job.choices.feeds):
             try:
                 with _explained():
-                    tables.append(_confirm_feed(schema, job.account_id, one.feed_id, one.plan))
+                    tables.append(_confirm_feed(schema, job.account_id, one))
             except Refusal as refusal:
                 raise Refusal(refusal.reason, where=f"feeds[{index}]") from refusal
     return {"tables": tables}
 
 
-def _confirm_feed(schema: psycopg.Connection, account_id: int, feed_id: int, plan: FeedPlan) -> int:
+def _confirm_feed(schema: psycopg.Connection, account_id: int, choice: FeedChoice) -> int:
     """자료 하나를 넣을 표를 만들거나 고르고, 컬럼의 짝을 적는다."""
+    feed_id, plan = choice.feed_id, choice.plan
     feed = schema.execute(
         # 넣는 중인 조각이 이 행을 가리키고 있어도 된다.
         "SELECT service, dataset, table_id, columns, coalesce(proposal, sent) ->> 'mode',"
-        " renewed"
+        " renewed, confirmed_at"
         " FROM load.feed WHERE feed_id = %s FOR NO KEY UPDATE",
         [feed_id],
     ).fetchone()
     if feed is None:
         raise Refusal("no_such_feed")
+    if feed[6] != choice.confirmed_at:
+        raise Refusal("feed_changed")
     if plan.new_table is not None:
         table_id = _create(schema, plan.new_table)
     else:
@@ -601,7 +605,11 @@ def _confirm_feed(schema: psycopg.Connection, account_id: int, feed_id: int, pla
     for one in plan.columns:
         if one.column is not None and one.replacement is not None:
             table = _Table(schema, plan.table)
-            was = _set_replacement(schema, table, table.column(one.column), one.replacement)
+            column = table.column(one.column)
+            if column.replacement not in (None, one.replacement):
+                # 같은 표에 넣는 다른 자료가 방금 답했을 수 있다. 뒤의 답으로 말없이 바꾸지 않는다.
+                raise Refusal("number_answered")
+            was = _set_replacement(schema, table, column, one.replacement)
             change = {"column": one.column, "replacement": one.replacement} | was
             _note(schema, account_id, plan.table, "column.replacement", change)
     _settle_groups(schema, feed_id, table_id, plan)

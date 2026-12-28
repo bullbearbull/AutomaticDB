@@ -191,8 +191,13 @@ class Office:
 
     def settle(self, **plans: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         """자료들을 한 번에 확정한다."""
-        feeds = [{"feed_id": self.feed(one)["feed_id"], "plan": plans[one]} for one in plans]
+        feeds = [self.choice(one, plans[one]) for one in plans]
         return self.server.call("/v1/feeds/confirm", {"feeds": feeds})
+
+    def choice(self, dataset: str, plan: dict[str, Any]) -> dict[str, Any]:
+        """지금 목록에 보이는 자료를 이렇게 확정하겠다는 것."""
+        feed = self.feed(dataset)
+        return {"feed_id": feed["feed_id"], "confirmed_at": feed["confirmed_at"], "plan": plan}
 
     def confirm(self, dataset: str, plan: dict[str, Any] | None = None) -> None:
         status, answer = self.settle(**{dataset: plan or self.plan(dataset)})

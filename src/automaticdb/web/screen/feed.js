@@ -46,7 +46,12 @@ const MOST_STROKES = 200;
 
 const isAdmin = () => person.role === "admin";
 const nameOf = (feed) => feed.table_label || feed.dataset;
-const newOf = (proposal, known) => proposal.columns.filter((column) => !(column.name in known));
+const newOf = (proposal, known) => proposal.columns.filter((column) => !Object.hasOwn(known, column.name));
+// 보내온 이름을 화면에 적을 이름으로 다듬는다. 줄바꿈이나 보이지 않는 글자가 있으면 저장할 수 없다.
+const plainName = (text, other) => {
+  const shown = text.replace(/\p{Cf}/gu, "").replace(/[\p{C}\p{Z}]+/gu, " ").trim();
+  return [...shown].slice(0, 60).join("").trim() || other;
+};
 const listOf = (names, most = 6) =>
   names.length > most ? `${names.slice(0, most).join(", ")} 외 ${count(names.length - most)}가지` : names.join(", ");
 const titled = (name, small) => make("span", {}, make("span", { className: "name" }, name), make("small", {}, small));
@@ -73,10 +78,10 @@ async function showFeeds() {
 
 // ---------- 사람이 정할 것 ----------
 
-// 번호의 모양이 나왔는데 아직 답하지 않은 컬럼.
-function numbersIn(feed, stopped) {
+// 번호의 모양이 나왔는데 아직 답하지 않은 컬럼. `kind`가 "not_sealable"이면 그 가운데 가릴 수 없는 것.
+function numbersIn(feed, stopped, kind = "numbers") {
   const pieces = stopped.filter((piece) => piece.feed_id === feed.feed_id);
-  return [...new Set(pieces.flatMap((piece) => piece.numbers))];
+  return [...new Set(pieces.flatMap((piece) => piece[kind]))];
 }
 
 function turnsOf(feeds, stopped) {
@@ -91,7 +96,7 @@ function turnsOf(feeds, stopped) {
     ...asked.filter((feed) => feed.table).map((feed) => askedTurn(feed, numbersIn(feed, stopped))),
     ...feeds
       .filter((feed) => feed.table && !feed.table_hidden && !feed.proposal && numbersIn(feed, stopped).length)
-      .map((feed) => numbersTurn(feed, numbersIn(feed, stopped))),
+      .map((feed) => numbersTurn(feed, numbersIn(feed, stopped), numbersIn(feed, stopped, "not_sealable"))),
   ];
 }
 
@@ -134,14 +139,16 @@ function askedTurn(feed, numbers) {
   const { reasons } = proposal;
   const added = newOf(proposal, columns);
   const told = proposal.numbers || [];
-  // 보낸 쪽이 이름을 적었고 살필 것이 없는 컬럼은 바로 더한다.
-  const plain = added.every((c) => c.source !== c.name && !c.pii_types.length && !told.includes(c.name));
+  // 보낸 쪽이 이름을 적었고 살필 것이 없는 컬럼은 바로 더한다. 표에 이미 있는 이름이면 더할 수 없다.
+  const plain = added.every(
+    (c) => c.source !== c.name && !c.pii_types.length && !told.includes(c.name) && !feed.existing.includes(c.name),
+  );
   const simple = reasons.length === 1 && reasons[0] === "new_columns" && plain && !numbers.length && !feed.table_hidden;
   const add = () =>
     settleFeed(feed, {
       add: added.map((c) => ({
         name: c.name,
-        label: c.source.slice(0, 60).trim() || c.name,
+        label: plainName(c.source, c.name),
         type: c.type,
         sensitivity: c.sensitivity,
       })),
@@ -149,7 +156,7 @@ function askedTurn(feed, numbers) {
     });
   return [
     nameOf(feed),
-    reasons.map((reason) => ASKS[reason](proposal, columns)).join(" "),
+    reasons.map((reason) => (ASKS[reason] || (() => "넣을 곳을 다시 정하세요."))(proposal, columns)).join(" "),
     simple ? button("더하고 받기", add, { className: "main" }) : null,
     button(
       reasons.includes("new_columns") ? "컬럼 정하기" : "다시 정하기",
@@ -161,7 +168,7 @@ function askedTurn(feed, numbers) {
 }
 
 // 번호의 모양이 나온 컬럼은 이 자리에서 답한다. 하나라도 가릴 수 없는 컬럼이면 표에서 정한다.
-function numbersTurn(feed, numbers) {
+function numbersTurn(feed, numbers, notSealable) {
   const answer = (replacement) => () =>
     settleFeed(feed, {
       columns: sameColumns(feed).map((one) => ({
@@ -178,7 +185,7 @@ function numbersTurn(feed, numbers) {
   return [
     nameOf(feed),
     `주민등록번호나 카드번호와 같은 모양이 나온 컬럼이 있어 멈췄습니다: ${numbers.join(", ")}.`,
-    numbers.some((name) => feed.group_by.includes(name))
+    notSealable.length || numbers.some((name) => feed.group_by.includes(name))
       ? null
       : button("가려서 넣기", answer("inside"), { className: "main" }),
     keep,
@@ -188,13 +195,16 @@ function numbersTurn(feed, numbers) {
 
 const sameColumns = (feed) => Object.entries(feed.columns).map(([name, column]) => ({ name, column }));
 
+// 확정할 자료 하나. 이 화면을 연 뒤에 누가 다시 정했으면 서버가 거절한다.
+const seenAs = ({ feed_id, confirmed_at }, plan) => ({ feed_id, confirmed_at, plan });
+
 // 넣는 표와 방법은 그대로 두고, 적은 것만 바꿔 확정한다.
 async function settleFeed(feed, change) {
   const { table, mode, group_by } = feed;
   // 숨긴 컬럼에 정해 둔 것은 서버가 그대로 둔다.
   const renewed = feed.renewed.filter((name) => feed.columns[name]);
   await call("/v1/feeds/confirm", {
-    feeds: [{ feed_id: feed.feed_id, plan: { table, mode, group_by, renewed, ...change } }],
+    feeds: [seenAs(feed, { table, mode, group_by, renewed, ...change })],
   });
   await showFeeds();
   tell("정했습니다. 프로그램이 다시 보내면 들어갑니다.");
@@ -281,6 +291,12 @@ function lastRun(runs, feeds, stopped) {
   );
 }
 
+// 사람이 답해 두어, 다시 오기를 기다리는 조각에 적을 말.
+const waitingFor = (piece) =>
+  piece.accepted
+    ? "넣기로 했습니다. 프로그램이 다시 보내면 들어갑니다."
+    : "멈춘 뒤에 넣는 방법을 정했습니다. 프로그램이 다시 보내면 처음부터 다시 검사합니다.";
+
 function stoppedList(waiting, feeds) {
   return grid(
     ["번호", "자료", "까닭", "온 때", ""],
@@ -288,7 +304,7 @@ function stoppedList(waiting, feeds) {
       piece.batch_id,
       titled(nameOf(feeds.find((feed) => feed.feed_id === piece.feed_id)), `${piece.service} · ${piece.dataset}`),
       piece.answered
-        ? "정했습니다. 프로그램이 다시 보내면 들어갑니다."
+        ? waitingFor(piece)
         : piece.report.stops.map((stop) => PIECE_STOPS[stop](piece.report)).join(" "),
       when(piece.created_at),
       button("자세히", () => showPiece(piece, feeds)),
@@ -390,28 +406,32 @@ async function showPiece(piece, feeds) {
     tell("받지 않기로 했습니다.");
   };
   // 이 조각을 보고 정할 것. 번호를 어떻게 할지와, 달라져도 묻지 않을 컬럼이다.
-  const hints = { numbers: numbers ? report.columns : [], renewed: report.renewed || [] };
+  const hints = { numbers: piece.numbers, renewed: report.renewed || [] };
   const usable = person.role === "admin" && feed.table && !feed.table_hidden;
   frame(
     showFeeds,
     make("h1", {}, `${piece.batch_id}번 조각: ${piece.dataset}`),
     make("p", { className: "quiet" }, `수집 ${piece.run_id}의 ${piece.piece_no}번째 · ${when(piece.collected_at)} · ${piece.slice}`),
     ...report.stops.map((stop) => make("p", { className: "notice" }, PIECE_STOPS[stop](report))),
+    piece.answered ? make("p", {}, waitingFor(piece)) : null,
     reportList(report),
     await rejectedList(piece.batch_id, report, "조각의 행"),
     make(
       "p",
       { className: "quiet" },
-      "행은 저장하지 않았습니다. 넣기로 하면 프로그램이 다음에 같은 것을 다시 보낼 때 들어갑니다. " +
-        "그때 빼거나, 바꾸거나, 지우는 행이나 잃는 값이 이보다 늘었으면 다시 멈춥니다.",
+      "행은 저장하지 않았습니다. " +
+        (piece.answered && !piece.accepted
+          ? ""
+          : "넣기로 하면 프로그램이 다음에 같은 것을 다시 보낼 때 들어갑니다. " +
+            "그때 빼거나, 바꾸거나, 지우는 행이나 잃는 값이 이보다 늘었으면 다시 멈춥니다."),
     ),
     make(
       "p",
       {},
       numbers || piece.answered ? null : button("그래도 넣기", accept, { className: "main" }),
       " ",
-      numbers && usable ? button("번호를 어떻게 할지 고르기", () => showDecide([feed], hints), { className: "main" }) : null,
-      !numbers && hints.renewed.length && usable
+      hints.numbers.length && usable ? button("번호를 어떻게 할지 고르기", () => showDecide([feed], hints), { className: "main" }) : null,
+      !piece.answered && hints.renewed.length && usable
         ? button("달라져도 묻지 않을 컬럼 정하기", () => showDecide([feed], hints))
         : null,
       " ",

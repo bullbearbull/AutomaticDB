@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Annotated, Literal, Self
 
-from pydantic import AfterValidator, Field, TypeAdapter, model_validator
+from pydantic import AfterValidator, AwareDatetime, Field, TypeAdapter, model_validator
 from pydantic_core import PydanticCustomError
 
 from automaticdb.access.change import NO_NUL, Label, Name, Strict
@@ -258,6 +258,8 @@ class FeedChoice(Strict):
     """자료 하나와, 그것을 어디에 어떻게 넣을지 정한 것."""
 
     feed_id: Annotated[int, Field(ge=1, le=2**63 - 1)]
+    #: 목록에서 본, 마지막으로 확정한 때. 그 뒤에 다시 확정했으면 모르고 덮지 않는다.
+    confirmed_at: Annotated[AwareDatetime, Field(strict=False)] | None
     plan: FeedPlan
 
 

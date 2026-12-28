@@ -91,7 +91,7 @@ function asking(label, control, ...notes) {
 }
 
 // 번호의 모양이 나온 컬럼을 한데 묻는다. 컬럼마다 다르게 정하려면 아래의 표에서 한다.
-function numberQuestion(rows, { settle, follow }, isAsked, openTable) {
+function numberQuestion(rows, { settle, follow }, isAsked, openTable, canSeal = (row) => !row.group) {
   const asked = () => rows.filter((row) => row.found && isAsked(row));
   const names = make("span", {});
   const answer = choice([
@@ -106,7 +106,7 @@ function numberQuestion(rows, { settle, follow }, isAsked, openTable) {
     make("small", {}, "금액이나 회사의 번호도 같은 모양일 수 있습니다. 가리면 화면과 표에는 번호의 종류만 보입니다."),
   );
   answer.addEventListener("change", () => {
-    if (answer.value === "each") return openTable(`${asked()[0].column.name} 번호`);
+    if (answer.value === "each") return openTable("번호", asked()[0].column.name);
     for (const row of asked()) row.hide = answer.value;
     settle();
   });
@@ -117,7 +117,7 @@ function numberQuestion(rows, { settle, follow }, isAsked, openTable) {
     question.field.hidden = !now.length;
     names.textContent = `주민등록번호나 카드번호와 같은 모양이 있습니다: ${now.map((row) => row.column.name).join(", ")}`;
     answer.value = answers.size === 1 && ["", "inside", "keep"].includes(one) ? one : "each";
-    answer.options[1].disabled = now.some((row) => row.group);
+    answer.options[1].disabled = now.some((row) => !canSeal(row));
   });
   return {
     field: question.field,
@@ -155,10 +155,11 @@ function renewedBox(row, { settle, follow }, picked, isUsed) {
   return label;
 }
 
-// 이름이 이렇게 끝나는 칸으로 옮겨 간다.
-function goTo(place, name) {
-  const some = [...place.querySelectorAll(`[aria-label$="${name}"]:not(:disabled)`)];
-  const found = some.find((one) => one.offsetParent);
+// 표에서 그 컬럼의 칸으로 옮겨 간다. 컬럼을 적지 않으면 그런 칸 가운데 처음 것이다.
+function goTo(place, what, column = null) {
+  const isIt = (name) => (column === null ? name.endsWith(` ${what}`) : name === `${column} ${what}`);
+  const some = [...place.querySelectorAll("[aria-label]:not(:disabled)")];
+  const found = some.find((one) => isIt(one.getAttribute("aria-label")) && one.offsetParent);
   if (found) found.focus();
   return Boolean(found);
 }
@@ -167,10 +168,10 @@ function goTo(place, name) {
 function folded(title, draw) {
   const summary = make("summary", {});
   const place = make("details", {}, summary);
-  const open = (name = "") => {
+  const open = (what = "", column = null) => {
     if (place.children.length === 1) place.append(...draw().filter((child) => child !== null));
     place.open = true;
-    if (name) goTo(place, name);
+    if (what) goTo(place, what, column);
   };
   summary.addEventListener("click", (event) => {
     event.preventDefault();
@@ -187,7 +188,7 @@ const widthOf = (text) => Math.max(4, [...text].reduce((sum, letter) => sum + (l
 // 묶음과, 달라지는 컬럼과, 넣는 방법을 적은 문장의 뒷부분. `keyText`가 null이면 키는 말하지 않는다.
 function methodTale({ groups, mode, isWhole, isKeyed, keyText, renewedNames, openTable }, { follow }) {
   const before = make("span", {});
-  const key = make("button", { type: "button", className: "given", onclick: () => openTable(" 키") });
+  const key = make("button", { type: "button", className: "given", onclick: () => openTable("키") });
   const after = make("span", {});
   const renewed = make("button", { type: "button", className: "given", onclick: () => openTable(RENEWED) });
   const renewedAfter = make("span", {});
@@ -243,17 +244,19 @@ function draftNew(feed, place, hints) {
   const groups = groupsOf(feed);
   const guess = guessWhose(columnsOf(feed));
   const state = {
-    label: feed.dataset.slice(0, 60),
+    label: plainName(feed.dataset, feed.target),
     name: feed.target,
     meaning: "",
     about: "",
     whose: guess.value,
+    // 사람이 이 자료에서 따로 답했는가.
+    isOwn: false,
     mode: sent.mode,
   };
   const rows = columnsOf(feed).map((column) => ({
     column,
     take: true,
-    label: column.source.slice(0, 60).trim() || column.name,
+    label: plainName(column.source, column.name),
     type: column.type,
     key: !groups.length && (sent.keys || []).includes(column.name),
     level: column.sensitivity || "",
@@ -356,6 +359,7 @@ function draftNew(feed, place, hints) {
     guessed,
     guess.from ? make("small", {}, guess.why) : null,
   );
+  whose.control.addEventListener("change", () => (state.isOwn = Boolean(whose.control.value)));
   const wrongWhose = () => {
     if (!state.whose) return "고르세요. 사람의 정보가 없는 것도 답입니다.";
     const personal = taken().some((row) => row.level === "L2" || row.level === "L3");
@@ -380,9 +384,12 @@ function draftNew(feed, place, hints) {
       table.place,
     ],
     open: table.open,
+    settle: kept.settle,
+    // 번호를 어떻게 할지 답한 컬럼.
+    hiding: () => [],
     // 여러 자료에 같은 답을 한 번에 적는다. 이미 따로 답한 것과 추측해 둔 것은 그대로 둔다.
-    fillWhose(answer, before) {
-      if (state.whose !== before || guess.from) return;
+    fillWhose(answer) {
+      if (state.isOwn || guess.from) return;
       state.whose = answer;
       kept.settle();
     },
@@ -391,12 +398,12 @@ function draftNew(feed, place, hints) {
         whose.complain(wrongWhose()),
         numbers.check(),
       ];
-      const inTable = (name) => ({ focus: () => table.open(name) });
+      const inTable = (what) => ({ focus: () => table.open(what) });
       const [why, place] = [
         [!state.label.trim(), "표의 이름을 적으세요.", label],
         [!state.name.trim(), "DB에서 쓸 이름을 적으세요.", inTable()],
-        [!taken().length, "넣을 컬럼을 하나 이상 고르세요.", inTable(" 넣기")],
-        [state.mode === "upsert" && !keyText(), "덮어쓰려면 줄을 구분하는 키를 고르세요.", inTable(" 키")],
+        [!taken().length, "넣을 컬럼을 하나 이상 고르세요.", inTable("넣기")],
+        [state.mode === "upsert" && !keyText(), "덮어쓰려면 줄을 구분하는 키를 고르세요.", inTable("키")],
       ].find(([isWrong]) => isWrong)?.slice(1) || ["", null];
       return { why, control: wrong.find(Boolean) || place };
     },
@@ -442,9 +449,9 @@ function draftInto(feed, place, hints, target) {
   // 쓰던 방법을 쓸 수 없으면 다른 것을 골라 주지 않는다. 덮어쓰던 것을 더하면 같은 행이 겹친다.
   const fits = modes.some(([one]) => one === wanted);
   const state = { mode: fits ? wanted : "" };
-  const answered = new Map(target.columns.map((c) => [c.name, c.replacement]));
+  const inTarget = new Map(target.columns.map((c) => [c.name, c]));
   const rows = columnsOf(feed).map((column) => {
-    const isNew = !(column.name in known);
+    const isNew = !Object.hasOwn(known, column.name);
     const same = usable.some((c) => c.name === column.name);
     return {
       column,
@@ -452,7 +459,7 @@ function draftInto(feed, place, hints, target) {
       // 처음 보는 컬럼은 버리지 않고 더하기를 먼저 권한다.
       into: isNew ? (same ? column.name : "+") : known[column.name] || "",
       canAdd: !same,
-      label: column.source.slice(0, 60).trim() || column.name,
+      label: plainName(column.source, column.name),
       type: column.type,
       level: column.sensitivity || "",
       hide: "",
@@ -465,7 +472,12 @@ function draftInto(feed, place, hints, target) {
   const isRenewable = (row) => isWhole() && row.into && !row.group;
   const isRenewed = (row) => isRenewable(row) && hints.picked.has(row.column.name);
   // 이미 답한 컬럼의 번호는 '표'에서 바꾼다.
-  const canHide = (row) => row.into && !answered.get(row.into);
+  const canHide = (row) => row.into && !inTarget.get(row.into)?.replacement;
+  // 가리는 컬럼은 글자여야 하고, 행을 찾거나 잇는 데에 쓰는 컬럼은 가릴 수 없다.
+  const canSeal = (row) => {
+    const into = inTarget.get(row.into);
+    return !row.group && !(into && (into.type !== "text" || into.is_key || into.is_subject || into.refers_to));
+  };
   const kept = sheet(() => {
     for (const row of rows) {
       if (!canHide(row)) row.hide = "";
@@ -506,6 +518,9 @@ function draftInto(feed, place, hints, target) {
     const type = bind(choice(TYPES, row.type, named("타입")), row, "type", () => row.group || seals(row.hide));
     const level = bind(choice(LEVELS, row.level, named("등급")), row, "level", () => seals(row.hide));
     const hide = bind(choice(hidingFor(row.group), row.hide, named("번호")), row, "hide");
+    follow(() => {
+      for (const one of hide.options) one.disabled = seals(one.value) && !canSeal(row);
+    });
     const label = bind(make("input", { maxLength: 60, ...named("이름") }), row, "label");
     follow(() => {
       label.hidden = type.hidden = level.hidden = row.into !== "+";
@@ -527,14 +542,14 @@ function draftInto(feed, place, hints, target) {
     ];
   }
 
-  const openTable = (name) => goTo(shownRows, name) || table.open(name);
+  const openTable = (what, column) => goTo(shownRows, what, column) || table.open(what, column);
   const shownRows = make("div", {}, looked.length ? draw(looked) : "");
   const mode = bind(
     choice(fits ? modes : [["", "고르세요"], ...modes], state.mode, { className: "given", "aria-label": "넣는 방법" }),
     state,
     "mode",
   );
-  const numbers = numberQuestion(rows, kept, canHide, openTable);
+  const numbers = numberQuestion(rows, kept, canHide, openTable, canSeal);
   const tale = methodTale(
     {
       groups,
@@ -567,16 +582,18 @@ function draftInto(feed, place, hints, target) {
         : null,
       numbers.field,
       shownRows,
-      table.place,
+      rest.length ? table.place : null,
     ],
     open: table.open,
+    settle,
+    hiding: () => rows.filter((row) => row.hide && row.into !== "+").map((row) => [row.into, row.hide]),
     fillWhose() {},
     check() {
       const wrong = numbers.check();
       const unnamed = rows.find((row) => row.into === "+" && !row.label.trim());
       const [why, place] = [
         [!state.mode, "넣는 방법을 고르세요.", mode],
-        [unnamed, "더하는 컬럼의 이름을 적으세요.", { focus: () => openTable(`${unnamed.column.name} 이름`) }],
+        [unnamed, "더하는 컬럼의 이름을 적으세요.", { focus: () => openTable("이름", unnamed.column.name) }],
       ].find(([isWrong]) => isWrong)?.slice(1) || ["", null];
       return { why, control: wrong || place };
     },
@@ -615,7 +632,18 @@ async function draftOf(feed, tables, found) {
   const body = make("div", {});
   const wrong = make("p", { className: "notice bad", hidden: true });
   const one = { feed, draft: null, place: make("div", {}, wrong, body), onDraw() {} };
+  // 다른 표를 골라 보고 돌아와도 적은 것이 남는다.
+  const drafts = new Map();
   const draw = async (table) => {
+    if (!drafts.has(table)) drafts.set(table, await draftFor(table));
+    one.draft = drafts.get(table);
+    // 달라지는 컬럼은 함께 쓰므로, 그 사이에 바뀐 것을 보인다.
+    one.draft.settle();
+    one.complain("");
+    body.replaceChildren(...one.draft.parts.filter((part) => part !== null));
+    one.onDraw();
+  };
+  const draftFor = async (table) => {
     const place = choice(
       [["", "새 표"], ...tables.map((t) => [t.name, `이미 있는 표 '${t.label}'`])],
       table,
@@ -631,10 +659,7 @@ async function draftOf(feed, tables, found) {
       }),
     );
     const target = table ? (await call(`/v1/tables/${encodeURIComponent(table)}`)).data : null;
-    one.draft = target ? draftInto(feed, place, hints, target) : draftNew(feed, place, hints);
-    one.complain("");
-    body.replaceChildren(...one.draft.parts.filter((part) => part !== null));
-    one.onDraw();
+    return target ? draftInto(feed, place, hints, target) : draftNew(feed, place, hints);
   };
   one.complain = (text) => {
     wrong.textContent = text;
@@ -684,10 +709,14 @@ async function showDecide(feeds, found = { numbers: [], renewed: [] }) {
       if (some.length > 1) tell("아직 답하지 않은 것이 있습니다. 답하거나, 그 자료의 체크를 풀고 나머지만 받으세요.", true);
       return first.focus();
     }
+    const clash = clashIn(some);
+    if (clash) {
+      clash.one.complain(clash.why);
+      clash.one.place.scrollIntoView({ block: "start" });
+      return tell("서로 맞지 않는 자료가 있어 아무것도 바꾸지 않았습니다.", true);
+    }
     try {
-      await call("/v1/feeds/confirm", {
-        feeds: some.map((one) => ({ feed_id: one.feed.feed_id, plan: one.draft.plan() })),
-      });
+      await call("/v1/feeds/confirm", { feeds: some.map((one) => seenAs(one.feed, one.draft.plan())) });
     } catch (error) {
       const at = error instanceof ApiError && /^feeds\[(\d+)\]/.exec(error.where || "");
       if (!at) throw error;
@@ -750,16 +779,50 @@ async function showDecide(feeds, found = { numbers: [], renewed: [] }) {
   );
 }
 
+// 함께 확정하는 자료끼리 맞지 않는 것. 같은 표나 컬럼을 둘이 만들거나, 같은 컬럼의 번호에 다르게 답한 것이다.
+function clashIn(some) {
+  const made = new Map();
+  const hidden = new Map();
+  for (const one of some) {
+    const { table, new_table, add = [] } = one.draft.plan();
+    if (new_table && made.has(table)) {
+      const why =
+        `'${made.get(table)}'에서도 같은 이름의 표(${table})를 만듭니다. 한 표에 함께 넣으려면 이 자료의 체크를 풀고 ` +
+        "나머지를 먼저 받은 뒤에, 여기서 그 표를 고르세요. 따로 넣으려면 DB에서 쓸 이름을 바꾸세요.";
+      return { one, why };
+    }
+    if (new_table) made.set(table, one.feed.dataset);
+    for (const { name } of add) {
+      const key = JSON.stringify([table, name]);
+      if (made.has(key)) {
+        const why =
+          `'${made.get(key)}'에서도 같은 표에 '${name}' 컬럼을 더합니다. 이 자료의 체크를 풀고 나머지를 먼저 받은 뒤에, ` +
+          "여기서 그 컬럼을 고르세요.";
+        return { one, why };
+      }
+      made.set(key, one.feed.dataset);
+    }
+    for (const [column, hide] of one.draft.hiding()) {
+      const key = JSON.stringify([table, column]);
+      const [other, before] = hidden.get(key) || [one.feed.dataset, hide];
+      if (before !== hide) {
+        const why = `'${other}'에서는 같은 표의 '${column}' 컬럼에 든 번호를 다르게 정했습니다. 같은 답을 고르세요.`;
+        return { one, why };
+      }
+      hidden.set(key, [other, before]);
+    }
+  }
+  return null;
+}
+
 function sameWhose(drafts) {
-  let before = "";
   const answer = choice([
     ["", "자료마다 따로 고르기"],
     ["nobody", `모두 ${NOBODY}`],
     ["no_column", `모두 ${NO_COLUMN}`],
   ]);
   answer.addEventListener("change", () => {
-    for (const one of drafts) one.draft.fillWhose(answer.value, before);
-    before = answer.value;
+    for (const one of drafts) one.draft.fillWhose(answer.value);
   });
   return field("누구의 정보인지 한 번에 답하기", answer);
 }

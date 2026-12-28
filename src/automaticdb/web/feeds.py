@@ -20,7 +20,7 @@ from automaticdb.loading.plan import FeedChoices
 from automaticdb.web.caller import LoggedIn, Person
 from automaticdb.web.envelope import ApiError, success
 from automaticdb.web.jobs import hand_over
-from automaticdb.web.pieces import ANSWERED, UNANSWERED, Stop
+from automaticdb.web.pieces import ANSWERED, MOVED, NOT_SEALABLE, UNANSWERED, Stop
 from automaticdb.web.services import services
 from automaticdb.web.staging import conflict, hold_run, take_back
 
@@ -83,7 +83,12 @@ async def list_feeds(request: Request, person: LoggedIn) -> JSONResponse:
                    (SELECT coalesce(jsonb_agg(one.key), '[]')
                     FROM jsonb_each_text(f.columns) one
                     JOIN catalog.column_entry e ON e.column_id = one.value::bigint
-                    WHERE e.hidden_at IS NOT NULL) AS hidden
+                    WHERE e.hidden_at IS NOT NULL) AS hidden,
+                   -- 물어 둔 컬럼 가운데 표에 같은 이름이 이미 있는 것. 새로 더할 수 없다.
+                   (SELECT coalesce(jsonb_agg(e.name), '[]')
+                    FROM jsonb_array_elements(f.proposal -> 'columns') one
+                    JOIN catalog.column_entry e
+                        ON e.table_id = f.table_id AND e.name = one ->> 'name') AS existing
             FROM load.feed f JOIN access.account a USING (account_id)
             LEFT JOIN catalog.table_entry t USING (table_id)
             LEFT JOIN LATERAL (
@@ -99,8 +104,8 @@ async def list_feeds(request: Request, person: LoggedIn) -> JSONResponse:
             f"""
             SELECT b.batch_id, b.feed_id, b.service, b.source_name AS dataset, b.run_id,
                    b.piece_no, b.slice, b.collected_at, b.created_at, b.report,
-                   b.accepted IS NOT NULL AS accepted, {ANSWERED} AS answered,
-                   {UNANSWERED} AS numbers
+                   b.accepted IS NOT NULL AND NOT {MOVED} AS accepted, {ANSWERED} AS answered,
+                   {UNANSWERED} AS numbers, {NOT_SEALABLE} AS not_sealable
             FROM load.batch b JOIN load.feed f USING (feed_id)
             WHERE b.status = 'waiting'
             ORDER BY b.batch_id DESC LIMIT %s

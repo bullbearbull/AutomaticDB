@@ -49,6 +49,8 @@ Reason = Literal[
     "number_key_missing",
     "no_such_row",
     "no_such_feed",
+    "feed_changed",
+    "number_answered",
     "table_not_loadable",
     "columns_needed",
     "keys_needed",

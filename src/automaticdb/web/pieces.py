@@ -6,10 +6,10 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Any, Literal
+from typing import Any, Literal, TypeVar
 
 import psycopg
 from psycopg import sql
@@ -49,6 +49,8 @@ from automaticdb.web.staging import (
     stage,
 )
 
+_Made = TypeVar("_Made")
+
 Stop = Literal[
     "numbers_found",
     "too_many_wrong",
@@ -65,6 +67,8 @@ _MOST_UNCONFIRMED = 200
 _CLOCK_SLACK = timedelta(days=1)
 #: 묶음이 작으면 몇 행만 줄어도 비율이 크다. 이만큼까지는 묻지 않는다.
 _FEW_GONE = 100
+#: 행을 읽기만 하는 동안 이만큼마다 DB에 말을 건다. 말이 없으면 1분 뒤에 연결이 끊긴다.
+_KEEP_AWAKE = 15.0
 
 #: 답에 싣는 센 수.
 _COUNTS = (
@@ -311,20 +315,34 @@ async def _known(
 
 
 #: 번호의 모양이 나왔고, 어떻게 할지 아직 답하지 않은 컬럼. `b`는 조각이고 `f`는 그 자료다.
-UNANSWERED = """
-    ARRAY(SELECT one.key FROM jsonb_each_text(f.columns) one
-          JOIN catalog.column_entry e ON e.column_id = one.value::bigint
-          WHERE b.report -> 'stops' ? 'numbers_found' AND b.report -> 'columns' ? one.key
-            AND e.replacement IS NULL AND e.hidden_at IS NULL
+_ASKED = """
+    SELECT one.key FROM jsonb_each_text(f.columns) one
+    JOIN catalog.column_entry e ON e.column_id = one.value::bigint
+    WHERE b.report -> 'stops' ? 'numbers_found' AND b.report -> 'columns' ? one.key
+      AND e.replacement IS NULL AND e.hidden_at IS NULL
+"""
+UNANSWERED = f"ARRAY({_ASKED} ORDER BY e.position)"
+#: 그 가운데 번호를 가릴 수 없는 컬럼. 글자가 아니거나, 행을 찾거나 잇는 데에 쓴다.
+NOT_SEALABLE = f"""
+    ARRAY({_ASKED}
+          AND (e.is_key OR e.number_system IS NOT NULL
+               OR EXISTS (SELECT 1 FROM catalog.relation r
+                          WHERE e.column_id IN (r.from_column, r.to_column))
+               OR NOT EXISTS (SELECT 1 FROM pg_attribute a JOIN catalog.table_entry t
+                                  ON a.attrelid = to_regclass('business.' || t.name)
+                              WHERE t.table_id = e.table_id AND a.attname = e.name
+                                AND a.atttypid = 'text'::regtype))
           ORDER BY e.position)
 """
 
+#: 조각이 멈춘 뒤에 넣을 곳을 다시 정했는가. 앞의 결과와, 그것을 보고 한 답은 이제 맞지 않는다.
+MOVED = """
+    (b.report ? 'confirmed_at'
+     AND (b.report ->> 'confirmed_at')::timestamptz IS DISTINCT FROM f.confirmed_at)
+"""
 #: 멈춘 까닭에 사람이 답해, 다시 보내면 이어서 검사하는가.
 ANSWERED = f"""
-    (b.accepted IS NOT NULL
-     -- 넣을 곳을 다시 정했다. 앞의 결과는 이제 맞지 않는다.
-     OR (b.report ? 'confirmed_at'
-         AND (b.report ->> 'confirmed_at')::timestamptz IS DISTINCT FROM f.confirmed_at)
+    (b.accepted IS NOT NULL OR {MOVED}
      OR (b.report -> 'stops' = '["numbers_found"]' AND cardinality({UNANSWERED}) = 0))
 """
 
@@ -478,10 +496,14 @@ async def _ask(
 ) -> dict[str, Any]:
     """받은 모양을 화면에 올린다. 행은 저장하지 않는다."""
     cursor = await conn.execute(
-        "SELECT proposal FROM load.feed WHERE feed_id = %s FOR UPDATE", [feed.feed_id]
+        "SELECT proposal, confirmed_at FROM load.feed WHERE feed_id = %s FOR UPDATE",
+        [feed.feed_id],
     )
     row = await cursor.fetchone()
-    shown = row[0] if row else None
+    if row is None or _as_text(row[1]) != feed.confirmed_at:
+        # 행을 읽는 사이에 사람이 확정했다. 이미 답한 것을 다시 묻지 않는다.
+        raise busy()
+    shown = row[0]
     columns = _merge(shown["columns"] if shown else [], told.table)
     # 앞선 판이 물어 둔 것에는 없다.
     found = {*numbers, *(shown.get("numbers", []) if shown else [])}
@@ -600,9 +622,9 @@ async def _work(
     fit = _fit(feed, table, told.table)
     if table is None or fit.reasons:
         # 넣지 못해도 행은 왔다. 번호를 어떻게 할지도 함께 물어, 확정한 뒤에 또 멈추지 않게 한다.
-        numbers = await _look_for_numbers(rows, told, feed, fit)
+        numbers = await _look_for_numbers(conn, rows, told, feed, fit)
         return await _ask(conn, feed, told, fit, before, numbers)
-    if feed.proposal is not None and "new_columns" not in feed.proposal["reasons"]:
+    if feed.proposal is not None and _is_settled(feed):
         # 물었던 것이 저절로 풀렸다.
         await conn.execute(
             "UPDATE load.feed SET proposal = NULL, proposed_at = NULL WHERE feed_id = %s",
@@ -652,7 +674,20 @@ async def _work(
     return await _settle(conn, told, batch_id, "loaded", report)
 
 
-async def _look_for_numbers(rows: Rows, told: Announcement, feed: _Feed, fit: _Fit) -> list[str]:
+def _is_settled(feed: _Feed) -> bool:
+    """넣을 수 있는 조각이 온 지금, 앞에 물어 둔 것에 더 답할 것이 없는가."""
+    asked = feed.proposal
+    # 처음 보는 컬럼은 다른 조각에만 있을 수 있다.
+    return (
+        asked is None
+        or "new_columns" not in asked["reasons"]
+        or all(column["name"] in feed.columns for column in asked["columns"])
+    )
+
+
+async def _look_for_numbers(
+    conn: psycopg.AsyncConnection, rows: Rows, told: Announcement, feed: _Feed, fit: _Fit
+) -> list[str]:
     """사람이 답하지 않은 컬럼 가운데, 신분 번호의 모양이 든 것."""
     # 표가 있으면, 답한 컬럼과 넣지 않기로 한 컬럼과 숨긴 컬럼은 묻지 않는다.
     settled = set(feed.columns) if fit.targets else set()
@@ -663,11 +698,24 @@ async def _look_for_numbers(rows: Rows, told: Announcement, feed: _Feed, fit: _F
         if column.target_column not in settled
     }
     try:
-        numbers = await asyncio.to_thread(find_numbers, rows, len(told.table.columns), asked)
+        numbers = await while_awake(conn, find_numbers, rows, len(told.table.columns), asked)
     except UnreadableLines as error:
         raise unreadable_rows(error) from error
     _verify(rows, told)
     return numbers
+
+
+async def while_awake(
+    conn: psycopg.AsyncConnection, work: Callable[..., _Made], *given: Any
+) -> _Made:
+    """DB를 쓰지 않는 긴 일을 하는 동안, 열어 둔 트랜잭션이 끊기지 않게 한다."""
+    working = asyncio.create_task(asyncio.to_thread(work, *given))
+    try:
+        while not (await asyncio.wait({working}, timeout=_KEEP_AWAKE))[0]:
+            await conn.execute("SELECT 1")
+        return await working
+    finally:
+        working.cancel()
 
 
 async def _read_all(rows: Rows, told: Announcement) -> None:
