@@ -38,13 +38,13 @@ def invalid(message: Say, what_to_do: Say, where: str | None = None) -> ApiError
     )
 
 
-async def read_body(request: Request, what_to_do: Say) -> bytes:
+async def read_body(request: Request, what_to_do: Say, most: int = MOST_BYTES) -> bytes:
     """본문을 끝까지 받는다. `what_to_do`는 너무 클 때 할 일이다."""
     too_large = ApiError(
         "too_large",
         Say(
-            f"한 번에 {MOST_BYTES // 1024 // 1024}MB까지 받을 수 있습니다.",
-            f"Up to {MOST_BYTES // 1024 // 1024} MB can be sent at a time.",
+            f"한 번에 {most // 1024 // 1024}MB까지 받을 수 있습니다.",
+            f"Up to {most // 1024 // 1024} MB can be sent at a time.",
         ),
         where=None,
         what_to_do=what_to_do,
@@ -54,14 +54,14 @@ async def read_body(request: Request, what_to_do: Say) -> bytes:
     received = 0
     async for part in request.stream():
         received += len(part)
-        if received <= MOST_BYTES:
+        if received <= most:
             body += part
             continue
         # 보내는 중에 끊으면 까닭이 전해지지 않는다. 조금 넘은 것은 버리며 끝까지 받는다.
         body.clear()
-        if received > MOST_BYTES * 2:
+        if received > most * 2:
             raise too_large
-    if received > MOST_BYTES:
+    if received > most:
         raise too_large
     return bytes(body)
 

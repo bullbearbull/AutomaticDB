@@ -11,7 +11,7 @@ import re
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal, Self
 
-from pydantic import AfterValidator, AwareDatetime, Field, model_validator
+from pydantic import AfterValidator, AwareDatetime, BaseModel, Field, model_validator
 
 from automaticdb.access.change import NO_NUL, Name, Strict
 from automaticdb.loading.csv_file import MOST_COLUMNS
@@ -54,7 +54,7 @@ Sha256 = Annotated[str, Field(pattern="^[0-9a-f]{64}$")]
 Count = Annotated[int, Field(ge=0, le=2**53)]
 
 
-def _no_secret(text: str) -> str:
+def no_secret(text: str) -> str:
     if _SECRET.search(text):
         raise bad_table(
             Say(
@@ -65,8 +65,12 @@ def _no_secret(text: str) -> str:
     return text
 
 
+def _plain_type(text: str) -> str:
+    return _SIZE.sub("", text).strip().lower()
+
+
 def _known_type(text: str) -> str:
-    if _SIZE.sub("", text).strip().lower() not in _TYPES:
+    if _plain_type(text) not in _TYPES:
         raise bad_table(
             Say(
                 "알 수 없는 타입입니다. 텍스트로 보내려면 text라고 적으세요.",
@@ -76,15 +80,23 @@ def _known_type(text: str) -> str:
     return text
 
 
+def kind_of(text: str) -> ColumnType:
+    """보내는 쪽이 적은 타입의 이름을 이쪽의 타입으로 바꾼다."""
+    return _TYPES[_plain_type(text)]
+
+
+TypeName = Annotated[str, Field(max_length=60), AfterValidator(_known_type)]
+Service = Annotated[str, Field(pattern="^[a-z0-9_-]{1,63}$")]
+DatasetName = Annotated[str, Field(pattern="^[A-Za-z0-9_.-]{1,100}$")]
 Unused = Annotated[Any, Field(exclude=True)]
 #: 적어 두거나 화면에 보여 주는 글.
-Note = Annotated[str, Field(max_length=1000, pattern=NO_NUL), AfterValidator(_no_secret)]
+Note = Annotated[str, Field(max_length=1000, pattern=NO_NUL), AfterValidator(no_secret)]
 
 
 class AnnouncedColumn(Strict):
     target_column: Name
     source_column: Note
-    type: Annotated[str, Field(max_length=60), AfterValidator(_known_type)]
+    type: TypeName
     nullable: bool = True
     sensitivity: Sensitivity | None = None
     sensitivity_checked: bool = False
@@ -97,7 +109,7 @@ class AnnouncedColumn(Strict):
 
     @property
     def kind(self) -> ColumnType:
-        return _TYPES[_SIZE.sub("", self.type).strip().lower()]
+        return kind_of(self.type)
 
 
 class Quarantined(Strict):
@@ -169,13 +181,13 @@ class Anchor(Strict):
 class Piece(Strict):
     """어느 자료의 어느 조각을 언제 받았는가."""
 
-    service: Annotated[str, Field(pattern="^[a-z0-9_-]{1,63}$")]
+    service: Service
     service_version: Annotated[str, Field(max_length=100, pattern=NO_NUL)] | None = None
-    dataset: Annotated[str, Field(pattern="^[A-Za-z0-9_.-]{1,100}$")]
+    dataset: DatasetName
     run_id: Annotated[str, Field(pattern="^[A-Za-z0-9_.:-]{1,100}$")]
     piece_no: Annotated[int, Field(ge=1, le=2**31 - 1)]
     slice: Annotated[
-        str, Field(min_length=1, max_length=500, pattern=NO_NUL), AfterValidator(_no_secret)
+        str, Field(min_length=1, max_length=500, pattern=NO_NUL), AfterValidator(no_secret)
     ]
     #: 달력의 끝에 있는 때는 시간대를 바꾸다 넘친다. 그런 자료는 없다.
     collected_at: Annotated[AwareDatetime, Field(ge=datetime(2000, 1, 1, tzinfo=UTC))]
@@ -214,9 +226,9 @@ def _instant(moment: datetime) -> str:
     return moment.astimezone(UTC).isoformat()
 
 
-def describe_shape() -> dict[str, Any]:
-    """알림의 JSON Schema. 다른 문서 안에 넣을 수 있게, 가리키는 것을 그 자리에 풀어 적는다."""
-    whole = Announcement.model_json_schema()
+def describe_shape(model: type[BaseModel]) -> dict[str, Any]:
+    """본문의 JSON Schema. 다른 문서 안에 넣을 수 있게, 가리키는 것을 그 자리에 풀어 적는다."""
+    whole = model.model_json_schema()
     named = whole.pop("$defs")
 
     def unfold(part: Any) -> Any:

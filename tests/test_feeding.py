@@ -502,6 +502,141 @@ def test_what_was_said_once_is_kept(office: Office, name: str) -> None:
     assert office.filled(f"{name}_b", "replacement", "sensitivity")[1] == ["other", "L3"]
 
 
+def test_what_the_program_describes_is_filled_in(office: Office, name: str) -> None:
+    program = office.program(name)
+    # 다른 시험이 정한 것과 섞이지 않게, 여기에만 있는 이름으로 보낸다.
+    no, corp_no, who = columns = tuple(f"{name}_{one}" for one in ("no", "corp", "who"))
+    corp = {"name": corp_no, "label": "법인등록번호", "replacement": "keep", "reason": "회사 번호"}
+    told = {
+        "dataset": name,
+        "label": "기업 개황",
+        "row_meaning": "회사 하나",
+        "columns": [
+            {"name": no, "label": "고유번호", "sensitivity": "L0"},
+            corp,
+            {"name": who, "label": "대표자", "type": "varchar(20)", "sensitivity": "L2"},
+        ],
+    }
+    status, answer = program.describe(told)
+    assert (status, answer["data"]) == (200, {"described": 1})
+    # 설명만으로는 물을 것도, 표도 생기지 않는다.
+    assert name not in {feed["dataset"] for feed in office.feeds()["feeds"]}
+    assert office.server.call(f"/v1/tables/{name}")[0] == 404
+
+    piece = Piece(name, columns, [("1", "9001011234567", "가")], columns[:1])
+    program.one(piece)
+
+    def filled(*what: str) -> list[list[Any]]:
+        return office.filled(name, *what)
+
+    feed = office.feed(name)
+    assert feed["described"] == {
+        "label": "기업 개황",
+        "row_meaning": "회사 하나",
+        "reasons": {corp_no: "회사 번호"},
+    }
+    # 까닭이 있어도 번호의 모양이 나온 컬럼은 사람이 답한다.
+    assert feed["proposal"]["numbers"] == [corp_no]
+    assert filled("label", "type", "sensitivity", "replacement") == [
+        ["고유번호", "text", "L0", None],
+        ["법인등록번호", "text", "L0", None],
+        ["대표자", "text", "L2", None],
+    ]
+    # 다시 알리면 바뀌고, 사람이 정한 표는 뒤에 바뀌어도 그대로다.
+    looked = office.choice(name, office.plan(name))
+    program.describe({**told, "columns": [{**corp, "label": "법인 번호"}]})
+    assert filled("label") == [[None], ["법인 번호"], [None]]
+    # 설명이 바뀌기 전에 본 것으로는 정할 수 없다.
+    status, answer = office.server.call("/v1/feeds/confirm", {"feeds": [looked]})
+    assert (status, answer["error"]["where"]) == (409, "feeds[0].proposed_at")
+    office.confirm(name)
+    program.describe({**told, "label": "바뀐 이름"})
+    assert office.server.ask(f"/v1/tables/{name}")["label"] == name
+    # 정한 뒤에 새 컬럼이 오면 그때의 설명으로 채운다.
+    program.describe({**told, "columns": [corp, {"name": "extra", "label": "더한 것"}]})
+    wider = Piece(name, (*columns, "extra"), [("1", "A", "가", "x")], columns[:1])
+    assert program.one(wider)["reasons"] == ["new_columns"]
+    (column,) = [c for c in office.feed(name)["proposal"]["columns"] if c["name"] == "extra"]
+    assert (column["filled"]["label"], column["filled"]["from"]["label"]) == ("더한 것", "sender")
+
+
+@pytest.mark.parametrize(
+    ("change", "where"),
+    [
+        ({"target": "someone_elses"}, "datasets[1].target"),
+        ({"mode": "upsert"}, "datasets[1].mode"),
+        ({"label": f"예: {NUMBER}"}, "datasets[1].label"),
+        ({"row_meaning": "serviceKey=abcdefghijklmnop1234"}, "datasets[1].row_meaning"),
+        ({"label": "두\n줄"}, "datasets[1].label"),
+        ({"renewed": ["z"]}, "datasets[1]"),
+        ({"columns": [{"name": "a"}, {"name": "a"}]}, "datasets[1]"),
+        ({"columns": [{"name": "a", "type": "money"}]}, "datasets[1].columns[0].type"),
+        ({"columns": [{"name": "a", "replacement": "keep"}]}, "datasets[1].columns[0]"),
+        ({"columns": [{"name": "a", "reason": "금액"}]}, "datasets[1].columns[0]"),
+        (
+            {"columns": [{"name": "a", "replacement": "keep", "reason": f"{NUMBER}은 예"}]},
+            "datasets[1].columns[0].reason",
+        ),
+    ],
+)
+def test_a_wrong_description_changes_nothing(
+    office: Office, name: str, change: dict[str, Any], where: str
+) -> None:
+    other = f"{name}_b"
+    program = office.program(name, other)
+    good = {"dataset": name, "label": "좋은 것"}
+    status, answer = program.describe(good, {"dataset": other, **change})
+    assert status in (400, 403), answer
+    assert answer["error"]["where"] == where
+    # 받은 값은 돌려주지 않고, 함께 온 것도 두지 않는다.
+    assert "1234" not in json.dumps(answer, ensure_ascii=False)
+    kept = f"SELECT count(*) FROM load.description WHERE dataset IN ('{name}', '{other}')"
+    assert ask_db(office, kept) == "0"
+    program.one(Piece(name, COLUMNS, [("1", "A", "x")], KEYS))
+    assert office.feed(name)["described"] == {"reasons": {}}
+
+
+def test_only_a_load_token_can_describe(office: Office, name: str) -> None:
+    body = {"format_version": "1", "service": "collector"}
+    body |= {"datasets": [{"dataset": name, "target": name}]}  # type: ignore[dict-item]
+    status, answer = office.server.call("/v1/batches/datasets", body)
+    assert (status, answer["error"]["code"]) == (403, "out_of_scope")
+    program = office.program(name)
+    wrongs: tuple[dict[str, Any], ...] = (
+        {"service": "Other"},
+        {"format_version": "2"},
+        {"datasets": []},
+    )
+    for wrong in wrongs:
+        assert program.describe({"dataset": name}, **wrong)[0] == 400
+    assert program.describe({"dataset": name}, {"dataset": name})[0] == 400
+    status, answer = program.call("/v1/batches/datasets", b" " * (5 * 1024 * 1024 + 1))
+    assert (status, answer["error"]["code"]) == (413, "too_large")
+
+
+def test_descriptions_do_not_pile_up(new_server: Callable[[], Server]) -> None:
+    office = Office(new_server())
+    program = office.program("x")
+
+    def described(start: int, count: int) -> list[dict[str, Any]]:
+        return [{"dataset": f"d_{n}", "target": "x"} for n in range(start, start + count)]
+
+    for start in range(0, 2000, 200):
+        assert program.describe(*described(start, 200))[0] == 200
+    status, answer = program.describe(*described(2000, 1))
+    assert (status, answer["error"]["where"]) == (409, "datasets")
+    # 이미 받은 것은 바꿀 수 있다.
+    assert program.describe({"dataset": "d_1", "target": "x", "label": "하나"})[0] == 200
+    # 오래도록 데이터가 오지 않은 것은 지운다.
+    program.one(Piece("d_1", ("a",), [("1",)], mode="append", target="x"))
+    ask_db(office, "UPDATE load.description SET told_at = now() - interval '31 days'")
+    assert program.describe(*described(2000, 1))[0] == 200
+    assert ask_db(office, "SELECT string_agg(dataset, ',') FROM load.description") in (
+        "d_1,d_2000",
+        "d_2000,d_1",
+    )
+
+
 def test_the_list_tells_what_can_be_answered_there(office: Office, name: str) -> None:
     other = f"{name}_b"
     program = office.program(name)

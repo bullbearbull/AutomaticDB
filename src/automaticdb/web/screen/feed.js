@@ -44,13 +44,19 @@ const PIECE_STOPS = {
 const MOST_STROKES = 200;
 
 const isAdmin = () => person.role === "admin";
-const nameOf = (feed) => feed.table_label || feed.dataset;
 const newOf = (proposal, known) => proposal.columns.filter((column) => !Object.hasOwn(known, column.name));
 // 보내온 이름을 화면에 적을 이름으로 다듬는다. 줄바꿈이나 보이지 않는 글자가 있으면 저장할 수 없다.
 const plainName = (text, other) => {
   const shown = text.replace(/\p{Cf}/gu, "").replace(/[\p{C}\p{Z}]+/gu, " ").trim();
   return [...shown].slice(0, 60).join("").trim() || other;
 };
+const nameOf = (feed) => feed.table_label || plainName(feed.described.label || "", feed.dataset);
+// 프로그램이 그런 번호가 아니라고 적은 까닭을, 까닭이 같은 컬럼끼리 묶는다.
+function reasonsFor(pairs, say = T.feeds.reason) {
+  const found = new Map();
+  for (const [name, reason] of pairs) if (reason) found.set(reason, [...(found.get(reason) || []), name]);
+  return [...found].map(([reason, names]) => say(listOf([...new Set(names)]), reason));
+}
 const listOf = (names, most = 6) =>
   names.length > most ? T.andMore(names.slice(0, most).join(", "), names.length - most) : names.join(", ");
 // 이름과, 그 아래에 한 줄씩 적을 말.
@@ -133,9 +139,15 @@ function noticeOf(columns, unanswered) {
   ].filter(([some]) => some.length).map(([some, say]) => say(listOf([...new Set(some.map((c) => filledOf(c).label))])));
 }
 
-// 번호의 모양이 나왔는데 가리기로 골라 두지 않은 컬럼은 사람이 답한다.
-const unansweredIn = ({ proposal }) =>
-  proposal.columns.filter((c) => (proposal.numbers || []).includes(c.name) && !filledOf(c).hide);
+// 번호의 모양이 나왔는데 가리기로 골라 두지 않은 컬럼은 사람이 답한다. 프로그램이 그런 번호가 아니라고
+// 적은 새 컬럼은 뒤에 그런 모양이 나와 멈추기 쉬우므로, 아직 나오지 않았어도 함께 묻는다.
+const unansweredIn = ({ proposal, columns, described }) =>
+  proposal.columns.filter(
+    (c) =>
+      !filledOf(c).hide &&
+      ((proposal.numbers || []).includes(c.name) ||
+        (Object.hasOwn(described.reasons, c.name) && !Object.hasOwn(columns, c.name))),
+  );
 
 function newTurn(feeds) {
   const [feed] = feeds;
@@ -145,9 +157,9 @@ function newTurn(feeds) {
   const look = () => showDecide(feeds);
   const add = () => showDecide(feeds, undefined, true);
   return [
-    alone ? T.feeds.addOne(feed.dataset) : T.feeds.addMany(feeds.length),
+    alone ? T.feeds.addOne(nameOf(feed)) : T.feeds.addMany(feeds.length),
     [
-      T.feeds.firstAbout(feed.service, alone ? "" : listOf(feeds.map((one) => one.dataset))),
+      T.feeds.firstAbout(feed.service, alone ? "" : listOf(feeds.map(nameOf))),
       ...noticeOf(columns, unanswered),
     ],
     ...(unanswered.length
@@ -206,7 +218,7 @@ function numbersTurn(feed, numbers, notSealable) {
   ));
   return [
     nameOf(feed),
-    [T.feeds.numbers(numbers.join(", "))],
+    [T.feeds.numbers(numbers.join(", ")), ...reasonsFor(numbers.map((name) => [name, feed.described.reasons[name]]))],
     notSealable.length || numbers.some((name) => feed.group_by.includes(name))
       ? null
       : button(T.feeds.mask, answer("inside"), { className: "main" }),
@@ -221,10 +233,10 @@ const sameColumns = (feed) => Object.entries(feed.columns).map(([name, column]) 
 const seenAs = ({ feed_id, confirmed_at, proposed_at }, plan) => ({ feed_id, confirmed_at, proposed_at, plan });
 
 // 자료에서 사람이 보고 답한 것. 훑은 값이 늘었을 뿐이면 같다.
-const askOf = ({ proposal }) =>
+const askOf = ({ proposal, described }) =>
   proposal &&
   JSON.stringify([
-    proposal.reasons, proposal.missing, proposal.mode, proposal.keys, [...(proposal.numbers || [])].sort(),
+    described, proposal.reasons, proposal.missing, proposal.mode, proposal.keys, [...(proposal.numbers || [])].sort(),
     proposal.columns
       .map(({ name, source, type, pii_types, filled, seen }) => [name, source, type, pii_types, filled, seen?.number])
       .sort(([one], [other]) => (one < other ? -1 : 1)),
@@ -379,8 +391,9 @@ function stateOf(feed, stopped) {
 }
 
 // 누가 무엇이라고 부르며 보내고, 어느 표에 넣는가. 같은 이름은 한 번만 적는다.
-function whereOf({ service, dataset, table }) {
-  if (!table) return T.feeds.noTable(service);
+function whereOf(feed) {
+  const { service, dataset, table } = feed;
+  if (!table) return T.feeds.noTable(nameOf(feed) === dataset ? service : `${service} · ${dataset}`);
   return `${service} · ${dataset}${table === dataset ? "" : T.feeds.inTable(table)}`;
 }
 

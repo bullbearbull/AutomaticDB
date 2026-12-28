@@ -6,7 +6,7 @@ import asyncio
 import hashlib
 import logging
 from collections.abc import Iterator
-from typing import Annotated, Any
+from typing import Annotated, Any, TypeVar
 
 import psycopg
 from fastapi import APIRouter, Depends, Path, Query, Request
@@ -16,10 +16,12 @@ from pydantic import Field, ValidationError
 from automaticdb.access.change import Strict
 from automaticdb.access.permission import DATA_LOAD
 from automaticdb.loading.announcement import Announcement, Sha256, describe_shape
+from automaticdb.loading.description import Description
 from automaticdb.loading.lines import Body, Rows, UnreadableLines
 from automaticdb.loading.sealing import PartBox
 from automaticdb.say import Say
 from automaticdb.web.caller import AnyCaller, Token, out_of_scope
+from automaticdb.web.described import keep_description
 from automaticdb.web.envelope import ApiError, Note, describe, success
 from automaticdb.web.invalid import explain
 from automaticdb.web.pieces import (
@@ -33,7 +35,14 @@ from automaticdb.web.pieces import (
     unreadable_rows,
 )
 from automaticdb.web.services import services
-from automaticdb.web.staging import busy, conflict, hold_run, invalid, read_body
+from automaticdb.web.staging import (
+    MOST_BYTES,
+    busy,
+    conflict,
+    hold_run,
+    invalid,
+    read_body,
+)
 
 router = APIRouter(prefix="/v1/batches", tags=["프로그램이 넣는 자료"])
 
@@ -43,12 +52,15 @@ _MOST_PIECES = 100
 _MOST_PARTS = 1000
 #: 끝내지 않은 조각의 덩어리를 모두 더해 이만큼까지 둔다. 디스크를 채우지 못하게 한다.
 _MOST_HELD = 10 * 1024 * 1024 * 1024
+#: 데이터의 이름과 뜻은 글뿐이라 크지 않다.
+_MOST_DESCRIBED = 5 * 1024 * 1024
 #: 본문 하나를 받는 데에 이만큼까지 기다린다. 그동안 다른 프로그램이 기다린다.
 _SLOWEST = 300
 _SPLIT = Say(
     "한 번에 보내는 양을 줄이거나, 큰 데이터는 POST /v1/batches로 먼저 알린 뒤 나누어 보내세요.",
     "Send less at a time, or announce large data with POST /v1/batches and send it in parts.",
 )
+_FEWER = Say("데이터를 나누어 여러 번 보내세요.", "Send fewer datasets at a time.")
 
 #: 큰 본문을 여럿이 함께 읽으면 메모리가 모자랄 수 있다. 워커마다 하나씩 읽는다.
 _one_body = asyncio.Semaphore(1)
@@ -106,10 +118,10 @@ def _answer(request: Request, sender: Sender, data: Any, more: bool = False) -> 
     return success(request.state.request_id, data, notes)
 
 
-async def _receive(request: Request) -> bytes:
+async def _receive(request: Request, what_to_do: Say = _SPLIT, most: int = MOST_BYTES) -> bytes:
     try:
         async with asyncio.timeout(_SLOWEST):
-            return await read_body(request, _SPLIT)
+            return await read_body(request, what_to_do, most)
     except TimeoutError as error:
         raise ApiError(
             "unavailable",
@@ -138,9 +150,12 @@ def _gzipped(request: Request) -> bool:
     return encoding == "gzip"
 
 
-def _read_announcement(line: bytes) -> Announcement:
+_Told = TypeVar("_Told", Announcement, Description)
+
+
+def _read(model: type[_Told], text: bytes) -> _Told:
     try:
-        return Announcement.model_validate_json(line)
+        return model.model_validate_json(text)
     except ValidationError as error:
         first = error.errors()[0]
         raise explain(first, first["loc"]) from error
@@ -258,7 +273,7 @@ async def _take_one(
     """조각 하나의 답과, 다음 것을 이어서 해도 되는가."""
     named: dict[str, Any] = {"run_id": None, "piece_no": None}
     try:
-        told = _read_announcement(line)
+        told = _read(Announcement, line)
         named = {"run_id": told.source.run_id, "piece_no": told.source.piece_no}
         return await take(conn, sender, told, rows), True
     except Exception as error:
@@ -299,17 +314,37 @@ def _unexpected(error: Exception, request_id: str) -> ApiError:
 
 
 @router.post(
+    "/datasets",
+    summary="데이터의 이름과 뜻을 미리 알린다. 사람이 추가할 때 채워 둘 값이 된다",
+    openapi_extra={
+        "requestBody": {
+            "content": {"application/json": {"schema": describe_shape(Description)}},
+            "required": True,
+        }
+    },
+)
+async def describe_datasets(request: Request, sender: LoadToken) -> JSONResponse:
+    told = _read(Description, await _receive(request, _FEWER, _MOST_DESCRIBED))
+    try:
+        async with services(request).loader.connection() as conn:
+            await keep_description(conn, sender, told)
+    except psycopg.Error as error:
+        raise _known_failure(error) or error from error
+    return _answer(request, sender, {"described": len(told.datasets)})
+
+
+@router.post(
     "",
     summary="나누어 보낼 큰 조각 하나를 알린다",
     openapi_extra={
         "requestBody": {
-            "content": {"application/json": {"schema": describe_shape()}},
+            "content": {"application/json": {"schema": describe_shape(Announcement)}},
             "required": True,
         }
     },
 )
 async def open_batch(request: Request, sender: LoadToken) -> JSONResponse:
-    told = _read_announcement(await _receive(request))
+    told = _read(Announcement, await _receive(request))
     try:
         async with services(request).loader.connection() as conn:
             answer = await announce(conn, sender, told)

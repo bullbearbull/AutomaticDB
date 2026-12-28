@@ -479,10 +479,10 @@ def test_what_a_program_sends_is_settled_through_the_screen(screen: Screen) -> N
     row.get_by_role("button", name="자세히").click()
     expect(page.get_by_role("button", name="그대로 저장")).to_have_count(0)
     screen.button("번호 처리 방법 선택")
-    screen.title("filings 저장 설정")
+    screen.title("공시 저장 설정")
     question = page.get_by_label("corp_name 컬럼에 주민등록번호나 카드번호가")
     screen.button("설정 저장")
-    expect(page.get_by_text("'corp_name' 컬럼에 번호로 보이는 값이 있습니다")).to_be_visible()
+    expect(page.get_by_text("'corp_name' 컬럼의 번호 처리 방법을 선택하세요")).to_be_visible()
     expect(question).to_be_focused()
     screen.button("프로그램 연동")
     page.get_by_role("row", name="주민등록번호나 카드번호").get_by_role("button").click()
@@ -567,7 +567,7 @@ def test_many_new_sources_are_settled_together(screen: Screen) -> None:
     screen.button("표 3개 만들고 연동 시작")
     expect(page.get_by_role("status")).to_contain_text("아직 선택하지 않은 항목이 있습니다")
     expect(
-        block["companies"].get_by_text("'jurir_no' 컬럼에 번호로 보이는 값이 있습니다")
+        block["companies"].get_by_text("'jurir_no' 컬럼의 번호 처리 방법을 선택하세요")
     ).to_be_visible()
     screen.picture("33-답이 빈 곳")
     block["companies"].get_by_label("jurir_no 컬럼에 주민등록번호나").select_option(
@@ -813,13 +813,13 @@ def test_datasets_of_one_table_agree_before_they_are_sent(screen: Screen) -> Non
     screen.button("확인하고 추가")
     block = {name: page.get_by_role("group", name=name, exact=True) for name in "ab"}
     expect(block["b"].get_by_label("저장할 표")).to_have_value("firms")
-    block["a"].get_by_label("들어 있나요?").select_option("예, 가려서 저장")
-    block["b"].get_by_label("들어 있나요?").select_option("아니요, 그대로 저장")
+    block["a"].get_by_label("memo 컬럼에").select_option("예, 가려서 저장")
+    block["b"].get_by_label("memo 컬럼에").select_option("아니요, 그대로 저장")
     block["b"].get_by_label("note 저장할 컬럼").select_option("저장 안 함")
     screen.button("데이터 2종 설정 저장")
     expect(block["b"].get_by_text("'a' 데이터에서는 같은 표의 'memo' 컬럼에")).to_be_visible()
     screen.picture("38-서로 맞지 않는 답")
-    block["b"].get_by_label("들어 있나요?").select_option("예, 가려서 저장")
+    block["b"].get_by_label("memo 컬럼에").select_option("예, 가려서 저장")
     # 같은 컬럼을 둘이 더할 수도 없다.
     block["b"].get_by_label("note 저장할 컬럼").select_option("새 컬럼으로 추가")
     screen.button("데이터 2종 설정 저장")
@@ -843,6 +843,113 @@ def test_datasets_of_one_table_agree_before_they_are_sent(screen: Screen) -> Non
     expect(page.get_by_text("다시 보내면 처음부터 다시 검사합니다")).to_be_visible()
     assert program.one(amount)["state"] == "loaded"
     assert screen.problems == []
+
+
+def test_what_a_program_describes_is_shown(screen: Screen) -> None:
+    """이름과 뜻을 미리 알린 데이터. 번호가 아니라는 설명은 보여 주기만 하고, 답은 사람이 한다."""
+    page = screen.page
+    names = ("company", "statement", "news")
+    program = connect(screen, *names)
+    corp = "법인등록번호는 회사의 번호입니다."
+    money = {"type": "bigint", "unit": "원", "replacement": "keep", "reason": "금액입니다."}
+    company = {
+        "dataset": "company",
+        "label": "기업 개황",
+        "row_meaning": "회사 하나",
+        "columns": [
+            {"name": "corp_code", "label": "고유번호", "description": "회사마다 하나씩 붙는 번호"},
+            {"name": "jurir_no", "label": "법인등록번호", "replacement": "keep", "reason": corp},
+            {"name": "ceo_nm", "label": "대표자", "sensitivity": "L2"},
+            {"name": "capital", "label": "자본금", **money},
+        ],
+    }
+    statement = {
+        "dataset": "statement",
+        "label": "재무제표",
+        "renewed": ["rcept_no"],
+        "columns": [
+            {"name": "firm", "label": "회사"},
+            {"name": "rcept_no", "label": "접수번호"},
+            {"name": "amount", "label": "당기 금액", **money},
+        ],
+    }
+    assert program.describe(company, statement)[0] == 200
+    pieces = [
+        Piece(
+            "company",
+            ["corp_code", "jurir_no", "ceo_nm", "capital"],
+            [("1", "9001011234567", "가", "500")],
+            ["corp_code"],
+        ),
+        Piece("statement", ["firm", "rcept_no", "amount"], [("1", "R1", "7")], ["firm"], "replace"),
+        Piece("news", ["no", "body"], [("1", "글")], ["no"]),
+    ]
+    program.send(*pieces)
+
+    screen.button("프로그램 연동")
+    item = page.get_by_role("listitem")
+    expect(item).to_contain_text("기업 개황, news, 재무제표.")
+    # 번호의 모양이 아직 나오지 않았어도, 뒤에 멈추기 쉬운 컬럼은 처음에 함께 묻는다.
+    expect(item).to_contain_text("확인이 필요한 컬럼: 법인등록번호, 자본금, 당기 금액.")
+    expect(page.get_by_role("row", name="기업 개황")).to_contain_text("collector · company")
+    screen.picture("44-설명을 보낸 데이터")
+    screen.button("확인하고 추가")
+    block = {name: page.get_by_role("group", name=name) for name in ("기업 개황", "재무제표")}
+    expect(block["기업 개황"].get_by_label("표 이름")).to_have_value("기업 개황")
+    expect(block["기업 개황"]).to_contain_text(f"프로그램의 설명 (법인등록번호): {corp}")
+    expect(block["재무제표"]).to_contain_text("회사 값이 같은 행을 한 그룹으로")
+    expect(block["재무제표"]).to_contain_text("비교에서 제외할 컬럼: 접수번호.")
+    ask = block["기업 개황"].get_by_label("법인등록번호 (jurir_no), 자본금 (capital) 컬럼에")
+    other = block["재무제표"].get_by_label("당기 금액 (amount) 컬럼에")
+    expect(ask).to_have_value("")
+    expect(page.get_by_text("설명한 컬럼이 3개 있습니다")).to_be_visible()
+    screen.picture("45-설명을 보고 정하기")
+    # 답하지 않으면 저장하지 않는다.
+    screen.button("표 3개 만들고 연동 시작")
+    wrong = page.get_by_text("'법인등록번호 (jurir_no)' 컬럼의 번호 처리 방법")
+    expect(wrong).to_be_visible()
+
+    # 사람이 이미 답한 것은 한꺼번에 답해도 바뀌지 않는다.
+    other.select_option("예, 가려서 저장")
+    screen.button("모두 그대로 저장으로 선택")
+    expect(page.get_by_role("status")).to_contain_text("컬럼 2개를")
+    expect(ask).to_have_value("keep")
+    expect(wrong).to_be_hidden()
+    expect(other).to_have_value("inside")
+    other.select_option("아니요, 그대로 저장")
+    block["기업 개황"].get_by_text("DB 이름 보기").click()
+    expect(block["기업 개황"].get_by_label("행 단위")).to_have_value("회사 하나")
+    expect(block["기업 개황"]).to_contain_text("회사마다 하나씩 붙는 번호")
+    screen.picture("46-설명이 채워진 표")
+    screen.button("표 3개 만들고 연동 시작")
+    expect(page.get_by_role("status")).to_contain_text("설정했습니다")
+    assert {one["state"] for one in program.send(*pieces)} == {"loaded"}
+    kept = as_account(
+        screen.server,
+        WEB,
+        LOADER_ROLE,
+        "SELECT concat_ws('|', t.label, t.row_meaning, c.label, c.unit, c.replacement, "
+        "c.sensitivity_status) "
+        "FROM catalog.table_entry t JOIN catalog.column_entry c USING (table_id) "
+        "WHERE t.name = 'company' AND c.name = 'capital'",
+    )
+    assert kept.stdout.strip() == "기업 개황|회사 하나|자본금|원|keep|not_found"
+    screen.button("표")
+    page.get_by_role("row", name="기업 개황").get_by_role("button", name="열기").click()
+    expect(page.get_by_role("columnheader", name="자본금 (원)")).to_be_visible()
+
+    # 받던 데이터가 멈추었을 때에도 프로그램의 설명을 보고 답한다.
+    body = {"name": "body", "replacement": "keep", "reason": "기사 번호입니다."}
+    assert program.describe({"dataset": "news", "columns": [body]})[0] == 200
+    late = Piece("news", ["no", "body"], [("2", "9001011234567")], ["no"])
+    assert program.one(late)["reasons"] == ["numbers_found"]
+    screen.button("프로그램 연동")
+    expect(item).to_contain_text("프로그램의 설명 (body): 기사 번호입니다.")
+    screen.picture("47-멈춘 까닭과 설명")
+    screen.button("개인 번호가 아님")
+    screen.button("가리지 않고 저장")
+    expect(page.get_by_role("status")).to_contain_text("설정했습니다")
+    assert program.one(late)["state"] == "loaded"
 
 
 def test_what_stops_later_is_answered_on_the_list(screen: Screen) -> None:

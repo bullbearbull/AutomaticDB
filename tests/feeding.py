@@ -111,6 +111,12 @@ class Program:
         status, answer, _ = self.server.send(path, body, {**self.headers, **extra}, method)
         return status, answer
 
+    def describe(self, *datasets: dict[str, Any], **change: Any) -> tuple[int, dict[str, Any]]:
+        """행을 보내기 전에 데이터의 이름과 뜻을 알린다."""
+        told = [{"target": one["dataset"], **one} for one in datasets]
+        body = {"format_version": "1", "service": "collector", "datasets": told, **change}
+        return self.call("/v1/batches/datasets", body)
+
     def send(self, *pieces: Piece, zipped: bool = False) -> list[dict[str, Any]]:
         body = b"".join(piece.body for piece in pieces)
         if zipped:

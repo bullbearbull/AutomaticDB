@@ -110,9 +110,15 @@ def test_pieces_seen_apart_agree_on_the_wider_answer() -> None:
 KNOWN = Known("고유번호", "회사마다 하나", None, "bigint", "L1", None, is_key=False)
 
 
-def fill(known: Known | None = None, *, is_key: bool = False, **told: Any) -> dict[str, Any]:
+def fill(
+    known: Known | None = None,
+    described: dict[str, Any] | None = None,
+    *,
+    is_key: bool = False,
+    **told: Any,
+) -> dict[str, Any]:
     column = {"name": "corp", "source": "corp", "type": "text", "sensitivity": None}
-    return recommend({**column, "pii_types": [], **told}, known, is_key=is_key)
+    return recommend({**column, "pii_types": [], **told}, known, described, is_key=is_key)
 
 
 def test_the_sender_is_followed_first_and_then_earlier_answers() -> None:
@@ -176,3 +182,28 @@ def test_only_more_protection_is_chosen_beforehand() -> None:
     assert fill(sealed, is_key=True)["replacement"] is None
     amount = look(amounts(random.Random(3), 5000))
     assert fill(source="금액", seen=amount)["replacement"] is None
+
+
+def test_a_description_is_followed_but_never_lowers_protection() -> None:
+    told = {"label": "법인등록번호", "type": "numeric", "sensitivity": "L0", "unit": "원"}
+    numbers = look([f"{n}.5" for n in range(30)])
+    plain = fill(KNOWN, told, source="corp_no", seen=numbers)
+    assert (plain["label"], plain["type"], plain["unit"]) == ("법인등록번호", "numeric", "원")
+    # 앞서 정한 등급이 더 높으면 그것을 따르고, 값이 들어가지 않는 타입은 따르지 않는다.
+    assert (plain["sensitivity"], plain["from"]["sensitivity"]) == ("L1", "known")
+    assert fill(None, told, seen=look(["가"]))["type"] == "text"
+    # 조각에 적은 타입이 있으면 그것이 먼저다. 이름으로 번호인 것을 알면 숫자로 권하지 않는다.
+    assert fill(None, told, type="bigint")["type"] == "bigint"
+    counted = look(map(str, range(30)))
+    assert fill(None, {"label": "수량"}, seen=counted)["type"] == "bigint"
+    assert fill(None, {"label": "상품 코드"}, seen=counted)["type"] == "text"
+
+    keep = {"replacement": "keep", "reason": "회사의 번호입니다."}
+    sealed = Known("비고", "", None, "text", "L3", "inside", is_key=False)
+    assert fill(sealed, keep)["replacement"] == "inside"
+    assert fill(None, keep, source="주민등록번호")["replacement"] == "resident"
+    assert fill(None, keep, seen=look(["9001011234567"]))["replacement"] is None
+    masked = fill(None, {"replacement": "card", "type": "bigint"})
+    assert (masked["replacement"], masked["type"], masked["sensitivity"]) == ("card", "text", "L3")
+    assert fill(None, {"label": "여권번호"})["replacement"] == "passport"
+    assert fill(None, {"replacement": "card"}, is_key=True)["replacement"] is None
