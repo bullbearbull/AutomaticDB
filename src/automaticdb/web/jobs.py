@@ -52,7 +52,7 @@ def _read(result: dict[str, Any]) -> dict[str, Any]:
     reason = result.get("refused")
     if reason is not None:
         code, message, what_to_do, retry = REASONS[reason]
-        raise ApiError(code, message, where=None, what_to_do=what_to_do, retry=retry)
+        raise ApiError(code, message, where=result.get("where"), what_to_do=what_to_do, retry=retry)
     if result.get("failed"):
         raise ApiError(
             "internal_error",

@@ -33,6 +33,9 @@ Text = Annotated[str, Field(max_length=1000, pattern=NO_NUL), AfterValidator(_us
 Unit = Annotated[str, Field(max_length=30, pattern=NO_NUL), AfterValidator(_usable)]
 SystemId = Annotated[str, Field(pattern="^sk_[0-9a-f]{32}$")]
 
+#: 자료를 한 번에 이만큼까지 확정한다. 확정하지 않은 새 자료를 받는 수와 같다.
+MOST_TOGETHER = 200
+
 #: 이만큼부터는 개인정보다.
 PERSONAL = ("L2", "L3")
 
@@ -247,6 +250,25 @@ class FeedPlan(Strict):
             made = {c.name: c for c in self.new_table.columns}
             if self.add or self.new_table.name != self.table or set(places) != set(made):
                 raise bad_table("새 표의 이름이나 컬럼이 넣을 곳과 맞지 않습니다.")
+        return self
+
+
+class FeedChoice(Strict):
+    """자료 하나와, 그것을 어디에 어떻게 넣을지 정한 것."""
+
+    feed_id: Annotated[int, Field(ge=1, le=2**63 - 1)]
+    plan: FeedPlan
+
+
+class FeedChoices(Strict):
+    """함께 확정하는 자료들. 모두 되거나, 하나도 되지 않는다."""
+
+    feeds: Annotated[list[FeedChoice], Field(min_length=1, max_length=MOST_TOGETHER)]
+
+    @model_validator(mode="after")
+    def _matches(self) -> Self:
+        if len({one.feed_id for one in self.feeds}) != len(self.feeds):
+            raise bad_table("같은 자료가 두 번 있습니다.")
         return self
 
 

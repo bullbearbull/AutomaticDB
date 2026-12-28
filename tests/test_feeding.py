@@ -21,6 +21,8 @@ from tests.loading import Load
 
 KEYS = ("no", "corp")
 COLUMNS = ("no", "corp", "title")
+#: 지어낸 주민등록번호.
+NUMBER = "900101-1234567"
 _names = itertools.count(1)
 
 
@@ -219,6 +221,115 @@ def test_columns_of_several_pieces_are_asked_at_once(
     assert [c["name"] for c in office.feed(name)["proposal"]["columns"]] == ["no", "a", "b"]
 
 
+def test_new_datasets_are_confirmed_together_or_not_at_all(office: Office, name: str) -> None:
+    names = [f"{name}_{one}" for one in "abc"]
+    program = office.program(*names)
+    pieces = [Piece(one, COLUMNS, [("1", "A", "x")], KEYS) for one in names]
+    assert [a["reasons"] for a in program.send(*pieces)] == [["new_table"]] * 3
+    plans = {one: office.plan(one) for one in names}
+    first, last = plans[names[0]], plans[names[2]]
+
+    # 마지막 것이 안 되면 앞의 표도 만들지 않고, 어느 것 때문인지 알린다.
+    taken = {**last, "table": names[0], "new_table": {**last["new_table"], "name": names[0]}}
+    status, answer = office.settle(**{**plans, names[2]: taken})
+    assert (status, answer["error"]["where"]) == (409, "feeds[2]")
+    unread = {**last, "mode": "append", "group_by": ["no"]}
+    status, answer = office.settle(**{**plans, names[2]: unread})
+    assert (status, answer["error"]["where"]) == (400, "feeds[2].plan")
+    twice = {"feed_id": office.feed(names[0])["feed_id"], "plan": first}
+    assert office.server.call("/v1/feeds/confirm", {"feeds": [twice, twice]})[0] == 400
+    assert [office.server.call(f"/v1/tables/{one}")[0] for one in names] == [404] * 3
+    assert [office.feed(one)["table"] for one in names] == [None] * 3
+
+    status, answer = office.settle(**plans)
+    assert (status, len(answer["data"]["tables"])) == (200, 3)
+    assert [a["state"] for a in program.send(*pieces)] == ["loaded"] * 3
+
+
+def test_as_many_as_can_wait_are_confirmed_at_once(new_server: Callable[[], Server]) -> None:
+    office = Office(new_server())
+    names = [f"kind_{n}" for n in range(200)]
+    programs = [office.program(*names[start : start + 100]) for start in (0, 100)]
+    pieces = [Piece(one, COLUMNS, [("1", "A", "x")], KEYS, "replace") for one in names]
+    for program, some in zip(programs, (pieces[:100], pieces[100:]), strict=True):
+        assert [a["reasons"] for a in program.send(*some)] == [["new_table"]] * 100
+    shape = office.plan(names[0])
+    choices = [
+        {
+            "feed_id": feed["feed_id"],
+            "plan": {
+                **shape,
+                "table": feed["target"],
+                "new_table": {**shape["new_table"], "name": feed["target"]},
+            },
+        }
+        for feed in office.feeds()["feeds"]
+    ]
+    made = office.server.ask("/v1/feeds/confirm", {"feeds": choices})
+    assert len(set(made["tables"])) == 200
+    assert {feed["proposal"] is None for feed in office.feeds()["feeds"]} == {True}
+    assert programs[1].one(pieces[-1])["state"] == "loaded"
+
+
+def test_numbers_are_asked_together_with_the_first_shape(
+    office: Office, program: Program, name: str
+) -> None:
+    # 답에는 싣지 않고, 확정하는 화면에서만 묻는다.
+    first = Piece(name, COLUMNS, [("1", "A", "x"), ("2", "A", NUMBER)], KEYS)
+    answer = program.one(first)
+    assert (answer["reasons"], answer["columns"]) == (["new_table"], [])
+    assert office.feed(name)["proposal"]["numbers"] == ["title"]
+    # 뒤의 조각에서 나온 것과 함께 묻는다.
+    program.one(Piece(name, ("no", "corp", "memo"), [("3", "A", f"담당 {NUMBER}")], KEYS))
+    program.one(Piece(name, COLUMNS, [("4", "A", "x")], KEYS))
+    assert office.feed(name)["proposal"]["numbers"] == ["title", "memo"]
+    # 행이 틀렸으면 지금 알린다.
+    short = Piece(name, COLUMNS, [("5", "A")], KEYS)
+    assert program.one(short)["error"]["where"] == "rows"
+
+    plan = office.plan(name)
+    plan["columns"][3]["column"] = None
+    title, _ = plan["new_table"]["columns"][2:]
+    plan["new_table"]["columns"][2:] = [{**title, "replacement": "keep"}]
+    office.confirm(name, plan)
+    assert program.one(first)["state"] == "loaded"
+
+    # 답한 컬럼과 넣지 않기로 한 컬럼은 다시 묻지 않는다.
+    wide = ("no", "corp", "title", "memo", "note", "other")
+    rows = [("6", "A", NUMBER, NUMBER, NUMBER, "x")]
+    assert program.one(Piece(name, wide, rows, KEYS))["columns"] == ["note", "other"]
+    assert office.feed(name)["proposal"]["numbers"] == ["note"]
+
+
+def test_the_list_tells_how_far_each_dataset_has_come(
+    office: Office, program: Program, name: str
+) -> None:
+    run = f"{name}_run"
+    pieces = [
+        Piece(name, COLUMNS, [("1", "A", "x"), ("2", "A", "x")], KEYS, run_id=run),
+        Piece(name, COLUMNS, [("3", NUMBER, NUMBER)], KEYS, run_id=run, piece_no=2),
+    ]
+    program.one(pieces[0])
+    assert office.feed(name)["loaded_at"] is None
+    office.confirm(name)
+    assert office.feed(name)["loaded_at"] is None
+    assert [a["state"] for a in program.send(*pieces)] == ["loaded", "waiting"]
+    feed = office.feed(name)
+    assert feed["loaded_at"] > feed["confirmed_at"]
+    (found,) = [one for one in office.feeds()["runs"] if one["run_id"] == run]
+    assert found["feeds"] == [feed["feed_id"]]
+    assert found["bars"] == [[1, "loaded", 2], [2, "waiting", 1]]
+
+    # 답한 컬럼은 다시 묻지 않고, 모두 답하고 나면 다시 보내기만 기다린다.
+    change = {"action": "column.replacement", "table": name, "replacement": "keep"}
+    for left, column in ((["corp", "title"], "corp"), (["title"], "title"), ([], None)):
+        (one,) = [one for one in office.feeds()["waiting"] if one["run_id"] == run]
+        assert (one["numbers"], one["answered"]) == (left, not left)
+        if column:
+            office.server.ask("/v1/changes", {**change, "column": column})
+    assert program.one(pieces[1])["state"] == "loaded"
+
+
 def test_a_missing_key_waits(office: Office, program: Program, name: str) -> None:
     office.start(program, Piece(name, COLUMNS, [("1", "A", "x")], KEYS))
     piece = Piece(name, ("no", "title"), [("2", "x")], ("no",))
@@ -272,7 +383,6 @@ def test_pieces_can_go_into_a_table_made_from_a_file(
             {"name": "title", "column": "title"},
         ],
     }
-    feed_id = office.feed(name)["feed_id"]
     for bad, code in (
         ({**plan, "columns": plan["columns"][:1]}, "conflict"),
         ({**plan, "mode": "replace"}, "invalid_request"),
@@ -282,7 +392,7 @@ def test_pieces_can_go_into_a_table_made_from_a_file(
             "column_not_available",
         ),
     ):
-        _, answer = office.server.call(f"/v1/feeds/{feed_id}/confirm", bad)
+        _, answer = office.settle(**{name: bad})
         assert answer["error"]["code"] == code, answer
     office.confirm(name, plan)
     # 파일을 넣기 전에 수집한 것은 파일의 행을 덮지 않는다.
@@ -300,10 +410,7 @@ def test_a_table_without_keys_cannot_be_overwritten_by_row(
     office: Office, program: Program, name: str
 ) -> None:
     program.one(Piece(name, ("a",), [("1",)]))
-    plan = office.plan(name)
-    status, answer = office.server.call(
-        f"/v1/feeds/{office.feed(name)['feed_id']}/confirm", {**plan, "mode": "upsert"}
-    )
+    status, answer = office.settle(**{name: office.plan(name, mode="upsert")})
     assert (status, answer["error"]["code"]) == (409, "conflict")
     assert office.server.call(f"/v1/tables/{name}")[0] == 404
 

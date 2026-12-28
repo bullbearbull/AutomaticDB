@@ -14,13 +14,13 @@ from pydantic import Field
 
 from automaticdb.access import limits
 from automaticdb.access.change import NO_NUL, Strict
-from automaticdb.access.job import ConfirmFeed
+from automaticdb.access.job import ConfirmFeeds
 from automaticdb.access.permission import DATA_LOAD, SCHEMA_APPROVE
-from automaticdb.loading.plan import FeedPlan
+from automaticdb.loading.plan import FeedChoices
 from automaticdb.web.caller import LoggedIn, Person
 from automaticdb.web.envelope import ApiError, success
 from automaticdb.web.jobs import hand_over
-from automaticdb.web.pieces import Stop
+from automaticdb.web.pieces import ANSWERED, UNANSWERED, Stop
 from automaticdb.web.services import services
 from automaticdb.web.staging import conflict, hold_run, take_back
 
@@ -71,7 +71,10 @@ async def list_feeds(request: Request, person: LoggedIn) -> JSONResponse:
             SELECT f.feed_id, f.service, f.dataset, f.target, a.name AS by, f.created_at,
                    t.name AS table, t.label AS table_label, t.hidden_at IS NOT NULL AS table_hidden,
                    f.mode, f.group_by, f.renewed, f.sent, f.confirmed_at,
-                   f.proposal, f.proposed_at,
+                   f.proposal, f.proposed_at, last.loaded_at,
+                   -- 줄 수는 PostgreSQL이 어림해 둔 것이다. 세지 않은 표는 빈 값으로 준다.
+                   (SELECT nullif(c.reltuples, -1)::bigint FROM pg_class c
+                    WHERE c.oid = to_regclass('business.' || t.name)) AS approx_rows,
                    (SELECT coalesce(jsonb_object_agg(one.key, e.name), '{}')
                     FROM jsonb_each_text(f.columns) one
                     LEFT JOIN catalog.column_entry e
@@ -83,17 +86,24 @@ async def list_feeds(request: Request, person: LoggedIn) -> JSONResponse:
                     WHERE e.hidden_at IS NOT NULL) AS hidden
             FROM load.feed f JOIN access.account a USING (account_id)
             LEFT JOIN catalog.table_entry t USING (table_id)
+            LEFT JOIN LATERAL (
+                SELECT max(b.loaded_at) AS loaded_at FROM load.batch b
+                WHERE b.table_id = f.table_id AND b.feed_id = f.feed_id AND b.status = 'loaded'
+            ) last ON true
             -- 물을 것이 있는 자료를 앞에 둔다.
             ORDER BY f.proposal IS NULL, f.service, f.dataset, f.target
             """
         )
         feeds = [_plain(row) for row in await cursor.fetchall()]
         await cursor.execute(
-            """
-            SELECT batch_id, feed_id, service, source_name AS dataset, run_id, piece_no, slice,
-                   collected_at, created_at, report, accepted IS NOT NULL AS accepted
-            FROM load.batch WHERE status = 'waiting' AND feed_id IS NOT NULL
-            ORDER BY batch_id DESC LIMIT %s
+            f"""
+            SELECT b.batch_id, b.feed_id, b.service, b.source_name AS dataset, b.run_id,
+                   b.piece_no, b.slice, b.collected_at, b.created_at, b.report,
+                   b.accepted IS NOT NULL AS accepted, {ANSWERED} AS answered,
+                   {UNANSWERED} AS numbers
+            FROM load.batch b JOIN load.feed f USING (feed_id)
+            WHERE b.status = 'waiting'
+            ORDER BY b.batch_id DESC LIMIT %s
             """,
             [_LISTED],
         )
@@ -116,7 +126,11 @@ async def list_feeds(request: Request, person: LoggedIn) -> JSONResponse:
                    sum((report ->> 'left_out')::bigint) FILTER (WHERE status = 'loaded')::bigint
                        AS left_out,
                    jsonb_agg(DISTINCT report -> 'missing_columns')
-                       FILTER (WHERE status = 'loaded') AS missing
+                       FILTER (WHERE status = 'loaded') AS missing,
+                   array_agg(DISTINCT feed_id) AS feeds,
+                   -- 조각마다의 번호, 상태, 행의 수.
+                   jsonb_agg(jsonb_build_array(piece_no, status, report -> 'row_count')
+                             ORDER BY piece_no) AS bars
             FROM (SELECT * FROM load.batch WHERE feed_id IS NOT NULL AND status <> 'open'
                   ORDER BY batch_id DESC LIMIT %s) b
             GROUP BY service, run_id ORDER BY max(batch_id) DESC LIMIT %s
@@ -127,16 +141,16 @@ async def list_feeds(request: Request, person: LoggedIn) -> JSONResponse:
     return success(request.state.request_id, {"feeds": feeds, "waiting": waiting, "runs": runs})
 
 
-@router.post("/{feed_id}/confirm", summary="자료를 넣을 표와 컬럼을 확정한다")
-async def confirm(request: Request, person: LoggedIn, feed_id: Id, body: FeedPlan) -> JSONResponse:
+@router.post(
+    "/confirm",
+    summary="자료들을 넣을 표와 컬럼을 확정한다. 하나라도 안 되면 모두 하지 않는다",
+)
+async def confirm(request: Request, person: LoggedIn, body: FeedChoices) -> JSONResponse:
     person.require(DATA_LOAD)
     person.require(SCHEMA_APPROVE)
-    made = await hand_over(
-        services(request).state,
-        ConfirmFeed(account_id=person.account_id, feed_id=feed_id, plan=body),
-        limits.SCHEMA_WAIT,
-    )
-    return success(request.state.request_id, {"feed_id": feed_id, **made})
+    job = ConfirmFeeds(account_id=person.account_id, choices=body)
+    made = await hand_over(services(request).state, job, limits.SCHEMA_WAIT)
+    return success(request.state.request_id, made)
 
 
 @router.post("/{feed_id}/dismiss", summary="물어 둔 것을 치운다. 다시 오면 다시 묻는다")

@@ -17,7 +17,7 @@ from automaticdb.access.job import (
     BeginRegistration,
     ChangeSchema,
     ConfirmChange,
-    ConfirmFeed,
+    ConfirmFeeds,
     CreateTable,
     FinishRegistration,
     Job,
@@ -96,7 +96,7 @@ def _answer(
     except ValidationError:
         return {"refused": "not_readable"}
     except Refusal as refusal:
-        return {"refused": refusal.reason}
+        return {"refused": refusal.reason, "where": refusal.where}
 
 
 def _run(conn: psycopg.Connection, site: Site, keys: Path, job: Job) -> dict[str, Any]:
@@ -110,8 +110,8 @@ def _run(conn: psycopg.Connection, site: Site, keys: Path, job: Job) -> dict[str
         return schema.create(conn, job)
     if isinstance(job, ChangeSchema):
         return schema.change(conn, job)
-    if isinstance(job, ConfirmFeed):
-        return schema.confirm_feed(conn, job)
+    if isinstance(job, ConfirmFeeds):
+        return schema.confirm_feeds(conn, job)
     return change.propose(conn, site, job)
 
 

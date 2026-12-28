@@ -18,7 +18,13 @@ from psycopg.types.json import Jsonb
 
 from automaticdb.loading.announcement import AnnouncedTable, Announcement
 from automaticdb.loading.csv_file import MOST_COLUMNS
-from automaticdb.loading.lines import NumbersSeen, Rows, UnreadableLines, prepare_lines
+from automaticdb.loading.lines import (
+    NumbersSeen,
+    Rows,
+    UnreadableLines,
+    find_numbers,
+    prepare_lines,
+)
 from automaticdb.loading.plan import Mode
 from automaticdb.loading.rows import Target
 from automaticdb.web.caller import Token, out_of_scope
@@ -304,32 +310,33 @@ async def _known(
     return await answer_for(conn, sender, before)
 
 
+#: 번호의 모양이 나왔고, 어떻게 할지 아직 답하지 않은 컬럼. `b`는 조각이고 `f`는 그 자료다.
+UNANSWERED = """
+    ARRAY(SELECT one.key FROM jsonb_each_text(f.columns) one
+          JOIN catalog.column_entry e ON e.column_id = one.value::bigint
+          WHERE b.report -> 'stops' ? 'numbers_found' AND b.report -> 'columns' ? one.key
+            AND e.replacement IS NULL AND e.hidden_at IS NULL
+          ORDER BY e.position)
+"""
+
+#: 멈춘 까닭에 사람이 답해, 다시 보내면 이어서 검사하는가.
+ANSWERED = f"""
+    (b.accepted IS NOT NULL
+     -- 넣을 곳을 다시 정했다. 앞의 결과는 이제 맞지 않는다.
+     OR (b.report ? 'confirmed_at'
+         AND (b.report ->> 'confirmed_at')::timestamptz IS DISTINCT FROM f.confirmed_at)
+     OR (b.report -> 'stops' = '["numbers_found"]' AND cardinality({UNANSWERED}) = 0))
+"""
+
+
 async def _answered(conn: psycopg.AsyncConnection, before: dict[str, Any]) -> bool:
-    """멈춘 까닭에 사람이 답했는가."""
-    if before["accepted"] is not None:
-        return True
-    report = before["report"]
-    if "confirmed_at" in report:
-        cursor = await conn.execute(
-            "SELECT confirmed_at FROM load.feed WHERE feed_id = %s", [before["feed_id"]]
-        )
-        row = await cursor.fetchone()
-        if row and _as_text(row[0]) != report["confirmed_at"]:
-            # 넣을 곳을 다시 정했다. 앞의 결과는 이제 맞지 않는다.
-            return True
-    if report["stops"] != ["numbers_found"]:
-        return False
     cursor = await conn.execute(
-        """
-        SELECT 1 FROM load.feed f, jsonb_each_text(f.columns) one
-        JOIN catalog.column_entry e ON e.column_id = one.value::bigint
-        WHERE f.feed_id = %s AND one.key = ANY (%s)
-          AND e.replacement IS NULL AND e.hidden_at IS NULL
-        LIMIT 1
-        """,
-        [before["feed_id"], report["columns"]],
+        f"SELECT {ANSWERED} FROM load.batch b JOIN load.feed f USING (feed_id)"
+        " WHERE b.batch_id = %s",
+        [before["batch_id"]],
     )
-    return await cursor.fetchone() is None
+    row = await cursor.fetchone()
+    return bool(row and row[0])
 
 
 async def _find_feed(conn: psycopg.AsyncConnection, told: Announcement) -> _Feed | None:
@@ -467,6 +474,7 @@ async def _ask(
     told: Announcement,
     fit: _Fit,
     before: dict[str, Any] | None,
+    numbers: Sequence[str] = (),
 ) -> dict[str, Any]:
     """받은 모양을 화면에 올린다. 행은 저장하지 않는다."""
     cursor = await conn.execute(
@@ -474,12 +482,16 @@ async def _ask(
     )
     row = await cursor.fetchone()
     shown = row[0] if row else None
+    columns = _merge(shown["columns"] if shown else [], told.table)
+    # 앞선 판이 물어 둔 것에는 없다.
+    found = {*numbers, *(shown.get("numbers", []) if shown else [])}
     wanted = {
         "reasons": fit.reasons,
         "missing": [name for name in fit.columns if name in feed.columns],
         "mode": told.table.mode,
         "keys": list(told.table.keys),
-        "columns": _merge(shown["columns"] if shown else [], told.table),
+        "columns": columns,
+        "numbers": [column["name"] for column in columns if column["name"] in found],
     }
     if wanted != shown:
         await conn.execute(
@@ -587,7 +599,9 @@ async def _work(
     table = await read_table(conn, feed.table) if feed.table else None
     fit = _fit(feed, table, told.table)
     if table is None or fit.reasons:
-        return await _ask(conn, feed, told, fit, before)
+        # 넣지 못해도 행은 왔다. 번호를 어떻게 할지도 함께 물어, 확정한 뒤에 또 멈추지 않게 한다.
+        numbers = await _look_for_numbers(rows, told, feed, fit)
+        return await _ask(conn, feed, told, fit, before, numbers)
     if feed.proposal is not None and "new_columns" not in feed.proposal["reasons"]:
         # 물었던 것이 저절로 풀렸다.
         await conn.execute(
@@ -636,6 +650,24 @@ async def _work(
         ],
     )
     return await _settle(conn, told, batch_id, "loaded", report)
+
+
+async def _look_for_numbers(rows: Rows, told: Announcement, feed: _Feed, fit: _Fit) -> list[str]:
+    """사람이 답하지 않은 컬럼 가운데, 신분 번호의 모양이 든 것."""
+    # 표가 있으면, 답한 컬럼과 넣지 않기로 한 컬럼과 숨긴 컬럼은 묻지 않는다.
+    settled = set(feed.columns) if fit.targets else set()
+    settled -= {target.title for target in fit.targets if target.replacement is None}
+    asked = {
+        index: column.target_column
+        for index, column in enumerate(told.table.columns)
+        if column.target_column not in settled
+    }
+    try:
+        numbers = await asyncio.to_thread(find_numbers, rows, len(told.table.columns), asked)
+    except UnreadableLines as error:
+        raise unreadable_rows(error) from error
+    _verify(rows, told)
+    return numbers
 
 
 async def _read_all(rows: Rows, told: Announcement) -> None:

@@ -152,7 +152,7 @@ legend { padding: 0 var(--s2) 0 0; font-weight: 500; font-size: var(--size-cell)
 fieldset label { display: block; padding: 3px 0; }
 /* 프로그램이 고른 값. 글 속에서 바로 바꾼다 */
 .given { display: inline; width: auto; min-height: 0; padding: 1px 2px; border: 0; border-radius: 0; font: inherit; font-weight: 500; line-height: 1.4; color: inherit; cursor: pointer; field-sizing: content; appearance: none; background: linear-gradient(var(--tone), var(--tone)) 0 100% / 100% 42% no-repeat; transition: background-size var(--quick); }
-select.given { width: auto; min-height: 0; padding: 1px 2px; border: 0; }
+:is(select, input:not([type='checkbox'])).given { display: inline; width: auto; max-width: 100%; min-height: 0; padding: 1px 2px; border: 0; }
 .given:hover, .given:focus-visible { background: linear-gradient(var(--tone), var(--tone)) 0 100% / 100% 100% no-repeat; }
 .tale { font-size: 1.0625rem; line-height: 2; max-width: 40em; }
 
@@ -197,22 +197,27 @@ mark { background: var(--caution); color: inherit; padding: 0 3px; }     /* 잠�
 /* 빨간 글자는 색면 위에서 흐려지므로 먹색으로 쓴다 */
 .turn-band .field > .wrong { color: var(--ink); }
 .turn-band select:not(.given) { background-color: var(--paper); }
-.turn-band .given { background: linear-gradient(var(--paper), var(--paper)) 0 100% / 100% 42% no-repeat; }
-.turn-band .given:is(:hover, :focus-visible) { background-size: 100% 100%; }
+.turn-band :is(button, select, input:not([type='checkbox'])).given { background: linear-gradient(var(--paper), var(--paper)) 0 100% / 100% 42% no-repeat; }
+.turn-band :is(button, select, input:not([type='checkbox'])).given:is(:hover, :focus-visible) { background-size: 100% 100%; }
 .turn-band :is(button, .button):not(.main, .link, .given) { background: transparent; }
 .turn-band :is(button, .button):not(.main, .link, .given):hover { background: color-mix(in srgb, var(--ink) 10%, transparent); }
 .turn-band th { background: transparent; }
 .turn-list { list-style: none; margin: var(--s4) 0 0; padding: 0; }
 .turn-list > li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--s1) var(--s6); align-items: center; padding: var(--s3) 0; border-top: 1px solid var(--rule); }
 .turn-list p { margin: 0; }
+.turn-list .actions { margin: 0; }
+/* 자료마다의 묶음 */
+.each { border-top: 1px solid var(--rule); padding: var(--s4) 0; }
+.each .tale { margin-top: var(--s2); }
 
 /* ---- 오래 걸리는 일: 막대 하나가 조각 하나, 높이가 그 조각의 행 수 ---- */
-.run { margin: 0 0 var(--s6); }
+.run { margin: var(--s8) 0 var(--s6); }
 .run-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s1) var(--s4); }
 .run-head h2 { margin: 0; }
 .run-head > :last-child:not(:first-child) { margin-left: auto; }
+.state + .link { margin-left: var(--s3); }
 .strokes { display: flex; align-items: center; gap: 0; height: 56px; margin: var(--s2) 0; }
-.strokes i { flex: 1 1 0; display: flex; justify-content: center; align-items: center; height: 100%; }
+.strokes i { flex: 1 1 0; max-width: 28px; display: flex; justify-content: center; align-items: center; height: 100%; }
 .strokes i::before { content: ''; width: min(3px, 60%); height: var(--h, 40%); min-height: 6px; background: color-mix(in srgb, var(--ink) 48%, var(--paper)); }
 .strokes .in::before { background: var(--ink); }
 .strokes .now::before { background: var(--ink); width: min(6px, 100%); height: 100%; }
@@ -285,7 +290,7 @@ p select { width: auto; }
   .turn-list > li { grid-template-columns: minmax(0, 1fr); }
   .turn-list button { justify-self: start; }
   input, select, textarea { font-size: 16px !important; } /* iOS가 화면을 확대하지 않게 */
-  select.given { font-size: inherit !important; }
+  :is(select, input).given { font-size: inherit !important; }
 }
 @media (pointer: coarse) {
   button:not(.link), .button, input:not([type='checkbox'], [type='radio']), select:not(.given) { min-height: 44px; }

@@ -16,7 +16,7 @@ from psycopg import sql
 from psycopg.types.json import Jsonb
 
 from automaticdb.access.change import HideOrDrop
-from automaticdb.access.job import ChangeSchema, ConfirmFeed, CreateTable
+from automaticdb.access.job import ChangeSchema, ConfirmFeeds, CreateTable
 from automaticdb.access.permission import SCHEMA_APPROVE
 from automaticdb.keeper.database import Refusal, fetch_one, require, writer
 from automaticdb.loading.grouping import group_hash
@@ -83,10 +83,16 @@ def create(conn: psycopg.Connection, job: CreateTable) -> dict[str, Any]:
 
 @contextlib.contextmanager
 def _whole(schema: psycopg.Connection) -> Iterator[None]:
-    """한 트랜잭션으로 하고, 이름이 겹치거나 잠그지 못한 것은 까닭으로 바꾼다."""
+    """한 트랜잭션으로 한다."""
+    with _explained(), schema.transaction():
+        yield
+
+
+@contextlib.contextmanager
+def _explained() -> Iterator[None]:
+    """이름이 겹치거나 잠그지 못한 것은 까닭으로 바꾼다."""
     try:
-        with schema.transaction():
-            yield
+        yield
     except psycopg.errors.LockNotAvailable as error:
         raise Refusal("table_busy") from error
     except psycopg.errors.DuplicateTable as error:
@@ -550,75 +556,86 @@ def _relate(
     return {"to_column": key, "orphans": row[0] if row else 0}
 
 
-def confirm_feed(conn: psycopg.Connection, job: ConfirmFeed) -> dict[str, Any]:
-    """프로그램이 보내는 자료를 넣을 표를 만들거나 고르고, 컬럼의 짝을 적는다."""
+def confirm_feeds(conn: psycopg.Connection, job: ConfirmFeeds) -> dict[str, Any]:
+    """프로그램이 보내는 자료들을 어디에 넣을지 적는다. 하나라도 안 되면 모두 하지 않는다."""
     require(conn, job.account_id, SCHEMA_APPROVE)
-    plan = job.plan
+    tables = []
     with writer(conn) as schema, _whole(schema):
-        feed = schema.execute(
-            # 넣는 중인 조각이 이 행을 가리키고 있어도 된다.
-            "SELECT service, dataset, table_id, columns, coalesce(proposal, sent) ->> 'mode',"
-            " renewed"
-            " FROM load.feed WHERE feed_id = %s FOR NO KEY UPDATE",
-            [job.feed_id],
-        ).fetchone()
-        if feed is None:
-            raise Refusal("no_such_feed")
-        if plan.new_table is not None:
-            table_id = _create(schema, plan.new_table)
-        else:
+        for index, one in enumerate(job.choices.feeds):
+            try:
+                with _explained():
+                    tables.append(_confirm_feed(schema, job.account_id, one.feed_id, one.plan))
+            except Refusal as refusal:
+                raise Refusal(refusal.reason, f"feeds[{index}]") from refusal
+    return {"tables": tables}
+
+
+def _confirm_feed(schema: psycopg.Connection, account_id: int, feed_id: int, plan: FeedPlan) -> int:
+    """자료 하나를 넣을 표를 만들거나 고르고, 컬럼의 짝을 적는다."""
+    feed = schema.execute(
+        # 넣는 중인 조각이 이 행을 가리키고 있어도 된다.
+        "SELECT service, dataset, table_id, columns, coalesce(proposal, sent) ->> 'mode',"
+        " renewed"
+        " FROM load.feed WHERE feed_id = %s FOR NO KEY UPDATE",
+        [feed_id],
+    ).fetchone()
+    if feed is None:
+        raise Refusal("no_such_feed")
+    if plan.new_table is not None:
+        table_id = _create(schema, plan.new_table)
+    else:
+        table = _Table(schema, plan.table)
+        for new in plan.add:
+            _add_column(schema, table, new)
+        table_id = table.table_id
+    columns = _match_columns(schema, table_id, plan)
+    renewed = list(plan.renewed)
+    if feed[2] == table_id:
+        hidden = _keep_hidden(schema, feed[3], columns)
+        columns |= hidden
+        if plan.mode == "replace":
+            renewed += [name for name in feed[5] if name in hidden]
+    if plan.mode == "replace" and feed[4] != "replace":
+        raise Refusal("replace_not_sent")
+    # 뒤에서 거절되면 번호의 답도 남지 않는다. 묶음을 가르는 컬럼을 가렸는지는 그다음에 본다.
+    for one in plan.columns:
+        if one.column is not None and one.replacement is not None:
             table = _Table(schema, plan.table)
-            for new in plan.add:
-                _add_column(schema, table, new)
-            table_id = table.table_id
-        columns = _match_columns(schema, table_id, plan)
-        renewed = list(plan.renewed)
-        if feed[2] == table_id:
-            hidden = _keep_hidden(schema, feed[3], columns)
-            columns |= hidden
-            if plan.mode == "replace":
-                renewed += [name for name in feed[5] if name in hidden]
-        if plan.mode == "replace" and feed[4] != "replace":
-            raise Refusal("replace_not_sent")
-        # 뒤에서 거절되면 번호의 답도 남지 않는다. 묶음을 가르는 컬럼을 가렸는지는 그다음에 본다.
-        for one in plan.columns:
-            if one.column is not None and one.replacement is not None:
-                table = _Table(schema, plan.table)
-                was = _set_replacement(schema, table, table.column(one.column), one.replacement)
-                change = {"column": one.column, "replacement": one.replacement} | was
-                _note(schema, job.account_id, plan.table, "column.replacement", change)
-        _settle_groups(schema, job.feed_id, table_id, plan)
-        if feed[2] is not None and feed[2] != table_id:
-            _drop_group_index(schema, feed[2])
-        schema.execute(
-            "UPDATE load.feed SET table_id = %s, mode = %s, group_by = %s, renewed = %s,"
-            " columns = %s,"
-            " sent = CASE WHEN proposal IS NULL THEN sent ELSE jsonb_build_object("
-            "'mode', proposal -> 'mode', 'keys', proposal -> 'keys') END,"
-            " proposal = NULL, proposed_at = NULL, confirmed_by = %s, confirmed_at = now()"
-            " WHERE feed_id = %s",
-            [
-                table_id,
-                plan.mode,
-                list(plan.group_by),
-                renewed,
-                Jsonb(columns),
-                job.account_id,
-                job.feed_id,
-            ],
-        )
-        detail = {
-            "service": feed[0],
-            "dataset": feed[1],
-            "mode": plan.mode,
-            "group_by": list(plan.group_by),
-            "renewed": renewed,
-            "new_table": plan.new_table is not None,
-            "added": [c.name for c in plan.add],
-            "columns": {c.name: c.column for c in plan.columns},
-        }
-        _note(schema, job.account_id, plan.table, "feed.confirm", detail)
-    return {"table_id": table_id}
+            was = _set_replacement(schema, table, table.column(one.column), one.replacement)
+            change = {"column": one.column, "replacement": one.replacement} | was
+            _note(schema, account_id, plan.table, "column.replacement", change)
+    _settle_groups(schema, feed_id, table_id, plan)
+    if feed[2] is not None and feed[2] != table_id:
+        _drop_group_index(schema, feed[2])
+    schema.execute(
+        "UPDATE load.feed SET table_id = %s, mode = %s, group_by = %s, renewed = %s,"
+        " columns = %s,"
+        " sent = CASE WHEN proposal IS NULL THEN sent ELSE jsonb_build_object("
+        "'mode', proposal -> 'mode', 'keys', proposal -> 'keys') END,"
+        " proposal = NULL, proposed_at = NULL, confirmed_by = %s, confirmed_at = now()"
+        " WHERE feed_id = %s",
+        [
+            table_id,
+            plan.mode,
+            list(plan.group_by),
+            renewed,
+            Jsonb(columns),
+            account_id,
+            feed_id,
+        ],
+    )
+    detail = {
+        "service": feed[0],
+        "dataset": feed[1],
+        "mode": plan.mode,
+        "group_by": list(plan.group_by),
+        "renewed": renewed,
+        "new_table": plan.new_table is not None,
+        "added": [c.name for c in plan.add],
+        "columns": {c.name: c.column for c in plan.columns},
+    }
+    _note(schema, account_id, plan.table, "feed.confirm", detail)
+    return int(table_id)
 
 
 def _match_columns(

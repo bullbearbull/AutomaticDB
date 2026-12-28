@@ -171,7 +171,9 @@ def prepare_lines(
             try:
                 row = prepare(rows.count, cells, targets, seal)
             except NumbersFound as found:
-                raise NumbersSeen(_with_numbers(rows, cells, width, targets)) from found
+                # 이 행부터 끝까지 보고 한 번에 다 묻는다.
+                asked = {t.index: t.title for t in targets if t.replacement is None}
+                raise NumbersSeen(find_numbers(rows, width, asked, cells)) from found
             yield row
 
     ready = staged()
@@ -179,19 +181,18 @@ def prepare_lines(
         yield chunk
 
 
-def _with_numbers(
-    rows: Rows, first: list[str | None], width: int, targets: list[Target]
+def find_numbers(
+    rows: Rows, width: int, names: dict[int, str], first: list[str | None] | None = None
 ) -> list[str]:
-    """이 행부터 끝까지 보아, 신분 번호의 모양이 든 컬럼을 모두 찾는다. 한 번에 다 묻기 위해서다."""
-    left = [target for target in targets if target.replacement is None]
-    found = set()
+    """신분 번호의 모양이 든 컬럼의 이름. `names`에 적은 칸만 보고, 행은 끝까지 읽는다."""
+    left = dict(names)
 
     def look(cells: list[str | None]) -> None:
-        for target in [t for t in left if numbers.look(cells[t.index] or "")]:
-            left.remove(target)
-            found.add(target.title)
+        for index in [i for i in left if numbers.look(cells[i] or "")]:
+            del left[index]
 
-    look(first)
+    if first is not None:
+        look(first)
     for line in rows:
         look(_read_row(line, rows.count, width))
-    return [target.title for target in targets if target.title in found]
+    return [name for index, name in names.items() if index not in left]
