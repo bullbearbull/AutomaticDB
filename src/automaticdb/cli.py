@@ -35,6 +35,7 @@ def main(arguments: list[str] | None = None) -> int:
             "status": _status,
             "sample": _sample,
             "setup-code": _setup_code,
+            "change-devices": _change_devices,
             "number-key": _number_key,
             "setup-accounts": _setup_accounts,
         }[options.command]
@@ -77,6 +78,14 @@ def _parser() -> argparse.ArgumentParser:
         "--allow-synced",
         action="store_true",
         help="동기화되는 패스키를 막아 두었어도 받는다. --recover와 함께 적는다",
+    )
+    devices = commands.add_parser(
+        "change-devices",
+        parents=[home],
+        help="되돌리기 어려운 변경에 필요한 기기의 수를 보여 주거나 낮춘다",
+    )
+    devices.add_argument(
+        "devices", type=int, nargs="?", help="낮출 수. 적지 않으면 지금 값을 보여 준다"
     )
     key = commands.add_parser(
         "number-key", parents=[home], help="가린 번호를 여는 열쇠를 보여 준다. 따로 적어 둔다"
@@ -187,6 +196,17 @@ def _setup_code(options: argparse.Namespace) -> int:
     if ended == 0:
         print(f"이 PC의 브라우저에서 http://localhost:{record['port']} 을 열고 코드를 넣으세요.")
     return ended
+
+
+def _change_devices(options: argparse.Namespace) -> int:
+    from automaticdb.keeper import change_devices
+    from automaticdb.layout import find_layout
+    from automaticdb.supervisor import run_as, running
+
+    layout = find_layout(options.home)
+    if running(layout) is None:
+        raise SetupError("돌고 있지 않습니다. `automaticdb start`로 먼저 켜세요.")
+    return run_as(layout.keeper_account, change_devices.command(layout, options.devices))
 
 
 def _number_key(options: argparse.Namespace) -> int:

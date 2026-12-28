@@ -269,7 +269,7 @@ function showSetup(someone) {
     const asked = (await call("/v1/registrations", wanted)).data;
     const credential = await register(asked.options);
     remember(await call(`/v1/registrations/${asked.registration_id}`, { credential }));
-    await open();
+    await open(true);
   });
   show(
     make(
@@ -326,17 +326,18 @@ function frame(current, ...children) {
   );
 }
 
-async function open() {
+// 방금 등록했거나 기기가 모자라면 기기 화면부터 연다.
+async function open(registered = false) {
   const answer = await call("/v1/session");
   person = answer.data;
   who.textContent = person.name;
   logoutButton.hidden = false;
-  if (answer.notes.some((note) => note.code === "one_device")) await showDevices();
+  if (registered || answer.notes.some((note) => note.code === "more_devices_needed")) await showDevices();
   else await showTables();
 }
 
 async function showDevices() {
-  const { devices } = (await call("/v1/admin/devices")).data;
+  const { devices, devices_for_change: needed } = (await call("/v1/admin/devices")).data;
   const label = make("input", { required: true, maxLength: 60, placeholder: "예: 보안 키" });
   const add = action(async () => {
     const asked = await change({ action: "device.add", label: label.value });
@@ -361,10 +362,11 @@ async function showDevices() {
       ? make(
           "p",
           { className: "notice" },
-          "쓸 수 있는 기기가 하나뿐입니다. 잃어버려도 들어올 수 있도록 하나 더 등록하세요. " +
-            "토큰 발급과 설정 변경은 둘 이상일 때 할 수 있습니다.",
+          "쓸 수 있는 기기가 하나뿐입니다. 잃어버려도 들어올 수 있도록 하나 더 등록하기를 권합니다. " +
+            "하나뿐인 기기를 잃으면 서버 PC에서 automaticdb setup-code --recover 로 되살려야 합니다.",
         )
       : null,
+    usable < needed ? make("p", { className: "notice" }, tooFewDevices(usable, needed)) : null,
     grid(
       ["이름", "종류", "등록한 때", "마지막으로 쓴 때", "상태", ""],
       devices.map((device) => [
@@ -388,6 +390,13 @@ async function showDevices() {
       field("새 기기의 이름", label),
       make("button", { type: "submit", className: "main" }, "더하기"),
     ),
+  );
+}
+
+function tooFewDevices(usable, needed) {
+  return (
+    `기기 지우기, 토큰 발급, 표 숨기기와 지우기, 설정 변경은 쓸 수 있는 기기가 ${needed}개 이상일 때 할 수 있습니다. ` +
+    `지금은 ${usable}개입니다. 기기를 더 등록하거나, 서버 PC에서 automaticdb change-devices 1 을 실행해 낮추세요.`
   );
 }
 
@@ -529,7 +538,8 @@ async function showTokens(issued = null) {
 }
 
 async function showSettings() {
-  const policy = (await call("/v1/admin/settings")).data.login_policy;
+  const { login_policy: policy, usable_devices: usable, lasting_devices: lasting } = (await call("/v1/admin/settings")).data;
+  const needed = policy.devices_for_change;
   const allowed = policy.synced_devices === "allowed";
   const turn = action(async () => {
     await change({ action: "login_policy.set", synced_devices: allowed ? "restricted" : "allowed" });
@@ -539,6 +549,7 @@ async function showSettings() {
   frame(
     showSettings,
     make("h1", {}, "설정"),
+    ...changeDevices(needed, usable, lasting),
     make("h2", {}, "여러 기기로 동기화되는 패스키"),
     make("p", {}, allowed ? "지금은 받습니다." : `${when(policy.changed_at)}부터 새로 받지 않습니다.`),
     make(
@@ -546,10 +557,56 @@ async function showSettings() {
       { className: "quiet" },
       "iCloud 키체인이나 구글 계정에 저장되는 패스키입니다. 편하지만 그 계정이 새면 함께 샙니다. " +
         "막으면 이미 등록한 것은 14일 동안만 더 쓸 수 있습니다. " +
-        "막으려면 동기화되지 않는 기기(보안 키 등)가 둘 이상 있어야 합니다.",
+        `막으려면 동기화되지 않는 기기(보안 키 등)가 ${needed}개 이상 있어야 합니다.`,
     ),
     make("button", { type: "button", onclick: turn }, allowed ? "막기" : "다시 받기"),
   );
+}
+
+// 변경에 필요한 기기의 수. 지금 가진 것보다 많은 수로는 올리지 못한다.
+function changeDevices(needed, usable, lasting) {
+  const most = Math.max(2, needed, lasting);
+  const numbers = Array.from({ length: most }, (_, i) => i + 1);
+  const count = choice(numbers.map((n) => [n, `${n}개${n === 1 ? " (처음 값)" : ""}`]), needed);
+  for (const option of count.options) {
+    if (Number(option.value) > Math.max(needed, lasting)) {
+      option.disabled = true;
+      option.textContent += " (기기를 더 등록한 뒤에)";
+    }
+  }
+  const meaning = make("p");
+  const save = button("바꾸기", async () => {
+    await change({ action: "change_devices.set", devices: Number(count.value) });
+    await showSettings();
+    tell("바꿨습니다.");
+  });
+  const settle = () => {
+    const one = count.value === "1";
+    meaning.className = one && needed > 1 ? "notice" : "quiet";
+    meaning.textContent = one
+      ? "1개이면 기기 하나로 토큰 발급, 표 숨기기와 지우기, 설정 변경이 모두 됩니다. " +
+        "하나뿐인 기기를 잃으면 서버 PC에서 automaticdb setup-code --recover 로 되살려야 하고, " +
+        "그때까지는 들어와서 토큰을 멈출 수도 없습니다."
+      : `등록한 기기가 ${count.value}개보다 적은 사람은 토큰 발급, 표 숨기기와 지우기, 설정 변경을 하지 못합니다. ` +
+        "하나를 잃어도 다른 기기로 들어와 토큰을 멈추고 잃은 기기를 지울 수 있습니다.";
+    save.disabled = Number(count.value) === needed || usable < needed;
+  };
+  count.addEventListener("change", settle);
+  settle();
+  return [
+    make("h2", {}, "변경에 필요한 기기 수"),
+    make(
+      "p",
+      {},
+      "되돌리기 어려운 변경은 등록한 기기로 다시 확인합니다. 그런 변경을 하려면 기기를 몇 개 등록해 두어야 하는지 정합니다. " +
+        "확인은 그 가운데 하나로 합니다. 기기를 더하는 일과 가린 번호를 보는 일은 이 수와 상관없이 기기 하나로 됩니다.",
+    ),
+    make("p", {}, "엄격하게 관리하려면 2개 이상을 권합니다."),
+    usable < needed ? make("p", { className: "notice" }, tooFewDevices(usable, needed)) : null,
+    field("필요한 기기 수", count),
+    meaning,
+    save,
+  ];
 }
 
 // ---------- 시작 ----------
