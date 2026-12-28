@@ -66,7 +66,7 @@ def prepare(conn: psycopg.Connection, folder: Path) -> None:
             name = left[0] if left else _write(folder, new_private_key())
             private = read(folder, name)
             if private is None:
-                raise OSError(f"적은 열쇠를 다시 읽지 못했습니다: {folder}")
+                raise OSError(f"저장한 암호화 키를 다시 읽지 못했습니다: {folder}")
             conn.execute(
                 "INSERT INTO load.number_key (key_id, public_key, available) VALUES (%s, %s, true)",
                 [name, public_part(private)],
@@ -79,8 +79,8 @@ def prepare(conn: psycopg.Connection, folder: Path) -> None:
             )
             if not available:
                 say(
-                    f"번호를 여는 열쇠({name})가 없습니다: {folder}\n"
-                    "`automaticdb number-key --restore`로 적어 둔 열쇠를 되살리세요."
+                    f"가려진 번호의 암호화 키({name})가 없습니다: {folder}\n"
+                    "`automaticdb number-key --restore`를 실행하고, 보관해 둔 키를 입력하세요."
                 )
 
 
@@ -112,14 +112,23 @@ def _show(conn: psycopg.Connection, folder: Path) -> int:
     ).fetchone()
     private = read(folder, row[0]) if row else None
     if row is None or private is None:
-        print("이 PC에 열쇠가 없습니다. --restore로 되살리세요.", file=sys.stderr)
+        print(
+            "이 PC에 암호화 키가 없습니다. --restore를 붙여 실행하고, 보관해 둔 키를 입력하세요.",
+            file=sys.stderr,
+        )
         return 1
     with conn.transaction():
         conn.execute("UPDATE load.number_key SET shown_at = now() WHERE key_id = %s", [row[0]])
-        record(conn, None, "number_key.show", {"key_id": row[0]}, "번호를 여는 열쇠를 보였습니다.")
-    print(f"번호를 여는 열쇠: {_spell(private)}")
-    print("종이나 암호 관리 프로그램에 적어 두세요. DB의 백업과 같은 곳에 두지 마세요.")
-    print("이것을 잃으면 가린 번호의 원래 값을 다시 볼 수 없습니다.")
+        record(
+            conn,
+            None,
+            "number_key.show",
+            {"key_id": row[0]},
+            "가려진 번호의 암호화 키를 표시했습니다.",
+        )
+    print(f"암호화 키: {_spell(private)}")
+    print("종이나 비밀번호 관리 프로그램에 보관하세요. DB 백업과 같은 곳에 두지 마세요.")
+    print("이 키를 잃어버리면 가려진 번호의 원래 값을 다시 볼 수 없습니다.")
     return 0
 
 
@@ -128,7 +137,7 @@ def _restore(conn: psycopg.Connection, folder: Path, text: str) -> int:
     name = key_name(public_part(private)) if private else None
     known = conn.execute("SELECT 1 FROM load.number_key WHERE key_id = %s", [name]).fetchone()
     if private is None or name is None or known is None:
-        print("이 데이터의 열쇠가 아닙니다. 적어 둔 글자를 확인하세요.", file=sys.stderr)
+        print("이 데이터의 암호화 키가 아닙니다. 보관해 둔 키를 다시 확인하세요.", file=sys.stderr)
         return 1
     if read(folder, name) is None:
         _path(folder, name).unlink(missing_ok=True)
@@ -136,9 +145,13 @@ def _restore(conn: psycopg.Connection, folder: Path, text: str) -> int:
     with conn.transaction():
         conn.execute("UPDATE load.number_key SET available = true WHERE key_id = %s", [name])
         record(
-            conn, None, "number_key.restore", {"key_id": name}, "번호를 여는 열쇠를 되살렸습니다."
+            conn,
+            None,
+            "number_key.restore",
+            {"key_id": name},
+            "가려진 번호의 암호화 키를 복구했습니다.",
         )
-    print("열쇠를 되살렸습니다.")
+    print("암호화 키를 복구했습니다.")
     return 0
 
 
@@ -150,7 +163,10 @@ def main() -> int:
                 return _restore(conn, Path(folder), sys.stdin.read())
             return _show(conn, Path(folder))
     except psycopg.OperationalError:
-        print("DB에 붙지 못했습니다. `automaticdb start`로 먼저 켜세요.", file=sys.stderr)
+        print(
+            "데이터베이스에 연결하지 못했습니다. 먼저 `automaticdb start`로 실행하세요.",
+            file=sys.stderr,
+        )
         return 1
 
 

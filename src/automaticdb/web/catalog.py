@@ -8,6 +8,7 @@ from typing import Any
 
 import psycopg
 
+from automaticdb.say import Say
 from automaticdb.web.envelope import ApiError
 
 #: 컬럼마다 내보내기를 정하는 기능이 생기기 전에는 모두 막힌 것으로 싣는다.
@@ -73,9 +74,15 @@ class Table:
                 return column
         raise ApiError(
             "column_not_available",
-            "요청한 컬럼 가운데 쓸 수 없는 것이 있습니다.",
+            Say(
+                "요청한 컬럼 중에 사용할 수 없는 컬럼이 있습니다.",
+                "Some of the requested columns aren't available.",
+            ),
             where=where,
-            what_to_do=f"GET /v1/tables/{self.name} 로 쓸 수 있는 컬럼을 확인하세요.",
+            what_to_do=Say(
+                f"GET /v1/tables/{self.name}에서 사용할 수 있는 컬럼을 확인하세요.",
+                f"Check the available columns with GET /v1/tables/{self.name}.",
+            ),
             retry="after_fix",
         )
 
@@ -108,9 +115,12 @@ async def list_tables(conn: psycopg.AsyncConnection) -> list[dict[str, Any]]:
 async def read_table(conn: psycopg.AsyncConnection, name: str, where: str) -> Table:
     missing = ApiError(
         "table_not_available",
-        "그런 표가 없습니다.",
+        Say("표를 찾을 수 없습니다.", "Table not found."),
         where=where,
-        what_to_do="GET /v1/tables 로 쓸 수 있는 표를 확인하세요.",
+        what_to_do=Say(
+            "표 목록(GET /v1/tables)에서 이름을 확인하세요.",
+            "Check the name in the list of tables (GET /v1/tables).",
+        ),
         retry="after_fix",
     )
     if not TABLE_NAME.fullmatch(name):

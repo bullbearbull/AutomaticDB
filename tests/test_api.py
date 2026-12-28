@@ -228,3 +228,24 @@ def test_the_same_address_can_call(server: Server) -> None:
         "Origin": f"http://localhost:{server.port}",
     }
     assert server.call("/v1/tables", headers=headers)[0] == 200
+
+
+@pytest.mark.parametrize(
+    ("asked", "words"),
+    [
+        (None, "표를 찾을 수 없습니다"),
+        ("fr", "표를 찾을 수 없습니다"),
+        ("ko-KR,en;q=0.8", "표를 찾을 수 없습니다"),
+        ("en", "Table not found"),
+        ("fr-FR,en-US;q=0.8,ko;q=0.5", "Table not found"),
+    ],
+)
+def test_answers_are_written_in_the_language_asked(
+    server: Server, asked: str | None, words: str
+) -> None:
+    headers = {"Accept-Language": asked} if asked else {}
+    status, answer = server.call("/v1/tables/nowhere", headers=headers)
+    assert status == 404
+    assert words in answer["error"]["message"]
+    # 프로그램이 보는 것은 언어에 따라 달라지지 않는다.
+    assert answer["error"]["code"] == "table_not_available"

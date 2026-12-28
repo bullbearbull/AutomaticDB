@@ -45,7 +45,7 @@ def _alive(pid: int) -> bool:
 def test_commands_before_the_first_start(new_server: Callable[[], Server]) -> None:
     server = new_server()
     assert server.command("status").returncode == 1
-    assert "돌고 있지 않습니다" in server.command("stop").stdout
+    assert "실행 중이 아닙니다" in server.command("stop").stdout
     for command in ("sample", "setup-code"):
         answer = server.command(command)
         assert answer.returncode == 1
@@ -71,7 +71,7 @@ def test_data_survives_restarts_and_crashes(new_server: Callable[[], Server]) ->
 
     # 끄고 켠다.
     old = _pids(server, "automaticdb.web")
-    assert "껐습니다" in server.command("stop").stdout
+    assert "종료했습니다" in server.command("stop").stdout
     assert server.process is not None and server.process.wait(10) == 0
     assert not any(_alive(pid) for pid in old)
     server.start()

@@ -217,7 +217,7 @@ def test_every_grant_is_written_down(new_server: Callable[[], Server]) -> None:
     token_id, _ = desk.token(all_tables=True)
     desk.server.ask(f"/v1/admin/tokens/{token_id}/stop", {})
     told = desk.server.output.read_text()
-    for line in ("첫 관리자를 등록했습니다", "기기를 등록했습니다", "토큰을 발급했습니다: 시험"):
+    for line in ("첫 관리자를 등록했습니다", "패스키를 등록했습니다", "토큰을 발급했습니다: 시험"):
         assert line in told
     # 기록은 웹도 집행도 읽지 못한다. 끄고 나서 DB의 단독 모드로 본다.
     desk.server.stop()

@@ -14,6 +14,7 @@ from automaticdb.access.change import NO_NUL, Label, Name, Strict
 from automaticdb.loading.csv_file import LONGEST_TITLE, MOST_COLUMNS, Delimiter
 from automaticdb.loading.numbers import WHOLE, Replacement, look
 from automaticdb.loading.values import ColumnType
+from automaticdb.say import Say
 
 #: 규칙에 맞지 않는 표라는 오류. 문구를 그대로 보여 준다.
 BAD_TABLE = "bad_table"
@@ -42,9 +43,11 @@ MOST_TOGETHER = 200
 PERSONAL = ("L2", "L3")
 
 
-def bad_table(message: str) -> PydanticCustomError:
+def bad_table(message: Say) -> PydanticCustomError:
     # 문구에 받은 값을 섞지 않는다.
-    return PydanticCustomError(BAD_TABLE, "{message}", {"message": message})
+    return PydanticCustomError(
+        BAD_TABLE, "{message}", {"message": message.ko, "in_english": message.en}
+    )
 
 
 class Subject(Strict):
@@ -59,9 +62,19 @@ class Subject(Strict):
     @model_validator(mode="after")
     def _matches(self) -> Self:
         if (self.answer == "column") != (self.column is not None):
-            raise bad_table("누구의 정보인지 알려 주는 컬럼을 고르세요.")
+            raise bad_table(
+                Say(
+                    "개인을 구분하는 컬럼을 선택하세요.",
+                    "Choose the column that says whose data it is.",
+                )
+            )
         if self.answer != "column" and self.system_id is not None:
-            raise bad_table("번호의 체계는 컬럼을 골랐을 때만 정합니다.")
+            raise bad_table(
+                Say(
+                    "번호 종류는 컬럼을 선택했을 때만 정할 수 있습니다.",
+                    "Kind of ID can be set only when a column is chosen.",
+                )
+            )
         return self
 
 
@@ -85,13 +98,25 @@ class NewColumn(Strict):
     @model_validator(mode="after")
     def _matches(self) -> Self:
         if self.seals and self.type != "text":
-            raise bad_table("번호를 가리는 컬럼은 글자여야 합니다.")
+            raise bad_table(
+                Say(
+                    "번호를 가리는 컬럼은 텍스트 타입이어야 합니다.",
+                    "A masked column must be text.",
+                )
+            )
         if self.seals and self.is_key:
             raise bad_table(
-                "가리는 번호는 줄을 구분하는 키로 쓸 수 없습니다. 사번이나 고객 번호를 고르세요."
+                Say(
+                    "가리는 번호는 키로 사용할 수 없습니다. 사번이나 고객 번호를 선택하세요.",
+                    "A masked number can't be a key. Use an employee or customer number instead.",
+                )
             )
         if self.is_key and self.type == "boolean":
-            raise bad_table("참과 거짓은 줄을 구분하는 키로 쓸 수 없습니다.")
+            raise bad_table(
+                Say(
+                    "참/거짓 컬럼은 키로 사용할 수 없습니다.", "A true/false column can't be a key."
+                )
+            )
         return self
 
     @property
@@ -119,10 +144,13 @@ class NewTable(Strict):
     def _matches(self) -> Self:
         names = [column.name for column in self.columns]
         if len(set(names)) != len(names):
-            raise bad_table("이름이 같은 컬럼이 있습니다.")
+            raise bad_table(Say("이름이 같은 컬럼이 있습니다.", "Two columns have the same name."))
         if ROW_NUMBER in names and not any(column.is_key for column in self.columns):
             raise bad_table(
-                f"{ROW_NUMBER}는 프로그램이 붙이는 번호의 이름입니다. 다른 이름을 쓰세요."
+                Say(
+                    f"{ROW_NUMBER}는 자동으로 붙이는 번호의 이름입니다. 다른 이름을 입력하세요.",
+                    f"{ROW_NUMBER} is the name of the automatic row number. Use a different name.",
+                )
             )
         self._check_subject()
         return self
@@ -130,11 +158,22 @@ class NewTable(Strict):
     def _check_subject(self) -> None:
         if self.subject is None:
             if any(c.level in PERSONAL or c.status == "unreviewed" for c in self.columns):
-                raise bad_table("누구의 정보인지 답해야 합니다. 사람의 정보가 없는 것도 답입니다.")
+                raise bad_table(
+                    Say(
+                        "개인정보 포함 여부를 선택하세요. 없으면 '개인정보 없음'을 선택하세요.",
+                        "Choose whether there is personal data. If there isn't, choose 'No "
+                        "personal data'.",
+                    )
+                )
         elif self.subject.column is not None:
             chosen = next((c for c in self.columns if c.name == self.subject.column), None)
             if chosen is None or chosen.seals:
-                raise bad_table("누구의 정보인지 알려 주는 컬럼은 가리지 않는 컬럼이어야 합니다.")
+                raise bad_table(
+                    Say(
+                        "개인을 구분하는 컬럼은 번호를 가리지 않는 컬럼이어야 합니다.",
+                        "The column that says whose data it is can't be masked.",
+                    )
+                )
 
 
 class Source(Strict):
@@ -154,7 +193,13 @@ class Reading(Strict):
 
 def _is_title(text: str) -> str:
     if look(text) is not None:
-        raise bad_table("제목에 주민등록번호나 카드번호 같은 모양이 있습니다. 첫 줄을 확인하세요.")
+        raise bad_table(
+            Say(
+                "제목에 주민등록번호나 카드번호로 보이는 값이 있습니다. 첫 줄이 제목인지 "
+                "확인하세요.",
+                "A title looks like an ID or card number. Check that the first line is the header.",
+            )
+        )
     return text
 
 
@@ -183,14 +228,23 @@ class LoadPlan(Strict):
         indexes = [c.index for c in self.columns]
         names = [c.column for c in self.columns if c.column is not None]
         if len(set(indexes)) != len(indexes) or len(set(names)) != len(names):
-            raise bad_table("파일의 열이나 넣을 컬럼이 두 번 있습니다.")
+            raise bad_table(
+                Say("같은 컬럼을 두 번 선택했습니다.", "The same column is chosen twice.")
+            )
         if not names:
-            raise bad_table("넣을 열을 하나 이상 고르세요.")
+            raise bad_table(
+                Say("저장할 컬럼을 하나 이상 선택하세요.", "Choose at least one column to save.")
+            )
         if self.new_table is not None and (
             self.new_table.name != self.table
             or not set(names) <= {c.name for c in self.new_table.columns}
         ):
-            raise bad_table("새 표의 이름이나 컬럼이 넣을 곳과 맞지 않습니다.")
+            raise bad_table(
+                Say(
+                    "새 표의 이름이나 컬럼이 저장할 곳과 맞지 않습니다.",
+                    "The new table's name or columns don't match where the data goes.",
+                )
+            )
         return self
 
 
@@ -225,32 +279,70 @@ class FeedPlan(Strict):
         places = [c.column for c in self.columns if c.column is not None]
         added = [c.name for c in self.add]
         if any(len(set(some)) != len(some) for some in (names, places, added)):
-            raise bad_table("보내는 컬럼이나 넣을 컬럼이 두 번 있습니다.")
+            raise bad_table(
+                Say("같은 컬럼을 두 번 선택했습니다.", "The same column is chosen twice.")
+            )
         if not places:
-            raise bad_table("넣을 컬럼을 하나 이상 고르세요.")
+            raise bad_table(
+                Say("저장할 컬럼을 하나 이상 선택하세요.", "Choose at least one column to save.")
+            )
         if any(c.is_key or c.required for c in self.add):
-            raise bad_table("이미 있는 표에는 비어도 되는 컬럼만 더할 수 있습니다.")
+            raise bad_table(
+                Say(
+                    "이미 있는 표에는 빈 값을 허용하는 컬럼만 추가할 수 있습니다.",
+                    "Only columns that allow empty values can be added to an existing table.",
+                )
+            )
         if not set(added) <= set(places):
-            raise bad_table("더하는 컬럼마다 넣을 것을 고르세요.")
+            raise bad_table(
+                Say(
+                    "추가하는 컬럼마다 저장할 데이터를 선택하세요.",
+                    "Choose the data for each column you add.",
+                )
+            )
         if (self.mode == "replace") != bool(self.group_by):
-            raise bad_table("묶음을 가르는 컬럼은 통째로 바꿀 때만, 하나 이상 적습니다.")
+            raise bad_table(
+                Say(
+                    "그룹을 나누는 컬럼은 '전체 교체'일 때만, 하나 이상 지정합니다.",
+                    "Grouping columns are set only with Replace all, and at least one is needed.",
+                )
+            )
         taken = {c.name for c in self.columns if c.column is not None}
         if not set(self.group_by) <= taken:
-            raise bad_table("묶음을 가르는 컬럼은 모두 넣어야 합니다.")
+            raise bad_table(
+                Say(
+                    "그룹을 나누는 컬럼은 모두 저장해야 합니다.",
+                    "Every grouping column has to be saved.",
+                )
+            )
         if self.renewed and (
             self.mode != "replace" or not set(self.renewed) <= taken - set(self.group_by)
         ):
             raise bad_table(
-                "새로 낼 때마다 달라지는 컬럼은 통째로 바꿀 때만, 넣는 컬럼에서 고릅니다."
-                " 묶음을 가르는 컬럼은 고를 수 없습니다."
+                Say(
+                    "비교에서 제외할 컬럼은 '전체 교체'일 때만, 저장하는 컬럼 중에서 선택합니다. "
+                    "그룹을 나누는 컬럼은 선택할 수 없습니다.",
+                    "Columns to leave out of the comparison are set only with Replace all, from "
+                    "the columns being saved. Grouping columns can't be chosen.",
+                )
             )
         answered = {c.column for c in self.columns if c.replacement is not None}
         if answered and (self.new_table is not None or not answered <= set(places) - set(added)):
-            raise bad_table("새 컬럼의 번호는 새 컬럼을 적는 곳에서 정합니다.")
+            raise bad_table(
+                Say(
+                    "새 컬럼의 번호 처리 방법은 새 컬럼을 추가하는 곳에서 정합니다.",
+                    "Set how numbers are handled for a new column where you add it.",
+                )
+            )
         if self.new_table is not None:
             made = {c.name: c for c in self.new_table.columns}
             if self.add or self.new_table.name != self.table or set(places) != set(made):
-                raise bad_table("새 표의 이름이나 컬럼이 넣을 곳과 맞지 않습니다.")
+                raise bad_table(
+                    Say(
+                        "새 표의 이름이나 컬럼이 저장할 곳과 맞지 않습니다.",
+                        "The new table's name or columns don't match where the data goes.",
+                    )
+                )
         return self
 
 
@@ -271,7 +363,7 @@ class FeedChoices(Strict):
     @model_validator(mode="after")
     def _matches(self) -> Self:
         if len({one.feed_id for one in self.feeds}) != len(self.feeds):
-            raise bad_table("같은 자료가 두 번 있습니다.")
+            raise bad_table(Say("같은 데이터가 두 번 있습니다.", "The same dataset appears twice."))
         return self
 
 
@@ -321,7 +413,12 @@ class AddColumn(_TableChange):
     @model_validator(mode="after")
     def _optional(self) -> Self:
         if self.new.is_key or self.new.required:
-            raise bad_table("이미 있는 표에는 비어도 되는 컬럼만 더할 수 있습니다.")
+            raise bad_table(
+                Say(
+                    "이미 있는 표에는 빈 값을 허용하는 컬럼만 추가할 수 있습니다.",
+                    "Only columns that allow empty values can be added to an existing table.",
+                )
+            )
         return self
 
 

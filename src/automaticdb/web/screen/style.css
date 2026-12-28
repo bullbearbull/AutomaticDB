@@ -98,6 +98,7 @@ code, kbd, pre { font: 400 .92em/1.55 var(--font-code); }
 /* ---- 틀 ---- */
 body > header { display: flex; flex-wrap: wrap; align-items: center; gap: 0 clamp(20px, 3vw, 40px); padding: 0 var(--gut); border-bottom: 1px solid var(--rule); min-height: 52px; }
 body > header > nav { flex-wrap: nowrap; }
+body > header > select { width: auto; }
 body > header > strong { font: 500 1.1875rem/1 var(--font-head); margin-right: auto; }
 main { padding: var(--s8) var(--gut) var(--s16); }
 .narrow { max-width: 440px; margin: var(--s12) auto; }
@@ -156,6 +157,7 @@ fieldset label { display: block; padding: 3px 0; }
 :is(select, input:not([type='checkbox'])).given { display: inline; width: auto; max-width: 100%; min-height: 0; padding: 1px 2px; border: 0; }
 .given:hover, .given:focus-visible { background: linear-gradient(var(--tone), var(--tone)) 0 100% / 100% 100% no-repeat; }
 .tale { font-size: 1.0625rem; line-height: 2; max-width: 40em; }
+.keep, p code { white-space: nowrap; }
 
 /* ---- 표 ---- */
 .scroll { overflow-x: auto; margin: 0 0 var(--s4); }

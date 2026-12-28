@@ -18,8 +18,9 @@ from automaticdb.access.credential import NewCredential, SignedCredential
 from automaticdb.access.job import BeginRegistration, FinishRegistration
 from automaticdb.access.passkey import InvalidPasskey, Site
 from automaticdb.access.secret import digest, new_secret, setup_code_digest
+from automaticdb.say import Say
 from automaticdb.web.caller import LoggedIn, Person, too_many
-from automaticdb.web.envelope import ApiError, note, success
+from automaticdb.web.envelope import ApiError, Note, success
 from automaticdb.web.jobs import hand_over
 from automaticdb.web.services import services
 
@@ -52,9 +53,15 @@ async def begin_registration(request: Request, body: SetupCode) -> JSONResponse:
     if any(name in request.headers for name in ("forwarded", "x-forwarded-for", "via")):
         raise ApiError(
             "out_of_scope",
-            "설정 코드는 서버 PC에서만 쓸 수 있습니다.",
+            Say(
+                "설정 코드는 서버 PC에서만 사용할 수 있습니다.",
+                "Setup codes work only on the server itself.",
+            ),
             where=None,
-            what_to_do=f"서버 PC에서 {services(request).site.origin} 을 여세요.",
+            what_to_do=Say(
+                f"서버 PC의 브라우저에서 {services(request).site.origin} 을 여세요.",
+                f"Open {services(request).site.origin} in a browser on the server.",
+            ),
             retry="no",
         )
     job = BeginRegistration(
@@ -164,7 +171,13 @@ async def _check_block(conn: psycopg.AsyncConnection, account_id: int, address: 
     )
     row = await cursor.fetchone()
     if row is not None:
-        raise too_many("로그인을 여러 번 틀려 잠시 막았습니다.", row[0])
+        raise too_many(
+            Say(
+                "로그인에 여러 번 실패해 잠시 차단했습니다.",
+                "Login is blocked for a while after too many failed attempts.",
+            ),
+            row[0],
+        )
 
 
 async def _count_failure(conn: psycopg.AsyncConnection, account_id: int, address: str) -> None:
@@ -183,9 +196,9 @@ def _refused() -> ApiError:
     # 등록하지 않은 기기인지, 시간이 지났는지, 서명이 틀렸는지 가려 주지 않는다.
     return ApiError(
         "not_authenticated",
-        "로그인하지 못했습니다.",
+        Say("로그인하지 못했습니다.", "Couldn't log in."),
         where=None,
-        what_to_do="등록한 기기로 처음부터 다시 하세요.",
+        what_to_do=Say("등록된 패스키로 다시 시도하세요.", "Try again with a registered passkey."),
         retry="after_fix",
     )
 
@@ -223,18 +236,26 @@ async def read_session(request: Request, person: LoggedIn) -> JSONResponse:
     notes = []
     if row is not None and row[0] < row[1]:
         notes.append(
-            note(
+            Note(
                 "more_devices_needed",
-                f"쓸 수 있는 기기가 {row[0]}개입니다. 토큰 발급이나 설정 변경은 {row[1]}개 이상일"
-                " 때 할 수 있습니다.",
+                Say(
+                    f"사용할 수 있는 패스키가 {row[0]}개입니다. 토큰을 발급하거나 설정을 바꾸려면 "
+                    f"{row[1]}개 이상 필요합니다.",
+                    f"Passkeys you can use: {row[0]}. Issuing tokens and changing settings takes "
+                    f"{row[1]} or more.",
+                ),
             )
         )
     elif row is not None and row[0] == 1:
         notes.append(
-            note(
+            Note(
                 "one_device",
-                "쓸 수 있는 기기가 하나뿐입니다. 잃어버리면 서버 PC에서 복구 코드를 내야 다시"
-                " 들어올 수 있습니다.",
+                Say(
+                    "사용할 수 있는 패스키가 하나뿐입니다. 잃어버리면 서버 PC에서 복구해야 "
+                    "로그인할 수 있습니다.",
+                    "You have only one usable passkey. If you lose it, you have to recover on "
+                    "the server before you can log in.",
+                ),
             )
         )
     return success(request.state.request_id, _describe(person), notes)

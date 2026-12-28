@@ -258,7 +258,7 @@ def serve(layout: Layout, port: int, workers: int, timezone: str) -> None:
         _check_port(port)
         _stop_leftover(layout, binaries)
         if run_as(layout.db_account, dbsetup.command(layout, binaries)) != 0:
-            raise SetupError("DB를 준비하지 못했습니다. 위의 기록을 확인하세요.")
+            raise SetupError("데이터베이스를 준비하지 못했습니다. 위의 기록을 확인하세요.")
         _look_after_all(layout, binaries, port, workers, timezone, stop)
 
 
@@ -315,16 +315,16 @@ def _look_after_all(
             keeper.look_after()
             time.sleep(0.2)
     finally:
-        say("끄는 중입니다.")
+        say("종료하고 있습니다.")
         web.stop()
         keeper.stop()
         database.stop()
 
 
 def _announce(layout: Layout, port: int) -> None:
-    say(f"http://localhost:{port} 에서 받습니다. 이 PC에서만 열립니다.")
+    say(f"http://localhost:{port} 에서 실행 중입니다. 이 PC에서만 열 수 있습니다.")
     if not layout.dedicated:
         say(
-            "사용자 계정으로 돌고 있습니다. "
-            "이 계정으로 켠 다른 프로그램도 데이터를 읽고 바꿀 수 있습니다."
+            "일반 사용자 계정으로 실행 중입니다. "
+            "이 계정으로 실행한 다른 프로그램도 데이터를 읽고 바꿀 수 있습니다."
         )

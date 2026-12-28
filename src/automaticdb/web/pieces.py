@@ -27,6 +27,7 @@ from automaticdb.loading.lines import (
 )
 from automaticdb.loading.plan import Mode
 from automaticdb.loading.rows import Target
+from automaticdb.say import Say
 from automaticdb.web.caller import Token, out_of_scope
 from automaticdb.web.envelope import ApiError
 from automaticdb.web.group_sql import GroupSql
@@ -97,8 +98,11 @@ class Sender:
     def check(self, target: str) -> None:
         if target not in self.targets:
             raise out_of_scope(
-                "이 토큰의 범위에 없는 표입니다.",
-                "토큰을 발급할 때 target_table의 이름을 적었는지 확인하세요.",
+                Say("이 토큰으로 보낼 수 없는 표입니다.", "This token can't send to this table."),
+                Say(
+                    "토큰을 발급할 때 target_table의 이름을 입력했는지 확인하세요.",
+                    "Check that the target_table name was entered when the token was issued.",
+                ),
                 "tables[0].target_table",
             )
 
@@ -209,9 +213,13 @@ async def read_piece(
     if batch is None:
         raise ApiError(
             "not_found",
-            "그런 조각이 없습니다.",
+            Say("전송을 찾을 수 없습니다.", "Piece not found."),
             where="batch_id",
-            what_to_do="알리고 하루 안에 끝내지 않은 것은 지워집니다. 알리는 것부터 다시 하세요.",
+            what_to_do=Say(
+                "시작한 뒤 하루 안에 완료하지 않은 전송은 지워집니다. 처음부터 다시 보내세요.",
+                "Pieces that aren't finished within a day are removed. Start over from the "
+                "announcement.",
+            ),
             retry="after_fix",
         )
     return batch
@@ -257,20 +265,36 @@ def _check(sender: Sender, told: Announcement) -> None:
     sender.check(told.table.target_table)
     if told.source.collected_at > datetime.now(UTC) + _CLOCK_SLACK:
         raise invalid(
-            "수집한 때가 앞날입니다.",
-            "보내는 컴퓨터와 서버의 시계를 확인하세요.",
+            Say("수집 시각이 미래입니다.", "The collection time is in the future."),
+            Say(
+                "보내는 컴퓨터와 서버의 시계를 확인하세요.",
+                "Check the clocks on the sending computer and the server.",
+            ),
             "source.collected_at",
         )
     if told.table.mode == "replace" and not told.table.upsert_keys:
         raise invalid(
-            "무엇이 같은 행을 바꿀지 적지 않았습니다.",
-            "upsert_keys에 묶음을 가르는 컬럼을 적으세요. 그 값이 같은 행을 모두 바꿉니다.",
+            Say(
+                "교체할 그룹을 나누는 컬럼이 없습니다.",
+                "No columns were given to group the rows to replace.",
+            ),
+            Say(
+                "upsert_keys에 그룹을 나누는 컬럼을 적으세요. 그 값이 같은 행을 모두 교체합니다.",
+                "List the grouping columns in upsert_keys. All rows with the same values are "
+                "replaced.",
+            ),
             "tables[0].upsert_keys",
         )
     if told.table.mode == "replace" and told.table.primary_key:
         raise invalid(
-            "행마다 키가 있는 자료는 묶음마다 바꾸지 않습니다.",
-            "primary_key를 []로 보내거나, increment_mode를 upsert로 보내세요.",
+            Say(
+                "행마다 키가 있는 데이터는 그룹별로 교체하지 않습니다.",
+                "Data with a key for each row isn't replaced by group.",
+            ),
+            Say(
+                "primary_key를 []로 보내거나, increment_mode를 upsert로 보내세요.",
+                "Send primary_key as [] or increment_mode as upsert.",
+            ),
             "tables[0].primary_key",
         )
 
@@ -303,8 +327,14 @@ async def _known(
     """전에 받은 조각의 답. 이제 넣을 수 있는 것이면 None."""
     if before["announced"] != told.digest():
         raise conflict(
-            "같은 번호로 다른 내용을 이미 받았습니다.",
-            "새로 수집한 것이면 run_id를 새로 만들어 보내세요.",
+            Say(
+                "같은 번호로 다른 내용을 이미 받았습니다.",
+                "Different content was already received under the same number.",
+            ),
+            Say(
+                "새로 수집한 데이터라면 run_id를 새로 만들어 보내세요.",
+                "If this is a new collection, send it with a new run_id.",
+            ),
             "source.piece_no",
         )
     if before["status"] == "open" or (
@@ -414,8 +444,14 @@ async def _enter_feed(conn: psycopg.AsyncConnection, sender: Sender, told: Annou
     feed = await _find_feed(conn, told)
     if feed is None:
         raise conflict(
-            "확정하지 않은 자료가 너무 많아 새 자료를 받지 않습니다.",
-            "화면의 프로그램 자료에서 앞의 것을 먼저 확정하거나 치우세요.",
+            Say(
+                "저장 설정을 기다리는 데이터가 너무 많아 새 데이터를 받지 않습니다.",
+                "Too many datasets are waiting for setup, so new ones aren't accepted.",
+            ),
+            Say(
+                "화면의 '프로그램 연동'에서 기다리는 데이터를 먼저 설정하거나 무시하세요.",
+                "Set up or dismiss the waiting ones in Feeds on the screen first.",
+            ),
             "source.dataset",
         )
     return feed
@@ -758,14 +794,23 @@ def unreadable_rows(error: UnreadableLines) -> ApiError:
 def _verify(rows: Rows, told: Announcement) -> None:
     if rows.count != told.table.row_count:
         raise invalid(
-            "알린 행의 수와 온 행의 수가 다릅니다.",
-            "조각을 처음부터 다시 만들어 보내세요.",
+            Say(
+                "알린 행 수와 받은 행 수가 다릅니다.",
+                "The number of rows received doesn't match the number announced.",
+            ),
+            Say("처음부터 다시 만들어 보내세요.", "Build it again from the start and resend it."),
             "tables[0].row_count",
         )
     if rows.sha256 != told.source.content_sha256:
         raise invalid(
-            "알린 해시와 온 행의 해시가 다릅니다.",
-            "압축하기 전의 줄을 줄바꿈까지 이어 붙여 SHA-256을 재고 다시 보내세요.",
+            Say(
+                "알린 해시와 받은 행의 해시가 다릅니다.", "The rows don't match the announced hash."
+            ),
+            Say(
+                "압축하기 전의 줄을 줄바꿈까지 이어 붙여 SHA-256을 계산한 뒤 다시 보내세요.",
+                "Compute the SHA-256 over the uncompressed lines, line breaks included, and "
+                "resend it.",
+            ),
             "source.content_sha256",
         )
 

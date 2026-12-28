@@ -246,7 +246,7 @@ def _remove_device(
         account_id,
         "device.remove",
         {"device_id": change.device_id, "label": label},
-        f"기기를 지웠습니다: {label}",
+        f"패스키를 삭제했습니다: {label}",
     )
     return {"device_id": change.device_id}
 

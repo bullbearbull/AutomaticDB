@@ -187,7 +187,7 @@ def _use_code(
             None,
             "account.recover",
             {"account_id": account_id},
-            f"되살렸습니다: {name}. 예전 기기, 로그인, 토큰은 모두 끊었습니다.",
+            f"계정을 복구했습니다: {name}. 기존 패스키, 로그인, 토큰은 모두 해제했습니다.",
         )
     return _add_device(conn, site, account_id, device, label)
 
@@ -206,13 +206,13 @@ def set_synced_devices(conn: psycopg.Connection, account_id: int | None, value: 
         " WHERE synced_devices <> %s",
         [value, value],
     )
-    told = "받습니다" if value == "allowed" else "받지 않습니다"
+    told = "허용했습니다" if value == "allowed" else "차단했습니다"
     record(
         conn,
         account_id,
         "login_policy.set",
         {"synced_devices": value},
-        f"여러 기기로 동기화되는 패스키를 {told}.",
+        f"동기화되는 패스키를 {told}.",
     )
 
 
@@ -259,6 +259,6 @@ def _add_device(
         account_id,
         "device.add",
         {"device_id": row[0], "label": label, "synced": device.synced},
-        f"기기를 등록했습니다: {label}",
+        f"패스키를 등록했습니다: {label}",
     )
     return {"account_id": account_id, "device_id": row[0], "synced": device.synced}

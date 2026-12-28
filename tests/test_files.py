@@ -156,8 +156,8 @@ def test_a_ctrl_z_at_the_end_is_not_a_row() -> None:
     ("body", "what"),
     [
         (b"%PDF-1.7\n1 0 obj\n", "PDF 문서"),
-        (b"\x89PNG\r\n\x1a\n\x00\x00", "PNG 그림"),
-        (b"\xff\xd8\xff\xe0\x00\x10", "JPG 그림"),
+        (b"\x89PNG\r\n\x1a\n\x00\x00", "PNG 이미지"),
+        (b"\xff\xd8\xff\xe0\x00\x10", "JPG 이미지"),
         (b"PK\x03\x04\x14\x00\x00\x00", "ZIP 압축"),
         (b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", r"\.xls, 한글 \.hwp"),
     ],

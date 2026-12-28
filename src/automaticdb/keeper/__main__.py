@@ -42,7 +42,7 @@ def main() -> None:
             with connect(folder) as conn:
                 if not told and not has_person(conn):
                     say(
-                        "아직 등록한 사람이 없습니다. "
+                        "아직 등록된 관리자가 없습니다. "
                         "다른 터미널에서 `automaticdb setup-code`를 실행하세요."
                     )
                 told = True

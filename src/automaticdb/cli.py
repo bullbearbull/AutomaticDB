@@ -26,7 +26,7 @@ DEFAULT_WORKERS = 2
 def main(arguments: list[str] | None = None) -> int:
     options = _parser().parse_args(arguments)
     if sys.platform == "win32":
-        print("아직 macOS와 리눅스에서만 돕니다.", file=sys.stderr)
+        print("아직 macOS와 리눅스만 지원합니다.", file=sys.stderr)
         return 1
     try:
         handler = {
@@ -49,49 +49,47 @@ def main(arguments: list[str] | None = None) -> int:
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        prog="automaticdb", description="PostgreSQL 앞에 두는 데이터 미들웨어"
-    )
+    parser = argparse.ArgumentParser(prog="automaticdb", description="PostgreSQL 데이터 미들웨어")
     parser.add_argument("--version", action="version", version=__version__)
     commands = parser.add_subparsers(dest="command", required=True)
     home = argparse.ArgumentParser(add_help=False)
-    home.add_argument("--home", type=Path, help="데이터를 둘 폴더. 적지 않으면 정해진 곳에 둔다")
-    start = commands.add_parser("start", parents=[home], help="켠다. 끄려면 Ctrl+C를 누른다")
+    home.add_argument("--home", type=Path, help="데이터 폴더. 생략하면 기본 위치를 사용")
+    start = commands.add_parser("start", parents=[home], help="실행(종료하려면 Ctrl+C)")
     start.add_argument("--port", type=int, default=DEFAULT_PORT, help="기본값 %(default)s")
     start.add_argument(
-        "--workers", type=int, default=DEFAULT_WORKERS, help="웹 워커의 수. 기본값 %(default)s"
+        "--workers", type=int, default=DEFAULT_WORKERS, help="웹 워커 수. 기본값 %(default)s"
     )
     start.add_argument(
         "--timezone",
-        help="시각에 붙일 시간대. 예: Asia/Seoul. 적지 않으면 이 PC의 것을 쓴다",
+        help="시간대(예: Asia/Seoul). 생략하면 이 PC의 시간대를 사용",
     )
-    commands.add_parser("stop", parents=[home], help="끈다")
-    commands.add_parser("status", parents=[home], help="돌고 있는지 본다")
-    commands.add_parser("sample", parents=[home], help="지어낸 자료를 넣는다")
+    commands.add_parser("stop", parents=[home], help="종료")
+    commands.add_parser("status", parents=[home], help="실행 상태 확인")
+    commands.add_parser("sample", parents=[home], help="예시 데이터 넣기")
     code = commands.add_parser(
-        "setup-code", parents=[home], help="첫 관리자를 등록할 설정 코드를 낸다"
+        "setup-code", parents=[home], help="첫 관리자를 등록할 설정 코드 발급"
     )
     code.add_argument(
-        "--recover", action="store_true", help="기기를 모두 잃은 관리자를 되살릴 코드를 낸다"
+        "--recover", action="store_true", help="패스키를 모두 잃어버린 관리자를 복구할 코드 발급"
     )
     code.add_argument(
         "--allow-synced",
         action="store_true",
-        help="동기화되는 패스키를 막아 두었어도 받는다. --recover와 함께 적는다",
+        help="동기화되는 패스키가 차단되어 있어도 허용(--recover와 함께 사용)",
     )
     devices = commands.add_parser(
         "change-devices",
         parents=[home],
-        help="되돌리기 어려운 변경에 필요한 기기의 수를 보여 주거나 낮춘다",
+        help="중요한 변경에 필요한 패스키 수를 확인하거나 낮추기",
     )
-    devices.add_argument(
-        "devices", type=int, nargs="?", help="낮출 수. 적지 않으면 지금 값을 보여 준다"
-    )
+    devices.add_argument("devices", type=int, nargs="?", help="새 개수. 생략하면 현재 값을 표시")
     key = commands.add_parser(
-        "number-key", parents=[home], help="가린 번호를 여는 열쇠를 보여 준다. 따로 적어 둔다"
+        "number-key", parents=[home], help="가려진 번호의 암호화 키 표시(따로 보관하세요)"
     )
-    key.add_argument("--restore", action="store_true", help="적어 둔 열쇠를 되살린다")
-    commands.add_parser("setup-accounts", help="전용 운영체제 계정을 만든다(리눅스, 관리자 권한)")
+    key.add_argument("--restore", action="store_true", help="보관해 둔 암호화 키 복구")
+    commands.add_parser(
+        "setup-accounts", help="전용 운영체제 계정 만들기(리눅스, 관리자 권한 필요)"
+    )
     return parser
 
 
@@ -100,11 +98,11 @@ def _start(options: argparse.Namespace) -> int:
     from automaticdb.supervisor import serve
 
     if not 1 <= options.port <= 65535 or not 1 <= options.workers <= 32:
-        raise SetupError("포트는 1부터 65535까지, 워커는 1부터 32까지 고를 수 있습니다.")
+        raise SetupError("포트는 1부터 65535까지, 워커는 1부터 32까지 지정할 수 있습니다.")
     timezone = options.timezone or _host_timezone()
     if timezone is None:
         print(
-            "이 PC의 시간대를 알 수 없어 UTC로 켭니다. --timezone으로 고를 수 있습니다.",
+            "이 PC의 시간대를 알 수 없어 UTC로 실행합니다. --timezone으로 바꿀 수 있습니다.",
             file=sys.stderr,
         )
         timezone = "UTC"
@@ -135,15 +133,17 @@ def _stop(options: argparse.Namespace) -> int:
     layout = find_layout(options.home)
     record = running(layout)
     if record is None:
-        print("돌고 있지 않습니다.")
+        print("실행 중이 아닙니다.")
         return 0
     os.kill(record["pid"], signal.SIGTERM)
     deadline = time.monotonic() + 60
     while running(layout) is not None:
         if time.monotonic() > deadline:
-            raise SetupError("1분이 지나도 끝나지 않았습니다. 켠 쪽의 화면을 확인하세요.")
+            raise SetupError(
+                "1분이 지나도 종료되지 않았습니다. AutomaticDB를 실행한 터미널을 확인하세요."
+            )
         time.sleep(0.2)
-    print("껐습니다.")
+    print("종료했습니다.")
     return 0
 
 
@@ -154,7 +154,7 @@ def _status(options: argparse.Namespace) -> int:
     layout = find_layout(options.home)
     record = running(layout)
     if record is None:
-        print(f"돌고 있지 않습니다. 폴더: {layout.home}")
+        print(f"실행 중이 아닙니다. 폴더: {layout.home}")
         return 1
     address = f"http://localhost:{record['port']}"
     # 시스템에 정해 둔 프록시를 거치지 않고 바로 묻는다.
@@ -163,9 +163,9 @@ def _status(options: argparse.Namespace) -> int:
         with opener.open(f"{address}/v1/health", timeout=10) as answer:
             notes = json.load(answer)["notes"]
     except (urllib.error.URLError, OSError, ValueError):
-        print(f"켜져 있지만 답하지 않습니다. 주소: {address}")
+        print(f"실행 중이지만 응답하지 않습니다. 주소: {address}")
         return 1
-    print(f"돌고 있습니다. 주소: {address}, 폴더: {layout.home}")
+    print(f"실행 중입니다. 주소: {address}, 폴더: {layout.home}")
     for item in notes:
         print(f"- {item['message']}")
     return 0
@@ -186,15 +186,15 @@ def _setup_code(options: argparse.Namespace) -> int:
     from automaticdb.supervisor import run_as, running
 
     if options.allow_synced and not options.recover:
-        raise SetupError("--allow-synced는 --recover와 함께 적으세요.")
+        raise SetupError("--allow-synced는 --recover와 함께 사용하세요.")
     layout = find_layout(options.home)
     record = running(layout)
     if record is None:
-        raise SetupError("돌고 있지 않습니다. `automaticdb start`로 먼저 켜세요.")
+        raise SetupError("실행 중이 아닙니다. 먼저 `automaticdb start`로 실행하세요.")
     command = setup_code.command(layout, recover=options.recover, allow_synced=options.allow_synced)
     ended = run_as(layout.keeper_account, command)
     if ended == 0:
-        print(f"이 PC의 브라우저에서 http://localhost:{record['port']} 을 열고 코드를 넣으세요.")
+        print(f"이 PC의 브라우저에서 http://localhost:{record['port']} 을 열고 코드를 입력하세요.")
     return ended
 
 
@@ -205,7 +205,7 @@ def _change_devices(options: argparse.Namespace) -> int:
 
     layout = find_layout(options.home)
     if running(layout) is None:
-        raise SetupError("돌고 있지 않습니다. `automaticdb start`로 먼저 켜세요.")
+        raise SetupError("실행 중이 아닙니다. 먼저 `automaticdb start`로 실행하세요.")
     return run_as(layout.keeper_account, change_devices.command(layout, options.devices))
 
 
@@ -216,11 +216,13 @@ def _number_key(options: argparse.Namespace) -> int:
 
     layout = find_layout(options.home)
     if running(layout) is None:
-        raise SetupError("돌고 있지 않습니다. `automaticdb start`로 먼저 켜세요.")
+        raise SetupError("실행 중이 아닙니다. 먼저 `automaticdb start`로 실행하세요.")
     text = ""
     if options.restore:
         # 터미널에 남지 않게 받는다.
-        text = getpass.getpass("적어 둔 열쇠: ") if sys.stdin.isatty() else sys.stdin.readline()
+        text = (
+            getpass.getpass("보관해 둔 암호화 키: ") if sys.stdin.isatty() else sys.stdin.readline()
+        )
     return run_as(
         layout.keeper_account, number_key.command(layout, restore=options.restore), text_in=text
     )
@@ -231,7 +233,7 @@ def _setup_accounts(_options: argparse.Namespace) -> int:
 
     tool = shutil.which("useradd")
     if not sys.platform.startswith("linux") or tool is None:
-        raise SetupError("전용 계정을 만드는 일은 아직 리눅스에서만 됩니다.")
+        raise SetupError("전용 계정은 아직 리눅스에서만 만들 수 있습니다.")
     if os.geteuid() != 0:
         raise SetupError("관리자 권한으로 실행하세요. (예: sudo automaticdb setup-accounts)")
     for name in (DB_ACCOUNT, WEB_ACCOUNT, KEEPER_ACCOUNT):

@@ -463,7 +463,7 @@ def test_the_sample_tables_do_not_take_files(server: Server) -> None:
 @pytest.mark.parametrize(
     ("body", "word"),
     [
-        (b"", "비어"),
+        (b"", "빈 파일"),
         (b"PK\x03\x04\x00\x00", "CSV로"),
         ("제목,둘\n".encode(), "행이 없습니다"),
         ('제목,둘\n"열고,1\n2,3\n'.encode(), "2번째 줄"),

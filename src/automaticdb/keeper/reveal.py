@@ -98,7 +98,7 @@ def reveal(
         account_id,
         "number.reveal",
         {"table": change.table, "column": change.column, "rows": [str(place) for place in places]},
-        f"가린 번호의 원래 값을 보였습니다: {len(places)}행",
+        f"가려진 번호의 원래 값을 표시했습니다: {len(places)}행",
     )
     answer = json.dumps([values.get(place) for place in places], ensure_ascii=False)
     return {"sealed": b64encode(seal_answer(answer, bytes.fromhex(answer_key))).decode()}

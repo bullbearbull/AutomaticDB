@@ -261,7 +261,7 @@ def test_a_choice_made_on_an_old_list_is_refused(
     office.confirm(name, plan)
     status, answer = office.server.call("/v1/feeds/confirm", {"feeds": [old]})
     assert (status, answer["error"]["where"]) == (409, "feeds[0]")
-    assert "다시 정했습니다" in answer["error"]["message"]
+    assert "저장 설정이 바뀌었습니다" in answer["error"]["message"]
     assert office.feed(name)["mode"] == "upsert"
 
 
@@ -285,7 +285,7 @@ def test_datasets_of_one_table_cannot_answer_differently_about_numbers(
 
     status, answer = office.settle(**dict(zip(others, (plan("inside"), plan("keep")), strict=True)))
     assert (status, answer["error"]["where"]) == (409, "feeds[1]")
-    assert "이미 다르게 정했습니다" in answer["error"]["message"]
+    assert "이미 다르게 설정되어 있습니다" in answer["error"]["message"]
     columns = office.server.ask(f"/v1/tables/{name}")["columns"]
     assert [one["replacement"] for one in columns] == [None] * 3
     same = dict.fromkeys(others, plan("inside"))

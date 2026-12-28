@@ -18,8 +18,9 @@ from automaticdb.access.permission import DATA_LOAD
 from automaticdb.loading.announcement import Announcement, Sha256, describe_shape
 from automaticdb.loading.lines import Body, Rows, UnreadableLines
 from automaticdb.loading.sealing import PartBox
+from automaticdb.say import Say
 from automaticdb.web.caller import AnyCaller, Token, out_of_scope
-from automaticdb.web.envelope import ApiError, describe, note, success
+from automaticdb.web.envelope import ApiError, Note, describe, success
 from automaticdb.web.invalid import explain
 from automaticdb.web.pieces import (
     Sender,
@@ -44,7 +45,10 @@ _MOST_PARTS = 1000
 _MOST_HELD = 10 * 1024 * 1024 * 1024
 #: 본문 하나를 받는 데에 이만큼까지 기다린다. 그동안 다른 프로그램이 기다린다.
 _SLOWEST = 300
-_SPLIT = "조각을 줄이거나, 큰 조각은 POST /v1/batches 로 알리고 나누어 보내세요."
+_SPLIT = Say(
+    "한 번에 보내는 양을 줄이거나, 큰 데이터는 POST /v1/batches로 먼저 알린 뒤 나누어 보내세요.",
+    "Send less at a time, or announce large data with POST /v1/batches and send it in parts.",
+)
 
 #: 큰 본문을 여럿이 함께 읽으면 메모리가 모자랄 수 있다. 워커마다 하나씩 읽는다.
 _one_body = asyncio.Semaphore(1)
@@ -54,7 +58,15 @@ BatchId = Annotated[int, Path(ge=1, le=2**63 - 1)]
 
 async def identify_sender(request: Request, caller: AnyCaller) -> Sender:
     if not isinstance(caller, Token):
-        raise out_of_scope("넣기 전용 토큰으로만 부를 수 있습니다.", "파일은 화면에서 올리세요.")
+        raise out_of_scope(
+            Say(
+                "쓰기 전용 토큰으로만 호출할 수 있습니다.", "Only a write-only token can call this."
+            ),
+            Say(
+                "파일은 화면의 '파일 가져오기'에서 올리세요.",
+                "To upload a file, use Import on the screen.",
+            ),
+        )
     caller.require(DATA_LOAD)
     async with services(request).state.connection() as conn:
         cursor = await conn.execute(
@@ -70,17 +82,25 @@ def _answer(request: Request, sender: Sender, data: Any, more: bool = False) -> 
     notes = []
     if sender.token.ends_soon is not None:
         notes.append(
-            note(
+            Note(
                 "token_expiring",
-                f"이 토큰은 {sender.token.ends_soon.isoformat()}에 기한이 끝납니다. "
-                "화면에서 새로 발급하세요.",
+                Say(
+                    f"이 토큰은 {sender.token.ends_soon.isoformat()}에 만료됩니다. 화면에서 새 "
+                    "토큰을 발급하세요.",
+                    f"This token expires at {sender.token.ends_soon.isoformat()}. Issue a new one "
+                    "on the screen.",
+                ),
             )
         )
     if more:
         notes.append(
-            note(
+            Note(
                 "too_many_pieces",
-                f"한 번에 {_MOST_PIECES}개까지 받습니다. 답에 없는 조각은 다시 보내세요.",
+                Say(
+                    f"한 번에 {_MOST_PIECES}개까지 받습니다. 응답에 없는 전송은 다시 보내세요.",
+                    f"Up to {_MOST_PIECES} pieces are accepted at a time. Resend any that aren't "
+                    "in the response.",
+                ),
             )
         )
     return success(request.state.request_id, data, notes)
@@ -93,9 +113,15 @@ async def _receive(request: Request) -> bytes:
     except TimeoutError as error:
         raise ApiError(
             "unavailable",
-            f"본문이 {_SLOWEST // 60}분 안에 다 오지 않았습니다.",
+            Say(
+                f"본문이 {_SLOWEST // 60}분 안에 모두 도착하지 않았습니다.",
+                f"The body didn't arrive in full within {_SLOWEST // 60} minutes.",
+            ),
             where=None,
-            what_to_do="잠시 뒤에 다시 보내세요. 되풀이되면 더 작게 나누어 보내세요.",
+            what_to_do=Say(
+                "잠시 뒤에 다시 보내세요. 계속되면 더 작게 나누어 보내세요.",
+                "Try again shortly. If it keeps happening, send smaller parts.",
+            ),
             retry="later",
         ) from error
 
@@ -103,7 +129,12 @@ async def _receive(request: Request) -> bytes:
 def _gzipped(request: Request) -> bool:
     encoding = request.headers.get("content-encoding", "identity").strip().lower()
     if encoding not in ("gzip", "identity"):
-        raise invalid("모르는 압축입니다.", "gzip으로 압축하거나 압축하지 말고 보내세요.")
+        raise invalid(
+            Say("지원하지 않는 압축 형식입니다.", "This compression isn't supported."),
+            Say(
+                "gzip으로 압축하거나 압축하지 않고 보내세요.", "Use gzip, or send it uncompressed."
+            ),
+        )
     return encoding == "gzip"
 
 
@@ -131,15 +162,27 @@ def _known_failure(error: psycopg.Error) -> ApiError | None:
     if isinstance(error, psycopg.errors.QueryCanceled):
         return ApiError(
             "unavailable",
-            "넣는 데에 너무 오래 걸려 그만두었습니다.",
+            Say(
+                "저장하는 데 시간이 너무 오래 걸려 중단했습니다.",
+                "Saving took too long and was stopped.",
+            ),
             where=None,
-            what_to_do="서버가 덜 바쁠 때 다시 보내거나, 조각을 더 작게 나누세요.",
+            what_to_do=Say(
+                "서버가 덜 바쁠 때 다시 보내거나, 더 작게 나누어 보내세요.",
+                "Try again when the server is less busy, or send smaller pieces.",
+            ),
             retry="later",
         )
     if isinstance(error, psycopg.errors.ProgramLimitExceeded):
         return invalid(
-            "DB의 한 행이나 키가 담을 수 있는 크기를 넘는 행이 있습니다.",
-            "키로 쓰는 값을 줄이거나, 컬럼을 나누어 두 표로 보내세요.",
+            Say(
+                "한 행이나 키에 저장할 수 있는 크기를 넘는 행이 있습니다.",
+                "A row or its key is too large to store.",
+            ),
+            Say(
+                "키로 쓰는 값을 줄이거나, 컬럼을 나누어 두 표로 보내세요.",
+                "Use a shorter key, or split the columns into two tables.",
+            ),
             "rows",
         )
     return None
@@ -182,7 +225,13 @@ async def _take_all(
         if len(answers) == _MOST_PIECES:
             return answers, True
         if not line.startswith(b"{"):
-            raise invalid("첫 줄이 조각의 알림이 아닙니다.", "행의 앞에 알림을 한 줄로 적으세요.")
+            raise invalid(
+                Say("첫 줄이 전송 정보가 아닙니다.", "The first line isn't an announcement."),
+                Say(
+                    "행보다 먼저 전송 정보를 한 줄로 적으세요.",
+                    "Put the announcement on one line before the rows.",
+                ),
+            )
         rows = Rows([body])
         answer, go_on = await _take_one(conn, sender, line, rows, request_id)
         answers.append({"index": len(answers), **answer})
@@ -193,7 +242,13 @@ async def _take_all(
         except UnreadableLines:
             return answers, False
     if not answers:
-        raise invalid("보낸 조각이 없습니다.", "알림을 한 줄로 적고 그 아래에 행을 적으세요.")
+        raise invalid(
+            Say("보낸 데이터가 없습니다.", "Nothing was sent."),
+            Say(
+                "전송 정보를 한 줄로 적고, 그 아래에 행을 적으세요.",
+                "Write the announcement on one line and the rows below it.",
+            ),
+        )
     return answers, False
 
 
@@ -221,9 +276,9 @@ def _explain(error: Exception, request_id: str) -> ApiError:
         if isinstance(error, psycopg.OperationalError):
             return ApiError(
                 "unavailable",
-                "DB가 답하지 않습니다.",
+                Say("데이터베이스가 응답하지 않습니다.", "The database isn't responding."),
                 where=None,
-                what_to_do="잠시 뒤에 다시 보내세요.",
+                what_to_do=Say("잠시 뒤에 다시 보내세요.", "Try again shortly."),
                 retry="later",
             )
     return _unexpected(error, request_id)
@@ -234,9 +289,11 @@ def _unexpected(error: Exception, request_id: str) -> ApiError:
     _log.error("%s: %s", request_id, type(error).__qualname__)
     return ApiError(
         "internal_error",
-        "처리하지 못했습니다.",
+        Say("처리하지 못했습니다.", "Something went wrong on the server."),
         where=None,
-        what_to_do="request_id와 함께 서버의 기록을 확인하세요.",
+        what_to_do=Say(
+            "request_id로 서버의 기록을 확인하세요.", "Look up the request_id in the server log."
+        ),
         retry="no",
     )
 
@@ -278,7 +335,11 @@ async def send_part(
         body = await _receive(request)
         digest = await asyncio.to_thread(lambda: hashlib.sha256(body).hexdigest())
         if digest != sha256:
-            raise invalid("받은 본문의 해시가 다릅니다.", "같은 덩어리를 다시 보내세요.", "sha256")
+            raise invalid(
+                Say("받은 본문의 해시가 다릅니다.", "The body doesn't match its hash."),
+                Say("같은 부분을 다시 보내세요.", "Send the same part again."),
+                "sha256",
+            )
         box = PartBox(sender.token.part_key, batch_id, part_no)
         body = await asyncio.to_thread(box.close, body)
         try:
@@ -299,10 +360,17 @@ async def send_part(
                 if ((await cursor.fetchone()) or (0,))[0] > _MOST_HELD:
                     raise ApiError(
                         "unavailable",
-                        "끝내지 않은 조각의 덩어리가 너무 많이 쌓였습니다.",
+                        Say(
+                            "완료하지 않은 전송이 너무 많이 쌓였습니다.",
+                            "Too many parts of unfinished pieces have piled up.",
+                        ),
                         where=None,
-                        what_to_do="앞에 알린 조각을 먼저 끝내세요. 끝내지 않은 것은 하루 뒤에 "
-                        "지워집니다.",
+                        what_to_do=Say(
+                            "먼저 시작한 전송을 완료하세요. 완료하지 않은 전송은 하루 뒤에 "
+                            "지워집니다.",
+                            "Finish the earlier ones first. Unfinished ones are removed after a "
+                            "day.",
+                        ),
                         retry="later",
                     )
                 answer = await answer_for(conn, sender, batch)
@@ -313,8 +381,13 @@ async def send_part(
 
 def _not_open() -> ApiError:
     return conflict(
-        "행을 기다리는 조각이 아닙니다.",
-        "GET /v1/batches/{batch_id} 로 상태를 보고, 다시 보내려면 알리는 것부터 하세요.",
+        Say("행을 기다리는 전송이 아닙니다.", "This piece isn't waiting for rows."),
+        Say(
+            "GET /v1/batches/{batch_id}에서 상태를 확인하세요. 다시 보내려면 처음부터 새로 "
+            "시작하세요.",
+            "Check its status with GET /v1/batches/{batch_id}. To resend it, start over from the "
+            "announcement.",
+        ),
         "batch_id",
     )
 
@@ -360,9 +433,16 @@ async def finish_batch(
                     received = (await answer_for(conn, sender, batch))["received_parts"]
                     if received != list(range(1, body.parts + 1)):
                         raise conflict(
-                            "보냈다고 한 덩어리의 수와 받은 것이 다릅니다.",
-                            "GET /v1/batches/{batch_id} 의 received_parts를 보고 빠진 것을 "
-                            "보내세요.",
+                            Say(
+                                "보냈다고 알린 부분의 수와 받은 수가 다릅니다.",
+                                "The number of parts received doesn't match the number announced.",
+                            ),
+                            Say(
+                                "GET /v1/batches/{batch_id}의 received_parts를 확인하고 빠진 "
+                                "부분을 보내세요.",
+                                "Check received_parts in GET /v1/batches/{batch_id} and send the "
+                                "missing parts.",
+                            ),
                             "parts",
                         )
                     answer = await finish(conn, sender, batch, Rows(bodies()))

@@ -14,6 +14,7 @@ from automaticdb.loading.numbers import WHOLE
 from automaticdb.loading.plan import Mode
 from automaticdb.loading.rows import Staged
 from automaticdb.loading.sealing import BatchSeal
+from automaticdb.say import Say
 from automaticdb.web.envelope import ApiError
 from automaticdb.web.load_sql import Column, LoadSql, Table, changed_since, read_table, undo
 
@@ -27,21 +28,24 @@ GONE_SHARE = 0.2
 _FEW_ROWS = 2000
 
 
-def conflict(message: str, what_to_do: str, where: str | None = None) -> ApiError:
+def conflict(message: Say, what_to_do: Say, where: str | None = None) -> ApiError:
     return ApiError("conflict", message, where=where, what_to_do=what_to_do, retry="after_fix")
 
 
-def invalid(message: str, what_to_do: str, where: str | None = None) -> ApiError:
+def invalid(message: Say, what_to_do: Say, where: str | None = None) -> ApiError:
     return ApiError(
         "invalid_request", message, where=where, what_to_do=what_to_do, retry="after_fix"
     )
 
 
-async def read_body(request: Request, what_to_do: str) -> bytes:
+async def read_body(request: Request, what_to_do: Say) -> bytes:
     """본문을 끝까지 받는다. `what_to_do`는 너무 클 때 할 일이다."""
     too_large = ApiError(
         "too_large",
-        f"한 번에 {MOST_BYTES // 1024 // 1024}MB까지 받습니다.",
+        Say(
+            f"한 번에 {MOST_BYTES // 1024 // 1024}MB까지 받을 수 있습니다.",
+            f"Up to {MOST_BYTES // 1024 // 1024} MB can be sent at a time.",
+        ),
         where=None,
         what_to_do=what_to_do,
         retry="after_fix",
@@ -65,9 +69,12 @@ async def read_body(request: Request, what_to_do: str) -> bytes:
 def no_table(where: str) -> ApiError:
     return ApiError(
         "table_not_available",
-        "그런 표가 없습니다.",
+        Say("표를 찾을 수 없습니다.", "Table not found."),
         where=where,
-        what_to_do="GET /v1/tables 로 쓸 수 있는 표를 확인하세요.",
+        what_to_do=Say(
+            "표 목록(GET /v1/tables)에서 이름을 확인하세요.",
+            "Check the name in the list of tables (GET /v1/tables).",
+        ),
         retry="after_fix",
     )
 
@@ -75,9 +82,9 @@ def no_table(where: str) -> ApiError:
 def busy() -> ApiError:
     return ApiError(
         "unavailable",
-        "다른 일이 이 표를 쓰고 있습니다.",
+        Say("다른 작업이 이 표를 사용하고 있습니다.", "Another task is using this table."),
         where=None,
-        what_to_do="잠시 뒤에 다시 하세요.",
+        what_to_do=Say("잠시 뒤에 다시 시도하세요.", "Try again shortly."),
         retry="later",
     )
 
@@ -94,8 +101,16 @@ async def usable_key(conn: psycopg.AsyncConnection) -> tuple[str, bytes]:
     row = await cursor.fetchone()
     if row is None or not row[2]:
         raise conflict(
-            "번호를 잠그는 열쇠가 이 PC에 없습니다.",
-            "서버 PC에서 `automaticdb number-key --restore`로 적어 둔 열쇠를 되살리세요.",
+            Say(
+                "가려진 번호의 암호화 키가 서버 PC에 없습니다.",
+                "The encryption key for masked numbers isn't on the server.",
+            ),
+            Say(
+                "서버 PC의 터미널에서 `automaticdb number-key --restore`를 실행하고, 보관해 둔 "
+                "키를 입력하세요.",
+                "Run `automaticdb number-key --restore` in a terminal on the server and enter "
+                "the key you kept.",
+            ),
         )
     return row[0], row[1]
 
@@ -262,10 +277,13 @@ async def take_back(
             raise no_table("batch_id")
         later = await changed_since(conn, table, batches)
         if later is not None:
+            called = await _call_batch(conn, later)
             raise conflict(
-                f"뒤에 들어온 {await _call_batch(conn, later)}이 같은 행을 바꾸거나 그대로"
-                " 두었습니다.",
-                "뒤의 것부터 되돌리세요.",
+                Say(
+                    f"나중에 저장한 데이터가 같은 행을 사용하고 있습니다: {called.ko}",
+                    f"Data saved later uses the same rows: {called.en}",
+                ),
+                Say("나중에 저장한 것부터 되돌리세요.", "Undo the later one first."),
             )
         for statement in undo(table, batches):
             await conn.execute(statement)
@@ -278,15 +296,22 @@ async def take_back(
         raise busy() from error
     except (psycopg.IntegrityError, psycopg.DataError) as error:
         raise conflict(
-            "그 뒤에 표의 모양이나 행이 바뀌어 되돌릴 수 없습니다.",
-            "뒤에 한 것을 먼저 되돌리세요.",
+            Say(
+                "그 뒤에 표의 구조나 행이 바뀌어 되돌릴 수 없습니다.",
+                "This can't be undone because the table's structure or rows changed afterward.",
+            ),
+            Say("나중에 한 변경을 먼저 되돌리세요.", "Undo the later changes first."),
         ) from error
 
 
-async def _call_batch(conn: psycopg.AsyncConnection, batch_id: int) -> str:
+async def _call_batch(conn: psycopg.AsyncConnection, batch_id: int) -> Say:
     """화면에서 찾을 수 있는 이름. 프로그램이 보낸 조각은 번호가 아니라 수집으로 보인다."""
     cursor = await conn.execute(
         "SELECT run_id, piece_no FROM load.batch WHERE batch_id = %s", [batch_id]
     )
     run_id, piece_no = await cursor.fetchone() or (None, None)
-    return f"수집 {run_id}의 {piece_no}번 조각" if run_id else f"{batch_id}번"
+    return (
+        Say(f"수집 {run_id}의 {piece_no}번 전송", f"piece {piece_no} of run {run_id}")
+        if run_id
+        else Say(f"{batch_id}번", f"No. {batch_id}")
+    )

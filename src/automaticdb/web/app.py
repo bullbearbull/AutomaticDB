@@ -18,6 +18,7 @@ from starlette.exceptions import HTTPException
 from automaticdb import __version__
 from automaticdb.access.passkey import local_site
 from automaticdb.access.permission import DATA_READ
+from automaticdb.say import Say, answer_in
 from automaticdb.web import (
     admin,
     batches,
@@ -30,7 +31,7 @@ from automaticdb.web import (
     screen,
 )
 from automaticdb.web.caller import AnyCaller, Token, check_table
-from automaticdb.web.envelope import ApiError, failure, new_request_id, note, success
+from automaticdb.web.envelope import ApiError, Note, failure, new_request_id, success
 from automaticdb.web.invalid import explain, unreadable
 from automaticdb.web.services import make_services
 
@@ -38,16 +39,20 @@ _log = logging.getLogger("uvicorn.error")
 
 _UNAVAILABLE = ApiError(
     "unavailable",
-    "DB가 답하지 않습니다.",
+    Say("데이터베이스가 응답하지 않습니다.", "The database isn't responding."),
     where=None,
-    what_to_do="잠시 뒤에 다시 부르세요.",
+    what_to_do=Say("잠시 뒤에 다시 시도하세요.", "Try again shortly."),
     retry="later",
 )
 
-_NOTHING_DESIGNATED = note(
+_NOTHING_DESIGNATED = Note(
     "nothing_designated",
-    "내보내기로 정한 컬럼이 없어 토큰으로 볼 수 있는 표가 없습니다. "
-    "컬럼마다 내보내기를 정하는 기능은 아직 없습니다.",
+    Say(
+        "내보내기를 허용한 컬럼이 없어 토큰으로 볼 수 있는 표가 없습니다. 컬럼별로 내보내기를 "
+        "허용하는 기능은 아직 없습니다.",
+        "Tokens see no tables, because no column is allowed to be exported. That setting isn't "
+        "available yet.",
+    ),
 )
 
 
@@ -76,7 +81,7 @@ def create_app() -> FastAPI:
         docs_url=None,
         redoc_url=None,
         openapi_url="/v1/openapi.json",
-        responses={"4XX": {"description": "ok가 false이고 error에 까닭과 할 일이 있다."}},
+        responses={"4XX": {"description": "ok가 false이고, error에 사유와 해결 방법이 있습니다."}},
     )
     app.state.services = tools
     app.include_router(login.router)
@@ -92,6 +97,7 @@ def create_app() -> FastAPI:
         request: Request, call_next: Callable[[Request], Awaitable[Response]]
     ) -> Response:
         request.state.request_id = new_request_id()
+        answer_in(request.headers.get("accept-language"))
         # 이 주소로 부른 것만 받는다.
         host = request.headers.get("host", "").lower()
         origin = request.headers.get("origin")
@@ -100,9 +106,15 @@ def create_app() -> FastAPI:
                 request.state.request_id,
                 ApiError(
                     "invalid_request",
-                    "이 주소에서 온 요청은 받지 않습니다.",
+                    Say(
+                        "이 주소에서 보낸 요청은 받지 않습니다.",
+                        "Requests from this address aren't accepted.",
+                    ),
                     where=None,
-                    what_to_do=f"http://localhost:{port} 로 부르세요.",
+                    what_to_do=Say(
+                        f"http://localhost:{port} 로 접속하세요.",
+                        f"Use http://localhost:{port} instead.",
+                    ),
                     retry="no",
                 ),
                 status=403,
@@ -119,9 +131,12 @@ def create_app() -> FastAPI:
                 request.state.request_id,
                 ApiError(
                     "internal_error",
-                    "처리하지 못했습니다.",
+                    Say("처리하지 못했습니다.", "Something went wrong on the server."),
                     where=None,
-                    what_to_do="request_id와 함께 서버의 기록을 확인하세요.",
+                    what_to_do=Say(
+                        "request_id로 서버의 기록을 확인하세요.",
+                        "Look up the request_id in the server log.",
+                    ),
                     retry="no",
                 ),
             )
@@ -150,9 +165,15 @@ def create_app() -> FastAPI:
             request.state.request_id,
             ApiError(
                 "not_found",
-                "그런 주소나 방법이 없습니다.",
+                Say(
+                    "없는 주소이거나 지원하지 않는 메서드입니다.",
+                    "That address or method doesn't exist.",
+                ),
                 where=None,
-                what_to_do="GET /v1/openapi.json 에서 쓸 수 있는 주소를 확인하세요.",
+                what_to_do=Say(
+                    "GET /v1/openapi.json에서 사용할 수 있는 주소를 확인하세요.",
+                    "See the available addresses at GET /v1/openapi.json.",
+                ),
                 retry="no",
             ),
             status=error.status_code,
@@ -166,17 +187,24 @@ def create_app() -> FastAPI:
         notes = []
         if not registered:
             notes.append(
-                note(
+                Note(
                     "no_person",
-                    "아직 등록한 사람이 없습니다. `automaticdb setup-code`를 실행하세요.",
+                    Say(
+                        "아직 등록된 사용자가 없습니다. `automaticdb setup-code`를 실행하세요.",
+                        "No one is registered yet. Run `automaticdb setup-code`.",
+                    ),
                 )
             )
         if not dedicated:
             notes.append(
-                note(
+                Note(
                     "shared_account",
-                    "사용자 계정으로 돌고 있습니다. "
-                    "이 계정으로 켠 다른 프로그램도 데이터를 읽고 바꿀 수 있습니다.",
+                    Say(
+                        "일반 사용자 계정으로 실행 중입니다. 이 계정으로 실행한 다른 프로그램도 "
+                        "데이터를 읽고 바꿀 수 있습니다.",
+                        "Running under a regular user account. Other programs run by this "
+                        "account can also read and change the data.",
+                    ),
                 )
             )
         return success(
@@ -228,10 +256,14 @@ def create_app() -> FastAPI:
         notes = []
         if more:
             notes.append(
-                note(
+                Note(
                     "truncated",
-                    f"{body.limit}행까지만 담았습니다. 뒤에 더 있습니다. "
-                    f"조건을 더하거나 limit을 {query.MAX_ROWS}까지 늘리세요.",
+                    Say(
+                        f"결과가 더 있지만 {body.limit}행까지만 보냈습니다. 조건을 추가하거나 "
+                        f"limit을 {query.MAX_ROWS}까지 늘리세요.",
+                        f"Only the first {body.limit} rows are included. Add conditions or raise "
+                        f"limit, up to {query.MAX_ROWS}.",
+                    ),
                 )
             )
         return success(request.state.request_id, data, notes)
@@ -244,9 +276,15 @@ def create_app() -> FastAPI:
             await check_table(conn, token, name, where)
         raise ApiError(
             "table_not_available",
-            "내보내기로 정한 컬럼이 없는 표입니다.",
+            Say(
+                "내보내기를 허용한 컬럼이 없는 표입니다.",
+                "This table has no columns allowed to be exported.",
+            ),
             where=where,
-            what_to_do="GET /v1/tables 로 이 토큰이 쓸 수 있는 표를 확인하세요.",
+            what_to_do=Say(
+                "GET /v1/tables에서 이 토큰으로 볼 수 있는 표를 확인하세요.",
+                "See the tables this token can read at GET /v1/tables.",
+            ),
             retry="no",
         )
 

@@ -29,7 +29,7 @@ def set_needed(conn: psycopg.Connection, account_id: int | None, count: int) -> 
         account_id,
         "change_devices.set",
         {"devices": count, "before": before},
-        f"변경에 필요한 기기의 수를 {before}개에서 {count}개로 바꿨습니다.",
+        f"변경에 필요한 패스키 수를 {before}개에서 {count}개로 바꿨습니다.",
     )
 
 
@@ -47,14 +47,14 @@ def _lower(conn: psycopg.Connection, count: int) -> int:
             return 0
         if not 1 <= count < now:
             print(
-                f"지금은 {now}개입니다. 이 명령으로는 1개까지 낮추기만 합니다. "
-                "올리는 것은 화면의 '설정'에서 하세요.",
+                f"지금은 {now}개입니다. 이 명령으로는 낮출 수만 있습니다. "
+                "늘리려면 화면의 '설정'에서 바꾸세요.",
                 file=sys.stderr,
             )
             return 1
         set_needed(conn, None, count)
     if count == 1:
-        print("이제 기기 하나로 토큰을 발급하고 표를 지우고 설정을 바꿉니다.")
+        print("이제 패스키 하나로 토큰을 발급하고, 표를 삭제하고, 설정을 바꿀 수 있습니다.")
     return 0
 
 
@@ -64,16 +64,19 @@ def main() -> int:
         with connect(folder) as conn:
             if words:
                 return _lower(conn, int(words[0]))
-            print(f"변경에 필요한 기기의 수: {needed(conn)}개")
+            print(f"변경에 필요한 패스키 수: {needed(conn)}개")
             return 0
     except psycopg.OperationalError:
-        print("DB에 붙지 못했습니다. `automaticdb start`로 먼저 켜세요.", file=sys.stderr)
+        print(
+            "데이터베이스에 연결하지 못했습니다. 먼저 `automaticdb start`로 실행하세요.",
+            file=sys.stderr,
+        )
         return 1
     except psycopg.errors.UndefinedColumn:
         # 프로그램만 새것이고 DB는 아직 예전 것이다. 켤 때 고친다.
         print(
-            "새 판으로 다시 켜지 않았습니다. `automaticdb stop`으로 끄고"
-            " `automaticdb start`로 켠 뒤에 하세요.",
+            "업데이트한 뒤 다시 시작하지 않았습니다. `automaticdb stop`으로 종료하고"
+            " `automaticdb start`로 다시 실행하세요.",
             file=sys.stderr,
         )
         return 1

@@ -32,12 +32,12 @@ CREATE TABLE business.sample_purchase_order (
 
 #: 표의 이름, 화면의 이름, 한 줄의 뜻, 설명
 _TABLE_ENTRIES = [
-    ("sample_supplier", "거래처(예시)", "거래처 하나", "지어낸 자료다."),
+    ("sample_supplier", "거래처(예시)", "거래처 1곳", "예시로 만든 데이터입니다."),
     (
         "sample_purchase_order",
         "발주내역(예시)",
-        "발주 한 건",
-        "지어낸 자료다. 취소한 발주도 들어 있다.",
+        "발주 1건",
+        "예시로 만든 데이터입니다. 취소한 발주도 들어 있습니다.",
     ),
 ]
 
@@ -45,13 +45,21 @@ _TABLE_ENTRIES = [
 _COLUMN_ENTRIES = [
     ("sample_supplier", "supplier_id", "거래처 번호", "", None, True, "L0"),
     ("sample_supplier", "supplier_name", "거래처명", "", None, False, "L0"),
-    ("sample_supplier", "contact_name", "담당자", "빈 값은 모른다는 뜻이다.", None, False, "L2"),
+    (
+        "sample_supplier",
+        "contact_name",
+        "담당자",
+        "비어 있으면 모른다는 뜻입니다.",
+        None,
+        False,
+        "L2",
+    ),
     ("sample_purchase_order", "order_no", "발주번호", "", None, True, "L0"),
     (
         "sample_purchase_order",
         "supplier_id",
         "거래처 번호",
-        "sample_supplier.supplier_id를 가리킨다.",
+        "sample_supplier.supplier_id를 참조합니다.",
         None,
         False,
         "L0",
@@ -61,7 +69,7 @@ _COLUMN_ENTRIES = [
         "sample_purchase_order",
         "amount_krw",
         "금액",
-        "부가세가 들어 있지 않다. 빈 값은 아직 정하지 않았다는 뜻이다.",
+        "부가세를 뺀 금액입니다. 비어 있으면 아직 정하지 않았다는 뜻입니다.",
         "KRW",
         False,
         "L0",
@@ -142,9 +150,12 @@ def main() -> int:
         ) as conn:
             added = insert(conn)
     except psycopg.OperationalError:
-        print("DB에 붙지 못했습니다. `automaticdb start`로 먼저 켜세요.", file=sys.stderr)
+        print(
+            "데이터베이스에 연결하지 못했습니다. 먼저 `automaticdb start`로 실행하세요.",
+            file=sys.stderr,
+        )
         return 1
-    print("지어낸 자료를 넣었습니다." if added else "지어낸 자료가 이미 있습니다.")
+    print("예시 데이터를 넣었습니다." if added else "예시 데이터가 이미 있습니다.")
     return 0
 
 
