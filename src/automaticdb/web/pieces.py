@@ -65,6 +65,8 @@ Stop = Literal[
 
 #: 사람이 봐야 하는 새 자료를 이만큼까지 받는다. 이름만 바꿔 가며 화면을 채우지 못하게 한다.
 _MOST_UNCONFIRMED = 200
+#: 컬럼 하나에 적어 두는 개인정보의 종류.
+_MOST_PII = 20
 #: 시계가 조금 어긋난 것은 봐준다. 먼 앞날의 것을 받으면 그 뒤로 온 것이 모두 옛것이 된다.
 _CLOCK_SLACK = timedelta(days=1)
 #: 묶음이 작으면 몇 행만 줄어도 비율이 크다. 이만큼까지는 묻지 않는다.
@@ -568,20 +570,22 @@ def _merge(
 ) -> list[dict[str, Any]]:
     """컬럼은 조각마다 다를 수 있다. 지금까지 온 것을 모두 모아 한 번에 묻는다."""
     columns = {column["name"]: column for column in shown}
-    now = {
-        column.target_column: {
-            "name": column.target_column,
+    now = {}
+    for column in told.columns:
+        name = column.target_column
+        before = columns.get(name)
+        was = before or {"sensitivity": None, "pii_types": []}
+        levels = [one for one in (was["sensitivity"], column.sensitivity) if one]
+        now[name] = {
+            "name": name,
             "source": column.source_column,
             "type": column.kind,
             "required": not column.nullable,
-            "sensitivity": column.sensitivity,
-            "pii_types": list(column.pii_types),
-            "seen": merge(
-                columns.get(column.target_column, {}).get("seen"), seen.get(column.target_column)
-            ),
+            # 한 번이라도 개인정보라고 적었으면, 다음 조각에 적지 않아도 남긴다.
+            "sensitivity": max(levels, default=None),
+            "pii_types": list(dict.fromkeys([*was["pii_types"], *column.pii_types]))[:_MOST_PII],
+            "seen": merge(was.get("seen"), seen.get(name), is_first=before is None),
         }
-        for column in told.columns
-    }
     columns |= now
     return list(columns.values() if len(columns) <= MOST_COLUMNS else now.values())
 

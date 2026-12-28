@@ -409,7 +409,7 @@ const EN = {
     numberChange: "Change ID number handling",
     notFound: (level) => `${level} · not checked`,
     detected: (level) => `${level} · automatic`,
-    levelJudged: "Classified automatically from the values. Some personal data, such as names, can't be found this way. Saving marks it as checked.",
+    levelJudged: "Classified automatically from what the program marked, earlier data and the values. Some personal data, such as names, can't be found this way. Saving marks it as checked.",
     link: "Link to another table",
     linkNote: "Once linked, rows with a value that isn't in the linked table's key aren't saved.",
     linkTo: "Table to link",
@@ -471,6 +471,7 @@ const EN = {
     keepSure: "Save without masking",
     oneByOne: "Choose by column",
     settled: "Set up. The data is saved the next time the program sends it.",
+    lookAgain: "The list is up to date now. Check it and try again.",
     dismissed: "Dismissed. It appears again if the program sends it again.",
 
     stopped: (n) => `${plural(n, "piece")} on hold`,
@@ -581,7 +582,7 @@ const EN = {
     looksNumber: "Has values that look like ID or card numbers",
 
     markedAs: (types) => `Marked by the program as: ${types}`,
-    sources: { sender: "marked by the program", known: "same as before", rule: "a guess" },
+    sources: { sender: "marked by the program", known: "same as earlier data", rule: "a guess" },
     withSource: (name, source) => (source ? `${name} (${source})` : name),
 
     columns: (taken, left) => `View ${plural(taken, "column")}${left ? ` (${count(left)} not saved)` : ""} and database name`,

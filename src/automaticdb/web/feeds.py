@@ -150,13 +150,16 @@ async def list_feeds(request: Request, person: LoggedIn) -> JSONResponse:
 
 
 async def _fill_in(conn: psycopg.AsyncConnection, feeds: list[dict[str, Any]]) -> None:
-    """물어 둔 컬럼 가운데 처음 보는 것마다, 먼저 채워 둘 값을 적는다."""
+    """물어 둔 컬럼 가운데 처음 보는 것마다, 먼저 채워 둘 값을 적는다.
+
+    넣던 표가 없어졌으면 모두 처음 보는 것과 같다.
+    """
     asked = [
         (feed, column)
         for feed in feeds
         if feed["proposal"]
         for column in feed["proposal"]["columns"]
-        if column["name"] not in feed["columns"]
+        if not feed["table"] or feed["table_hidden"] or column["name"] not in feed["columns"]
     ]
     known = await _find_known(conn, {(feed["service"], c["name"]) for feed, c in asked})
     for feed, column in asked:
@@ -170,7 +173,7 @@ async def _fill_in(conn: psycopg.AsyncConnection, feeds: list[dict[str, Any]]) -
 async def _find_known(
     conn: psycopg.AsyncConnection, wanted: set[tuple[str, str]]
 ) -> dict[tuple[str, str], Known]:
-    """같은 프로그램이 같은 이름으로 보내 온 컬럼을 앞서 어떻게 정했는가."""
+    """같은 프로그램이 같은 이름으로 보내 온 컬럼을 앞서 어떻게 정했는가. 숨긴 컬럼에서도 배운다."""
     if not wanted:
         return {}
     services, names = zip(*wanted, strict=True)
@@ -182,25 +185,36 @@ async def _find_known(
                max(e.sensitivity) OVER (PARTITION BY f.service, one.key),
                first_value(e.replacement) OVER (
                    PARTITION BY f.service, one.key
-                   ORDER BY e.replacement IS NULL OR e.replacement = 'keep', f.confirmed_at DESC)
+                   ORDER BY e.replacement IS NULL OR e.replacement = 'keep', f.confirmed_at DESC),
+               e.is_key
         FROM load.feed f
         CROSS JOIN LATERAL jsonb_each_text(f.columns) one
         JOIN unnest(%s::text[], %s::text[]) asked (service, name)
             ON asked.service = f.service AND asked.name = one.key
         JOIN catalog.column_entry e
-            ON e.column_id = one.value::bigint AND e.table_id = f.table_id AND e.hidden_at IS NULL
+            ON e.column_id = one.value::bigint AND e.table_id = f.table_id
         JOIN catalog.table_entry t ON t.table_id = e.table_id
         JOIN pg_attribute a ON a.attrelid = to_regclass('business.' || t.name)
             AND a.attname = e.name AND NOT a.attisdropped
-        ORDER BY f.service, one.key, f.confirmed_at DESC, f.feed_id
+        ORDER BY f.service, one.key, e.hidden_at IS NOT NULL, f.confirmed_at DESC, f.feed_id
         """,
         [list(services), list(names)],
     )
     return {
         (service, name): Known(
-            label, description, unit, kind, level, hiding if hiding != "keep" else None
+            label, description, unit, kind, level, hiding if hiding != "keep" else None, is_key
         )
-        for service, name, label, description, unit, kind, level, hiding in await cursor.fetchall()
+        for (
+            service,
+            name,
+            label,
+            description,
+            unit,
+            kind,
+            level,
+            hiding,
+            is_key,
+        ) in await cursor.fetchall()
     }
 
 

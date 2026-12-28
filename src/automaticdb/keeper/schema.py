@@ -581,7 +581,8 @@ def confirm_feeds(conn: psycopg.Connection, job: ConfirmFeeds) -> dict[str, Any]
                 with _explained():
                     tables.append(_confirm_feed(schema, job.account_id, one))
             except Refusal as refusal:
-                raise Refusal(refusal.reason, where=f"feeds[{index}]") from refusal
+                where = f"feeds[{index}]" + (f".{refusal.where}" if refusal.where else "")
+                raise Refusal(refusal.reason, where=where) from refusal
     return {"tables": tables}
 
 
@@ -591,7 +592,7 @@ def _confirm_feed(schema: psycopg.Connection, account_id: int, choice: FeedChoic
     feed = schema.execute(
         # 넣는 중인 조각이 이 행을 가리키고 있어도 된다.
         "SELECT service, dataset, table_id, columns, coalesce(proposal, sent) ->> 'mode',"
-        " renewed, confirmed_at"
+        " renewed, confirmed_at, proposed_at"
         " FROM load.feed WHERE feed_id = %s FOR NO KEY UPDATE",
         [feed_id],
     ).fetchone()
@@ -599,6 +600,8 @@ def _confirm_feed(schema: psycopg.Connection, account_id: int, choice: FeedChoic
         raise Refusal("no_such_feed")
     if feed[6] != choice.confirmed_at:
         raise Refusal("feed_changed")
+    if feed[7] != choice.proposed_at:
+        raise Refusal("feed_asked_again", where="proposed_at")
     if plan.new_table is not None:
         table_id = _create(schema, plan.new_table)
     else:

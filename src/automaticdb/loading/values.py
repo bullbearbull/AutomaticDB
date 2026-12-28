@@ -121,6 +121,11 @@ class Guess:
         self._left = [kind for kind in self._left if fits(plain, kind)]
 
     @property
+    def is_open(self) -> bool:
+        """글자가 아닌 타입이 아직 남아 있는가."""
+        return bool(self._left)
+
+    @property
     def left(self) -> list[ColumnType]:
         """지금까지 본 값이 모두 들어가는 타입."""
         return list(self._left)

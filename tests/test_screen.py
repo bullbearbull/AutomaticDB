@@ -729,7 +729,7 @@ def test_what_is_filled_in_is_added_at_once(screen: Screen) -> None:
     screen.button("모두 추가")
     screen.title("새 데이터 2종 저장 설정")
     expect(page.get_by_role("status")).to_contain_text("서로 맞지 않는 데이터가 있어")
-    expect(page.get_by_text("phone (앞서 설정한 값)")).to_have_count(2)
+    expect(page.get_by_text("phone (이전 데이터와 동일)")).to_have_count(2)
     page.get_by_role("checkbox", name="b", exact=True).uncheck()
     screen.button("표 1개 만들고 연동 시작")
     expect(page.get_by_role("status")).to_contain_text("설정했습니다")
@@ -759,6 +759,35 @@ def test_what_is_filled_in_is_added_at_once(screen: Screen) -> None:
     expect(page.get_by_role("status")).to_contain_text("설정했습니다")
     assert program.one(shaped)["state"] == "loaded"
     assert screen.problems == []
+
+
+def test_what_came_after_the_list_was_drawn_is_looked_at_again(screen: Screen) -> None:
+    page = screen.page
+    program = connect(screen, "people")
+    program.one(Piece("people", ["id", "tel"], [("1", None)], ["id"]))
+    screen.button("프로그램 연동")
+    item = page.get_by_role("listitem")
+    expect(item).not_to_contain_text("개인정보로 분류하는 컬럼")
+    # 누르기 전에 온 것이 채워 둔 값을 바꿨으면, 바뀐 것을 보인 뒤에 추가한다.
+    piece = Piece("people", ["id", "tel"], [("2", "010-0000-0000")], ["id"])
+    program.one(piece)
+    screen.button("추가")
+    status = page.get_by_role("status")
+    expect(status).to_contain_text("미리 입력한 값이 달라졌습니다")
+    expect(item).to_contain_text("개인정보로 분류하는 컬럼: tel.")
+
+    # 폼을 열어 둔 사이이면 적은 것을 지우지 않고 알린다.
+    screen.button("자세히 보기")
+    program.one(Piece("people", ["id", "tel", "memo"], [("3", None, "글")], ["id"]))
+    screen.button("표 만들고 연동 시작")
+    expect(page.get_by_text("목록을 다시 열어 바뀐 값을 확인하세요")).to_be_visible()
+    screen.button("프로그램 연동")
+
+    # 보이는 것이 그대로이면 다시 묻지 않는다.
+    program.one(Piece("people", ["id", "tel"], [(str(n), str(n)) for n in range(30)], ["id"]))
+    screen.button("추가")
+    expect(status).to_contain_text("설정했습니다")
+    assert program.one(piece)["state"] == "loaded"
 
 
 def test_datasets_of_one_table_agree_before_they_are_sent(screen: Screen) -> None:

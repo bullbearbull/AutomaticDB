@@ -729,8 +729,9 @@ async function showDecide(feeds, found = { numbers: [], renewed: [] }, isSure = 
       return tell(T.decide.clash, true);
     }
     try {
-      await call("/v1/feeds/confirm", { feeds: some.map((one) => seenAs(one.feed, one.draft.plan())) });
+      await confirmFeeds(some.map((one) => [one.feed, one.draft.plan()]));
     } catch (error) {
+      if (isAskedAgain(error) && !title.isConnected) return lookAgain(error);
       const at = error instanceof ApiError && /^feeds\[(\d+)\]/.exec(error.where || "");
       if (!at) throw error;
       const one = some[Number(at[1])];

@@ -350,6 +350,8 @@ class FeedChoice(Strict):
     feed_id: Annotated[int, Field(ge=1, le=2**63 - 1)]
     #: 목록에서 본, 마지막으로 확정한 때. 그 뒤에 다시 확정했으면 모르고 덮지 않는다.
     confirmed_at: Annotated[AwareDatetime, Field(strict=False)] | None
+    #: 목록에서 본, 마지막으로 물은 때. 그 뒤에 온 것이 채워 둔 값을 바꿨을 수 있다.
+    proposed_at: Annotated[AwareDatetime, Field(strict=False)] | None
     plan: FeedPlan
 
 

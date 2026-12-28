@@ -430,7 +430,7 @@ const KO = {
     // 등급을 먼저 채워 둔 뒤로 사람이 보지 않은 컬럼. 앞의 것은 찾은 것이 없었다는 뜻이다.
     notFound: (level) => `${level} · 확인 전`,
     detected: (level) => `${level} · 자동 분류`,
-    levelJudged: "값을 보고 자동으로 분류했습니다. 사람 이름처럼 찾아내지 못하는 것도 있습니다. 저장하면 확인한 것으로 기록합니다.",
+    levelJudged: "프로그램의 표시, 이전 데이터, 값의 모양을 보고 자동으로 분류했습니다. 사람 이름처럼 찾아내지 못하는 것도 있습니다. 저장하면 확인한 것으로 기록합니다.",
     link: "다른 표와 연결",
     linkNote: "연결하면, 연결한 표의 키에 없는 값이 들어 있는 행은 저장하지 않습니다.",
     linkTo: "연결할 표",
@@ -493,6 +493,7 @@ const KO = {
     keepSure: "가리지 않고 저장",
     oneByOne: "컬럼별로 선택",
     settled: "설정했습니다. 프로그램이 다시 보내면 저장됩니다.",
+    lookAgain: "목록을 새로 불러왔습니다. 확인하고 다시 누르세요.",
     dismissed: "무시했습니다. 프로그램이 다시 보내면 다시 표시됩니다.",
 
     stopped: (n) => `보류된 전송이 ${count(n)}건 있습니다`,
@@ -606,7 +607,7 @@ const KO = {
 
     markedAs: (types) => `프로그램이 표시한 유형: ${types}`,
     // 먼저 채워 둔 값이 어디서 왔는가. 사람이 정한 것에는 적지 않는다.
-    sources: { sender: "프로그램이 표시", known: "앞서 설정한 값", rule: "자동 추정" },
+    sources: { sender: "프로그램이 표시", known: "이전 데이터와 동일", rule: "자동 추정" },
     withSource: (name, source) => (source ? `${name} (${source})` : name),
 
     columns: (taken, left) => `컬럼 ${count(taken)}개${left ? `(저장 안 함 ${count(left)}개)` : ""}와 DB 이름 보기`,

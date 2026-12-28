@@ -217,17 +217,55 @@ function numbersTurn(feed, numbers, notSealable) {
 
 const sameColumns = (feed) => Object.entries(feed.columns).map(([name, column]) => ({ name, column }));
 
-// 확정할 자료 하나. 이 화면을 연 뒤에 누가 다시 정했으면 서버가 거절한다.
-const seenAs = ({ feed_id, confirmed_at }, plan) => ({ feed_id, confirmed_at, plan });
+// 확정할 자료 하나. 이 화면을 연 뒤에 누가 다시 정했거나 새로 물은 것이 있으면 서버가 거절한다.
+const seenAs = ({ feed_id, confirmed_at, proposed_at }, plan) => ({ feed_id, confirmed_at, proposed_at, plan });
+
+// 자료에서 사람이 보고 답한 것. 훑은 값이 늘었을 뿐이면 같다.
+const askOf = ({ proposal }) =>
+  proposal &&
+  JSON.stringify([
+    proposal.reasons, proposal.missing, proposal.mode, proposal.keys, [...(proposal.numbers || [])].sort(),
+    proposal.columns
+      .map(({ name, source, type, pii_types, filled, seen }) => [name, source, type, pii_types, filled, seen?.number])
+      .sort(([one], [other]) => (one < other ? -1 : 1)),
+  ]);
+
+// 확정한다. 그 사이에 새 데이터가 왔어도 사람이 본 것이 그대로이면 그대로 확정한다.
+async function confirmFeeds(choices) {
+  const send = () => call("/v1/feeds/confirm", { feeds: choices.map(([feed, plan]) => seenAs(feed, plan)) });
+  try {
+    return await send();
+  } catch (error) {
+    if (!isAskedAgain(error)) throw error;
+    const now = new Map((await call("/v1/feeds")).data.feeds.map((feed) => [feed.feed_id, feed]));
+    for (const [feed] of choices) {
+      const one = now.get(feed.feed_id);
+      if (!one || askOf(one) !== askOf(feed)) throw error;
+    }
+    for (const [feed] of choices) feed.proposed_at = now.get(feed.feed_id).proposed_at;
+    return send();
+  }
+}
+
+const isAskedAgain = (error) => error instanceof ApiError && (error.where || "").endsWith(".proposed_at");
+
+// 채워 둔 값이 달라졌으면 목록을 새로 그려 다시 보게 한다.
+async function lookAgain(error) {
+  await showFeeds();
+  tell(`${error.message} ${T.feeds.lookAgain}`, true);
+}
 
 // 넣는 표와 방법은 그대로 두고, 적은 것만 바꿔 확정한다.
 async function settleFeed(feed, change) {
   const { table, mode, group_by } = feed;
   // 숨긴 컬럼에 정해 둔 것은 서버가 그대로 둔다.
   const renewed = feed.renewed.filter((name) => feed.columns[name]);
-  await call("/v1/feeds/confirm", {
-    feeds: [seenAs(feed, { table, mode, group_by, renewed, ...change })],
-  });
+  try {
+    await confirmFeeds([[feed, { table, mode, group_by, renewed, ...change }]]);
+  } catch (error) {
+    if (isAskedAgain(error)) return lookAgain(error);
+    throw error;
+  }
   await showFeeds();
   tell(T.feeds.settled);
 }

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import random
 from collections.abc import Iterable
+from dataclasses import replace
 from datetime import date, timedelta
 from typing import Any
 
@@ -44,6 +45,12 @@ def amounts(some: random.Random, count: int) -> list[str]:
         (["7"] * 100, "수량", None),
         # 숫자처럼 생긴 번호와, 붙여 쓴 날짜.
         (map(str, range(30)), "corp_code 고유번호", None),
+        (map(str, range(10000, 10030)), "우편", None),
+        # 바꾸면 다르게 적히는 것.
+        ((f"{n}." for n in range(30)), "비율", None),
+        (["-0", *map(str, range(30))], "수량", None),
+        (["2026-01-01T23:30:00-05:00"] * 20, "낸 때", None),
+        (["2026-01-01T23:30:00"] * 20, "낸 때", "timestamp"),
         ((f"202601{n:02}" for n in range(1, 31)), "낸 날", None),
         ((f"0{n}" for n in range(30)), "수량", None),
         ([*map(str, range(30)), "-"], "수량", None),
@@ -53,6 +60,23 @@ def test_a_type_is_recommended_only_when_enough_was_seen(
     values: Iterable[str], title: str, expected: str | None
 ) -> None:
     assert look(values, title)["type"] == expected
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("a@example.com", True),
+        ("전화 02-000-0000", True),
+        ("01000000000", True),
+        ("0505-000-0000", True),
+        # 앞을 0으로 채운 번호.
+        ("0012345678", False),
+        ("https://example.com/article/0012345678", False),
+        ("2026-01-01", False),
+    ],
+)
+def test_one_contact_is_enough(value: str, expected: bool) -> None:
+    assert look([*["글"] * 30, value])["contacts"] == expected
 
 
 def test_a_column_with_a_persons_number_is_never_called_harmless() -> None:
@@ -70,7 +94,10 @@ def test_a_column_with_a_persons_number_is_never_called_harmless() -> None:
 
 def test_pieces_seen_apart_agree_on_the_wider_answer() -> None:
     whole, part = look(map(str, range(30))), look(f"{n}.5" for n in range(30))
-    assert merge(None, whole) == merge(whole, None) == whole
+    assert merge(None, whole, is_first=True) == whole
+    # 훑지 못한 조각이 하나라도 있으면 모두 본 것이 아니다.
+    assert merge(None, whole) == merge(whole, None) == {**whole, "all": False}
+    assert (merge(merge(None, whole), whole) or whole)["all"] is False
     assert merge(whole, part) == {**part, "type": "numeric"}
     words = look(["없음"] * 30)
     assert merge(merge(whole, part), words) == {**words, "fits": [], "type": None}
@@ -80,7 +107,7 @@ def test_pieces_seen_apart_agree_on_the_wider_answer() -> None:
     assert (merge(found, amount) or amount)["number"] == "found"
 
 
-KNOWN = Known("고유번호", "회사마다 하나", None, "bigint", "L1", None)
+KNOWN = Known("고유번호", "회사마다 하나", None, "bigint", "L1", None, is_key=False)
 
 
 def fill(known: Known | None = None, *, is_key: bool = False, **told: Any) -> dict[str, Any]:
@@ -108,6 +135,19 @@ def test_a_type_that_loses_values_is_not_followed() -> None:
     assert fill(KNOWN, seen=words)["type"] == "text"
     left = fill(type="bigint", seen=words)
     assert (left["type"], left["from"]["type"]) == ("text", "rule")
+    # 온 것을 모두 보지 못했으면 보내는 쪽이 적은 타입만 따른다.
+    part = merge(None, look(map(str, range(30))))
+    for seen in (None, part):
+        assert (fill(KNOWN, seen=seen)["type"], fill(type="bigint", seen=seen)["type"]) == (
+            "text",
+            "bigint",
+        )
+    # 숫자로는 같은 7.1과 7.10이 한 행이 되지 않게, 키였던 것만 키의 타입으로 권한다.
+    versions = look(["7.1", "7.10"])
+    number = replace(KNOWN, type="numeric")
+    assert fill(number, seen=versions)["type"] == "numeric"
+    assert fill(number, is_key=True, seen=versions)["type"] == "text"
+    assert fill(replace(number, is_key=True), is_key=True, seen=versions)["type"] == "numeric"
 
 
 def test_only_more_protection_is_chosen_beforehand() -> None:
@@ -116,11 +156,21 @@ def test_only_more_protection_is_chosen_beforehand() -> None:
     assert fill(sensitivity="L0", seen=contacts)["sensitivity"] == "L2"
     assert fill(KNOWN, sensitivity="L0")["sensitivity"] == "L1"
     assert fill(pii_types=["이름"])["sensitivity"] == "L2"
+    assert fill(sensitivity="L0", pii_types=["이름"])["sensitivity"] == "L2"
     assert fill(seen=look(["가"]))["from"]["sensitivity"] == "rule"
 
     hidden = fill(source="대표자 주민등록번호")
     assert (hidden["replacement"], hidden["sensitivity"]) == ("resident", "L3")
-    sealed = Known("비고", "", None, "text", "L3", "inside")
+    # 숫자만 든 계좌번호는 숫자처럼 보이고, 보내는 쪽이 숫자라고 적기도 한다.
+    account = look(str(10**size + n) for size in (10, 11, 13) for n in range(20))
+    assert account["type"] == "bigint"
+    for told in ("text", "bigint"):
+        one = fill(source="입금계좌", type=told, seen=account)
+        assert (one["replacement"], one["type"], one["sensitivity"]) == ("account", "text", "L3")
+    assert fill(source="여권 만료일", type="date")["replacement"] is None
+    key = fill(source="계좌번호", is_key=True)
+    assert (key["replacement"], key["sensitivity"]) == (None, "L3")
+    sealed = Known("비고", "", None, "text", "L3", "inside", is_key=False)
     assert fill(sealed, seen=look(["가"]))["from"]["replacement"] == "known"
     # 키는 가릴 수 없고, 번호의 모양이 나온 컬럼은 까닭이 있어도 사람이 답한다.
     assert fill(sealed, is_key=True)["replacement"] is None

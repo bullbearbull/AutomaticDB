@@ -197,7 +197,13 @@ class Office:
     def choice(self, dataset: str, plan: dict[str, Any]) -> dict[str, Any]:
         """지금 목록에 보이는 자료를 이렇게 확정하겠다는 것."""
         feed = self.feed(dataset)
-        return {"feed_id": feed["feed_id"], "confirmed_at": feed["confirmed_at"], "plan": plan}
+        seen = {one: feed[one] for one in ("feed_id", "confirmed_at", "proposed_at")}
+        return seen | {"plan": plan}
+
+    def filled(self, dataset: str, *what: str) -> list[list[Any]]:
+        """물어 둔 컬럼마다, 사람보다 먼저 채워 둔 것."""
+        columns = self.feed(dataset)["proposal"]["columns"]
+        return [[column["filled"][one] for one in what] for column in columns]
 
     def confirm(self, dataset: str, plan: dict[str, Any] | None = None) -> None:
         status, answer = self.settle(**{dataset: plan or self.plan(dataset)})
