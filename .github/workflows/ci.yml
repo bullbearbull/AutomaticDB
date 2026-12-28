@@ -75,7 +75,7 @@ jobs:
           AUTOMATICDB_TEST_BROWSER: chrome
         run: uv run --frozen pytest
 
-      - name: README의 "켜 보기"
+      - name: README의 "시작하기"
         shell: bash
         run: |
           uv run --frozen automaticdb start > "$RUNNER_TEMP/start.log" 2>&1 &

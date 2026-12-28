@@ -249,7 +249,7 @@ def test_the_command_asks_to_restart_after_an_update(new_server: Callable[[], Se
     server.start()
     answer = server.command("change-devices")
     assert answer.returncode == 1
-    assert "다시 켜지 않았습니다" in answer.stderr
+    assert "다시 시작하지 않았습니다" in answer.stderr
     assert "Traceback" not in answer.stderr
 
 

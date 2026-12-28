@@ -197,7 +197,7 @@ def test_setup_codes(new_server: Callable[[], Server]) -> None:
     assert begin(code)[0] == 401
     again = server.command("setup-code")
     assert again.returncode == 1
-    assert "이미 등록한 사람이" in again.stderr
+    assert "이미 등록된 관리자가" in again.stderr
 
 
 #: 설정 코드의 기한만 지나게 한다. 그 코드로 하던 등록은 그대로 둔다.
@@ -265,10 +265,10 @@ def test_an_unusable_name_is_refused_before_asking_the_device(
     server, device = desk
     body = {"code": "아무 코드", "name": "김관리", "label": name}
     status, answer, _ = server.send("/v1/registrations", body)
-    assert (status, answer["error"]["message"]) == (400, "쓸 수 없는 이름입니다.")
+    assert (status, answer["error"]["message"]) == (400, "사용할 수 없는 이름입니다.")
     assert answer["error"]["where"] == "label"
     status, answer = server.change(device, action="device.add", label=name)
-    assert (status, answer["error"]["message"]) == (400, "쓸 수 없는 이름입니다.")
+    assert (status, answer["error"]["message"]) == (400, "사용할 수 없는 이름입니다.")
 
 
 def test_letters_the_db_cannot_hold(desk: tuple[Server, Device]) -> None:
@@ -317,7 +317,7 @@ def test_recovery_cuts_everything_old(new_server: Callable[[], Server]) -> None:
     assert server.send("/v1/session", headers=old_login)[0] == 401
     assert server.send("/v1/tables", headers=token)[0] == 401
     assert _try_login(server, lost)[0] == 401
-    assert "예전 기기" in server.output.read_text()
+    assert "기존 패스키" in server.output.read_text()
 
 
 def test_a_device_is_registered_once(new_server: Callable[[], Server]) -> None:

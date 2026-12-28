@@ -13,6 +13,7 @@ from psycopg_pool import AsyncConnectionPool
 
 from automaticdb.access import limits
 from automaticdb.access.job import CHANNEL, Job, Reason
+from automaticdb.say import Say
 from automaticdb.web.envelope import ApiError, Retry
 
 _LOOK_EVERY_S = 0.03
@@ -41,9 +42,16 @@ async def hand_over(
             return _read(row[0])
     raise ApiError(
         "unavailable",
-        "바꾸는 일을 맡은 프로세스가 답하지 않습니다.",
+        Say(
+            "변경을 처리하는 프로세스가 응답하지 않습니다.",
+            "The process that makes changes isn't responding.",
+        ),
         where=None,
-        what_to_do="잠시 뒤에 다시 하세요. 되풀이되면 켜 둔 화면의 기록을 확인하세요.",
+        what_to_do=Say(
+            "잠시 뒤에 다시 시도하세요. 계속되면 AutomaticDB를 실행한 터미널의 기록을 확인하세요.",
+            "Try again shortly. If it keeps happening, check the log in the terminal where "
+            "AutomaticDB is running.",
+        ),
         retry="later",
     )
 
@@ -52,271 +60,441 @@ def _read(result: dict[str, Any]) -> dict[str, Any]:
     reason = result.get("refused")
     if reason is not None:
         code, message, what_to_do, retry = REASONS[reason]
-        message = message.replace("{needed}", str(result.get("needed")))
+        message = Say(*(text.replace("{needed}", str(result.get("needed"))) for text in message))
         raise ApiError(code, message, where=result.get("where"), what_to_do=what_to_do, retry=retry)
     if result.get("failed"):
         raise ApiError(
             "internal_error",
-            "처리하지 못했습니다.",
+            Say("처리하지 못했습니다.", "Something went wrong on the server."),
             where=None,
-            what_to_do="켜 둔 화면의 기록을 확인하세요.",
+            what_to_do=Say(
+                "AutomaticDB를 실행한 터미널의 기록을 확인하세요.",
+                "Check the log in the terminal where AutomaticDB is running.",
+            ),
             retry="no",
         )
     return result
 
 
 #: 집행이 거절한 까닭마다 오류의 이름, 알릴 말, 할 일, 다시 불러도 되는가.
-REASONS: dict[Reason, tuple[str, str, str, Retry]] = {
+REASONS: dict[Reason, tuple[str, Say, Say, Retry]] = {
     "not_readable": (
         "invalid_request",
-        "요청의 모양이 맞지 않습니다.",
-        "GET /v1/openapi.json 에서 요청의 모양을 확인하세요.",
+        Say("요청 형식이 올바르지 않습니다.", "The request isn't in the right format."),
+        Say(
+            "입력한 내용을 확인하세요. 요청 형식은 GET /v1/openapi.json에 있습니다.",
+            "Check what you entered. The request format is at GET /v1/openapi.json.",
+        ),
         "after_fix",
     ),
     "code_not_valid": (
         "not_authenticated",
-        "쓸 수 없는 설정 코드입니다.",
-        "서버 PC에서 `automaticdb setup-code`로 코드를 새로 내세요.",
+        Say("사용할 수 없는 설정 코드입니다.", "This setup code doesn't work."),
+        Say(
+            "서버 PC에서 `automaticdb setup-code`를 실행해 새 코드를 받으세요.",
+            "Run `automaticdb setup-code` on the server to get a new one.",
+        ),
         "after_fix",
     ),
     "name_needed": (
         "invalid_request",
-        "이름을 적어야 합니다.",
-        "name에 화면에 보일 이름을 적으세요.",
+        Say("이름이 필요합니다.", "A name is required."),
+        Say("화면에 표시할 이름을 입력하세요.", "Enter the name to show on the screen."),
         "after_fix",
     ),
     "expired": (
         "conflict",
-        "시간이 지났거나 이미 쓴 확인입니다.",
-        "처음부터 다시 하세요.",
+        Say(
+            "시간이 지났거나 이미 사용한 확인입니다.",
+            "This confirmation has expired or was already used.",
+        ),
+        Say("처음부터 다시 시도하세요.", "Start again."),
         "after_fix",
     ),
     "device_not_verified": (
         "not_confirmed",
-        "기기를 확인하지 못했습니다.",
-        "PIN, 지문, 얼굴로 확인하는 기기로 처음부터 다시 하세요.",
+        Say("패스키를 확인하지 못했습니다.", "The passkey couldn't be verified."),
+        Say(
+            "PIN, 지문, 얼굴 인식을 사용하는 패스키로 다시 시도하세요.",
+            "Try again with a passkey that uses a PIN, fingerprint, or face.",
+        ),
         "after_fix",
     ),
     "not_allowed": (
         "out_of_scope",
-        "이 일을 할 권한이 없습니다.",
-        "관리자에게 권한을 부탁하세요.",
+        Say("이 작업을 할 권한이 없습니다.", "You don't have permission to do this."),
+        Say("관리자에게 권한을 요청하세요.", "Ask an admin for access."),
         "no",
     ),
     "more_devices_needed": (
         "conflict",
-        "쓸 수 있는 기기가 {needed}개 이상일 때 할 수 있습니다.",
-        "기기를 더 등록하세요. 필요한 수를 낮추려면 서버 PC에서 `automaticdb change-devices` 뒤에"
-        " 낮출 수를 적어 실행하세요.",
+        Say(
+            "사용할 수 있는 패스키가 {needed}개 이상 필요합니다.",
+            "You need {needed} or more usable passkeys to do this.",
+        ),
+        Say(
+            "패스키를 추가하세요. 필요한 개수를 낮추려면 서버 PC에서 `automaticdb change-devices` "
+            "뒤에 숫자를 붙여 실행하세요.",
+            "Add a passkey. To lower the number, run `automaticdb change-devices` followed by the "
+            "new number on the server.",
+        ),
         "after_fix",
     ),
     "fixed_devices_needed": (
         "conflict",
-        "동기화되지 않는 기기(보안 키 등)를 먼저 {needed}개 이상 등록해야 합니다.",
-        "그런 기기를 등록한 뒤에 다시 하세요. 막고 14일이 지나면 그런 기기로만 들어올 수 있습니다.",
+        Say(
+            "보안 키처럼 동기화되지 않는 패스키를 먼저 {needed}개 이상 등록해야 합니다.",
+            "First you need {needed} or more passkeys that don't sync, such as security keys.",
+        ),
+        Say(
+            "등록한 뒤 다시 시도하세요. 차단하고 14일이 지나면 동기화되지 않는 패스키로만 "
+            "로그인할 수 있습니다.",
+            "Register them and try again. 14 days after you block synced passkeys, only passkeys "
+            "that don't sync can log in.",
+        ),
         "after_fix",
     ),
     "lasting_devices_needed": (
         "conflict",
-        "계속 쓸 수 있는 기기가 {needed}개 이상일 때 그 수로 정할 수 있습니다.",
-        "기기를 먼저 더 등록하세요. 막아 두어 곧 못 쓰게 될 동기화되는 패스키는 세지 않습니다.",
+        Say(
+            "계속 사용할 수 있는 패스키가 {needed}개 이상 있어야 이 개수로 정할 수 있습니다.",
+            "To require this many, you need {needed} or more passkeys that will keep working.",
+        ),
+        Say(
+            "패스키를 먼저 추가하세요. 차단되어 곧 사용할 수 없게 되는 동기화 패스키는 세지 "
+            "않습니다.",
+            "Add passkeys first. Synced passkeys that are blocked and about to stop working "
+            "don't count.",
+        ),
         "after_fix",
     ),
     "synced_device": (
         "conflict",
-        "여러 기기로 동기화되는 패스키는 받지 않도록 정해져 있습니다.",
-        "보안 키처럼 동기화되지 않는 기기로 등록하세요.",
+        Say(
+            "동기화되는 패스키는 등록할 수 없도록 설정되어 있습니다.",
+            "Synced passkeys are blocked in Settings.",
+        ),
+        Say(
+            "보안 키처럼 동기화되지 않는 패스키로 등록하세요.",
+            "Register a passkey that doesn't sync, such as a security key.",
+        ),
         "after_fix",
     ),
     "synced_device_in_recovery": (
         "conflict",
-        "여러 기기로 동기화되는 패스키는 받지 않도록 정해져 있습니다.",
-        "보안 키처럼 동기화되지 않는 기기로 등록하세요. 그런 기기가 없으면 서버 PC에서 "
-        "`automaticdb setup-code --recover --allow-synced`로 코드를 새로 내세요.",
+        Say(
+            "동기화되는 패스키는 등록할 수 없도록 설정되어 있습니다.",
+            "Synced passkeys are blocked in Settings.",
+        ),
+        Say(
+            "보안 키처럼 동기화되지 않는 패스키로 등록하세요. 없으면 서버 PC에서 `automaticdb "
+            "setup-code --recover --allow-synced`를 실행해 새 코드를 받으세요.",
+            "Register a passkey that doesn't sync, such as a security key. If you don't have "
+            "one, run `automaticdb setup-code --recover --allow-synced` on the server to get a "
+            "new code.",
+        ),
         "after_fix",
     ),
     "too_many_devices": (
         "conflict",
-        "등록할 수 있는 기기의 수를 넘었습니다.",
-        "쓰지 않는 기기를 지우세요.",
+        Say(
+            "등록할 수 있는 패스키 수를 넘었습니다.",
+            "You've reached the maximum number of passkeys.",
+        ),
+        Say("사용하지 않는 패스키를 삭제하세요.", "Delete passkeys you don't use."),
         "after_fix",
     ),
     "already_registered": (
         "conflict",
-        "이미 등록한 기기입니다.",
-        "다른 기기로 등록하세요.",
+        Say("이미 등록된 패스키입니다.", "This passkey is already registered."),
+        Say("다른 기기나 보안 키로 등록하세요.", "Use another device or a security key."),
         "after_fix",
     ),
     "no_such_device": (
         "conflict",
-        "그런 기기가 없습니다.",
-        "기기 목록을 다시 여세요.",
+        Say("패스키를 찾을 수 없습니다.", "Passkey not found."),
+        Say("패스키 목록을 새로고침하세요.", "Reload the list of passkeys."),
         "after_fix",
     ),
     "last_device": (
         "conflict",
-        "지우면 로그인할 기기가 남지 않습니다.",
-        "다른 기기를 먼저 등록하세요.",
+        Say(
+            "삭제하면 로그인할 수 있는 패스키가 남지 않습니다.",
+            "Deleting it would leave no passkey to log in with.",
+        ),
+        Say("다른 패스키를 먼저 등록하세요.", "Register another passkey first."),
         "after_fix",
     ),
     "no_such_table": (
         "invalid_request",
-        "없는 표를 골랐습니다.",
-        "GET /v1/tables 로 표의 이름을 확인하세요.",
+        Say("없는 표를 선택했습니다.", "The table you chose doesn't exist."),
+        Say(
+            "표 목록(GET /v1/tables)에서 이름을 확인하세요.",
+            "Check the name in the list of tables (GET /v1/tables).",
+        ),
         "after_fix",
     ),
     "no_such_column": (
         "column_not_available",
-        "그 일을 할 수 있는 컬럼이 아닙니다.",
-        "GET /v1/tables/{name} 으로 컬럼을 확인하세요.",
+        Say("이 작업을 할 수 없는 컬럼입니다.", "This can't be done with this column."),
+        Say("표 설정에서 컬럼을 확인하세요.", "Check the column in Table settings."),
         "after_fix",
     ),
     "table_exists": (
         "conflict",
-        "같은 이름의 표가 이미 있습니다. 숨긴 표일 수도 있습니다.",
-        "다른 이름을 쓰세요.",
+        Say(
+            "같은 이름의 표가 이미 있습니다. 숨긴 표일 수도 있습니다.",
+            "A table with this name already exists. It may be hidden.",
+        ),
+        Say("다른 이름을 입력하세요.", "Use a different name."),
         "after_fix",
     ),
     "column_exists": (
         "conflict",
-        "같은 이름의 컬럼이 이미 있습니다. 숨긴 컬럼일 수도 있습니다.",
-        "다른 이름을 쓰세요.",
+        Say(
+            "같은 이름의 컬럼이 이미 있습니다. 숨긴 컬럼일 수도 있습니다.",
+            "A column with this name already exists. It may be hidden.",
+        ),
+        Say("다른 이름을 입력하세요.", "Use a different name."),
         "after_fix",
     ),
     "table_busy": (
         "unavailable",
-        "다른 일이 이 표를 쓰고 있습니다.",
-        "잠시 뒤에 다시 하세요.",
+        Say("다른 작업이 이 표를 사용하고 있습니다.", "Another task is using this table."),
+        Say("잠시 뒤에 다시 시도하세요.", "Try again shortly."),
         "later",
     ),
     "subject_needed": (
         "conflict",
-        "개인정보가 있는 표입니다. 누구의 정보인지 먼저 답해야 합니다.",
-        "표의 '누구의 정보인가'에 답한 뒤에 다시 하세요.",
+        Say(
+            "개인정보가 있는 표입니다. '개인정보 포함 여부'를 먼저 선택해야 합니다.",
+            "This table has personal data, so its Personal data setting has to be chosen first.",
+        ),
+        Say(
+            "표 설정에서 '개인정보 포함 여부'를 선택한 뒤 다시 시도하세요.",
+            "Choose Personal data in Table settings, then try again.",
+        ),
         "after_fix",
     ),
     "subject_not_usable": (
         "conflict",
-        "그 답은 쓸 수 없습니다.",
-        "가리는 컬럼은 고를 수 없고, 개인정보가 있는 표에는 '사람의 정보가 없다'고 할 수 없습니다.",
+        Say("선택할 수 없는 항목입니다.", "That choice isn't available."),
+        Say(
+            "번호를 가리는 컬럼은 선택할 수 없고, 개인정보가 있는 표에는 '개인정보 없음'을 "
+            "선택할 수 없습니다.",
+            "You can't choose a masked column, and a table with personal data can't be set to "
+            "'No personal data'.",
+        ),
         "after_fix",
     ),
     "no_such_number_system": (
         "invalid_request",
-        "그런 번호 체계가 없습니다.",
-        "GET /v1/number-systems 로 확인하세요.",
+        Say("번호 종류를 찾을 수 없습니다.", "Kind of ID not found."),
+        Say(
+            "번호 종류 목록(GET /v1/number-systems)에서 다시 확인하세요.",
+            "Check the list of kinds again (GET /v1/number-systems).",
+        ),
         "after_fix",
     ),
     "values_do_not_fit": (
         "conflict",
-        "바꾸면 달라지거나 들어가지 않는 값이 있습니다.",
-        "앞자리 0이나 숫자가 아닌 글자가 있는지 확인하세요. 그런 값이 있으면 글자로 둡니다.",
+        Say(
+            "변환하면 달라지거나 저장할 수 없는 값이 있습니다.",
+            "Some values would change or can't be stored as that type.",
+        ),
+        Say(
+            "앞자리 0이나 숫자가 아닌 문자가 있는지 확인하세요. 그런 값이 있으면 텍스트로 두세요.",
+            "Check for leading zeros or characters that aren't digits. Keep such values as text.",
+        ),
         "after_fix",
     ),
     "history_does_not_fit": (
         "conflict",
-        "지금 값은 들어가지만, 앞의 적재를 되돌릴 때 쓰는 값이 들어가지 않습니다.",
-        "글자로 두거나, 그 타입의 컬럼을 새로 더해 값을 다시 넣으세요.",
+        Say(
+            "현재 값은 변환할 수 있지만, 이전에 저장한 것을 되돌릴 때 필요한 값은 변환할 수 "
+            "없습니다.",
+            "Current values fit, but values kept for undoing earlier saves don't.",
+        ),
+        Say(
+            "텍스트로 두거나, 원하는 타입의 컬럼을 새로 추가해 데이터를 다시 저장하세요.",
+            "Keep it as text, or add a new column of that type and save the data again.",
+        ),
         "after_fix",
     ),
     "type_not_changeable": (
         "invalid_request",
-        "바로 바꿀 수 없는 타입입니다.",
-        "글자로 먼저 바꾼 뒤에 다시 하세요.",
+        Say("바로 변환할 수 없는 타입입니다.", "This type can't be converted directly."),
+        Say("텍스트로 먼저 바꾼 뒤 다시 시도하세요.", "Change it to text first, then try again."),
         "after_fix",
     ),
     "column_in_use": (
         "conflict",
-        "다른 데에 쓰고 있어 바꿀 수 없는 컬럼입니다.",
-        "줄을 구분하는 키, 누구의 정보인지 알려 주는 컬럼, 다른 표와 이은 컬럼, 프로그램 자료의"
-        " 묶음을 가르는 컬럼인지 확인하세요. 번호를 가리려면 타입이 글자여야 합니다.",
+        Say(
+            "다른 곳에서 사용하고 있어 바꿀 수 없는 컬럼입니다.",
+            "This column is used elsewhere and can't be changed.",
+        ),
+        Say(
+            "키, 개인을 구분하는 컬럼, 다른 표와 연결된 컬럼, 번호를 가린 컬럼, 프로그램 연동에서 "
+            "그룹을 나누는 컬럼인지 확인하세요. 번호를 가리려면 컬럼의 타입이 '텍스트'여야 합니다.",
+            "Check whether it's a key, says whose data it is, is linked, has masked numbers, or is "
+            "used by a feed to group rows. Numbers can be masked only in text columns.",
+        ),
         "after_fix",
     ),
     "column_has_values": (
         "conflict",
-        "이미 값이 든 컬럼은 이렇게 바꿀 수 없습니다.",
-        "그 값을 넣은 적재를 되돌리고 바꾼 뒤에 다시 넣으세요.",
+        Say(
+            "이미 값이 있는 컬럼은 이렇게 바꿀 수 없습니다.",
+            "A column that already has values can't be changed this way.",
+        ),
+        Say(
+            "값을 저장한 기록을 되돌린 뒤 변경하고, 데이터를 다시 저장하세요.",
+            "Undo what saved those values, make the change, then save the data again.",
+        ),
         "after_fix",
     ),
     "relation_not_usable": (
         "conflict",
-        "그 표와는 이을 수 없습니다.",
-        "키가 하나이고 타입이 같은 표를 고르세요. 프로그램이 묶음마다 바꾸는 표는 고를 수"
-        " 없습니다.",
+        Say("연결할 수 없는 표입니다.", "You can't link to that table."),
+        Say(
+            "키가 하나이고 타입이 같은 표를 선택하세요. 프로그램이 그룹별로 교체하는 표는 선택할 "
+            "수 없습니다.",
+            "Choose a table with a single key of the same type. Tables that a program replaces "
+            "by group can't be linked.",
+        ),
         "after_fix",
     ),
     "hidden_too_recently": (
         "conflict",
-        "숨긴 지 30일이 지나야 지울 수 있습니다.",
-        "급하지 않으면 그때까지 두세요. 그 사이에는 바로 되살릴 수 있습니다.",
+        Say(
+            "숨긴 지 30일이 지나야 영구 삭제할 수 있습니다.",
+            "You can delete it permanently 30 days after hiding it.",
+        ),
+        Say("그전에는 언제든지 복원할 수 있습니다.", "Until then, you can restore it at any time."),
         "later",
     ),
     "number_key_missing": (
         "conflict",
-        "번호를 여는 열쇠가 이 PC에 없습니다.",
-        "서버 PC에서 `automaticdb number-key --restore`로 적어 둔 열쇠를 되살리세요.",
+        Say(
+            "가려진 번호의 암호화 키가 서버 PC에 없습니다.",
+            "The encryption key for masked numbers isn't on the server.",
+        ),
+        Say(
+            "서버 PC의 터미널에서 `automaticdb number-key --restore`를 실행하고, 보관해 둔 키를 "
+            "입력하세요.",
+            "Run `automaticdb number-key --restore` in a terminal on the server and enter the "
+            "key you kept.",
+        ),
         "after_fix",
     ),
     "no_such_row": (
         "conflict",
-        "고른 행이 없습니다.",
-        "표를 다시 조회하고 고르세요.",
+        Say("선택한 행을 찾을 수 없습니다.", "The rows you chose weren't found."),
+        Say("표를 새로고침한 뒤 다시 선택하세요.", "Reload the table and choose again."),
         "after_fix",
     ),
     "no_such_feed": (
         "not_found",
-        "그런 자료가 없습니다.",
-        "프로그램 자료의 목록을 다시 여세요.",
+        Say("데이터를 찾을 수 없습니다.", "Dataset not found."),
+        Say("'프로그램 연동' 목록을 새로고침하세요.", "Reload the list in Feeds."),
         "after_fix",
     ),
     "table_not_loadable": (
         "conflict",
-        "자료를 넣을 수 없는 표입니다.",
-        "올린 파일이나 프로그램 자료로 만든 표를 고르세요.",
+        Say("데이터를 저장할 수 없는 표입니다.", "Data can't be saved to this table."),
+        Say(
+            "파일이나 프로그램 연동으로 만든 표를 선택하세요.",
+            "Choose a table created from a file or a feed.",
+        ),
         "after_fix",
     ),
     "columns_needed": (
         "conflict",
-        "비면 안 되는 컬럼에 넣을 것이 없습니다.",
-        "키와 비면 안 되는 컬럼마다 보내는 컬럼을 고르세요.",
+        Say(
+            "필수 컬럼에 저장할 데이터를 선택하지 않았습니다.",
+            "Some required columns have no data.",
+        ),
+        Say(
+            "키와 필수 컬럼마다 받은 데이터의 컬럼을 선택하세요.",
+            "Choose an incoming column for the key and each required column.",
+        ),
         "after_fix",
     ),
     "keys_needed": (
         "conflict",
-        "줄을 구분하는 키가 없는 표에는 덮어쓸 수 없습니다.",
-        "더하기를 고르거나, 새 표로 만들면서 키를 고르세요.",
+        Say(
+            "키가 없는 표에는 덮어쓸 수 없습니다.",
+            "You can't overwrite rows in a table without a key.",
+        ),
+        Say(
+            "저장 방식에서 '추가'를 선택하거나, 새 표를 만들면서 키를 지정하세요.",
+            "Choose Add, or create a new table and set a key.",
+        ),
         "after_fix",
     ),
     "groups_not_usable": (
         "conflict",
-        "이 표에서는 묶음마다 바꿀 수 없습니다.",
-        "줄을 구분하는 키가 없고, 다른 표가 가리키지 않는 표를 고르세요. 묶음을 가르는 컬럼은"
-        " 글자이고, 번호를 가리지 않는 컬럼이어야 합니다.",
+        Say("이 표에서는 그룹별로 교체할 수 없습니다.", "This table can't be replaced by group."),
+        Say(
+            "키가 없고 다른 표가 참조하지 않는 표를 선택하세요. 그룹을 나누는 컬럼은 텍스트 "
+            "타입이고, 번호를 가리지 않아야 합니다.",
+            "Choose a table that has no key and that no other table refers to. Grouping columns "
+            "must be text and not masked.",
+        ),
         "after_fix",
     ),
     "replace_not_sent": (
         "conflict",
-        "보내는 프로그램이 통째로 바꾸라고 한 자료가 아닙니다.",
-        "바뀐 행만 보내는 자료이면 나머지 행이 지워집니다. 더하기나 덮어쓰기를 고르세요.",
+        Say(
+            "보내는 프로그램이 그룹별 교체용으로 보낸 데이터가 아닙니다.",
+            "The program didn't send this data to be replaced by group.",
+        ),
+        Say(
+            "변경된 행만 보내는 데이터라면 나머지 행이 삭제됩니다. '추가'나 '덮어쓰기'를 "
+            "선택하세요.",
+            "If it sends only changed rows, all other rows would be deleted. Choose Add or "
+            "Overwrite.",
+        ),
         "after_fix",
     ),
     "feed_changed": (
         "conflict",
-        "그 사이에 이 자료를 다시 정했습니다.",
-        "목록을 다시 열고, 지금 정해져 있는 것을 본 뒤에 하세요.",
+        Say(
+            "그사이에 이 데이터의 저장 설정이 바뀌었습니다.",
+            "The setup of this data has changed in the meantime.",
+        ),
+        Say(
+            "목록을 다시 열어 바뀐 설정을 확인하세요.",
+            "Open the list again and check the new setup.",
+        ),
         "after_fix",
     ),
     "number_answered": (
         "conflict",
-        "이 컬럼의 번호를 어떻게 할지 이미 다르게 정했습니다.",
-        "한 표에 함께 넣는 자료이면 같은 답을 고르세요. 앞에 정한 답은 '표'에서 바꿉니다.",
+        Say(
+            "이 컬럼의 번호 처리 방법이 이미 다르게 설정되어 있습니다.",
+            "This column is already set to handle numbers in a different way.",
+        ),
+        Say(
+            "같은 표에 저장하는 데이터라면 같은 방법을 선택하세요. 설정된 방법은 '표'에서 바꿀 수 "
+            "있습니다.",
+            "Choose the same way for data saved to the same table. You can change the current "
+            "setting in Tables.",
+        ),
         "after_fix",
     ),
     "table_taken": (
         "conflict",
-        "묶음마다 바꾸는 표에는 자료를 하나만 넣을 수 있습니다.",
-        "다른 표를 고르거나 새 표로 만드세요. 다른 자료가 넣은 행이 있으면 그 행까지 지울 수"
-        " 있습니다.",
+        Say(
+            "그룹별로 교체하는 표에는 한 종류의 데이터만 저장할 수 있습니다.",
+            "A table replaced by group can take only one dataset.",
+        ),
+        Say(
+            "다른 표를 선택하거나 새 표를 만드세요. 함께 저장하면 다른 데이터의 행까지 삭제될 수 "
+            "있습니다.",
+            "Choose another table or create a new one. Sharing this table could delete rows from "
+            "other data.",
+        ),
         "after_fix",
     ),
 }

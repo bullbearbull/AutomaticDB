@@ -38,7 +38,9 @@ def page() -> Response:
 
 
 @router.get("/screen/{name}.js")
-def script(name: Literal["app", "decide", "feed", "load", "table"]) -> Response:
+def script(
+    name: Literal["app", "decide", "feed", "language", "load", "table", "words-en", "words-ko"],
+) -> Response:
     return _file(f"{name}.js", "text/javascript; charset=utf-8")
 
 

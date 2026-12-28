@@ -17,6 +17,7 @@ from automaticdb.access.change import NO_NUL, Name, Strict
 from automaticdb.loading.csv_file import MOST_COLUMNS
 from automaticdb.loading.plan import Mode, Sensitivity, bad_table
 from automaticdb.loading.values import ColumnType
+from automaticdb.say import Say
 
 #: 보내는 쪽마다 다르게 부르는 타입의 이름. 길이와 자릿수는 떼고 본다.
 _TYPES: dict[str, ColumnType] = {
@@ -55,13 +56,23 @@ Count = Annotated[int, Field(ge=0, le=2**53)]
 
 def _no_secret(text: str) -> str:
     if _SECRET.search(text):
-        raise bad_table("열쇠나 토큰처럼 보이는 값이 있습니다. 빼고 보내세요.")
+        raise bad_table(
+            Say(
+                "비밀 키나 토큰으로 보이는 값이 있습니다. 빼고 보내세요.",
+                "This looks like it contains a secret key or token. Remove it before sending.",
+            )
+        )
     return text
 
 
 def _known_type(text: str) -> str:
     if _SIZE.sub("", text).strip().lower() not in _TYPES:
-        raise bad_table("모르는 타입입니다. 글자로 보내려면 text라고 적으세요.")
+        raise bad_table(
+            Say(
+                "알 수 없는 타입입니다. 텍스트로 보내려면 text라고 적으세요.",
+                "Unknown type. Use text to send it as text.",
+            )
+        )
     return text
 
 
@@ -127,13 +138,22 @@ class AnnouncedTable(Strict):
     def _matches(self) -> Self:
         names = [column.target_column for column in self.columns]
         if len(set(names)) != len(names):
-            raise bad_table("이름이 같은 컬럼이 있습니다.")
+            raise bad_table(Say("이름이 같은 컬럼이 있습니다.", "Two columns have the same name."))
         if not names and self.row_count:
-            raise bad_table("행이 있으면 컬럼을 적어야 합니다.")
+            raise bad_table(
+                Say(
+                    "행이 있으면 컬럼 정보도 보내야 합니다.",
+                    "Columns are required when there are rows.",
+                )
+            )
         if names and not set(self.primary_key + self.upsert_keys) <= set(names):
-            raise bad_table("키로 적은 컬럼이 columns에 없습니다.")
+            raise bad_table(
+                Say("키로 지정한 컬럼이 columns에 없습니다.", "A key column isn't in columns.")
+            )
         if self.row_count > self.rows_read:
-            raise bad_table("보내는 행이 읽은 행보다 많습니다.")
+            raise bad_table(
+                Say("보내는 행이 읽은 행보다 많습니다.", "More rows are sent than were read.")
+            )
         return self
 
 

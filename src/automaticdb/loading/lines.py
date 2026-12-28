@@ -13,6 +13,7 @@ from itertools import islice
 from automaticdb.loading import numbers
 from automaticdb.loading.rows import CHUNK, NumbersFound, Staged, Target, prepare
 from automaticdb.loading.sealing import BatchSeal
+from automaticdb.say import Say
 
 #: 압축을 푼 뒤의 크기. 조금만 보내고 메모리와 디스크를 채우지 못하게 한다.
 MOST_UNPACKED = 1024 * 1024 * 1024
@@ -25,7 +26,7 @@ _SUSPECTS = (b"\\u0000", b"\\ud", b"\\uD")
 class UnreadableLines(Exception):
     """받은 줄을 읽을 수 없다. 문구에 받은 값을 싣지 않는다."""
 
-    def __init__(self, message: str, what_to_do: str, *, too_large: bool = False) -> None:
+    def __init__(self, message: Say, what_to_do: Say, *, too_large: bool = False) -> None:
         super().__init__(message)
         self.message = message
         self.what_to_do = what_to_do
@@ -69,18 +70,27 @@ class Body:
             line = self._file.readline(_LONGEST_LINE + 1)
         except (OSError, EOFError, zlib.error) as error:
             raise UnreadableLines(
-                "압축을 풀 수 없습니다.", "끊긴 것이면 본문 전체를 다시 보내세요."
+                Say("압축을 풀 수 없습니다.", "The body can't be decompressed."),
+                Say(
+                    "중간에 끊겼다면 본문 전체를 다시 보내세요.",
+                    "If it was cut off, send the whole body again.",
+                ),
             ) from error
         self._left -= len(line)
         if len(line) > _LONGEST_LINE:
             raise UnreadableLines(
-                f"한 줄이 {_LONGEST_LINE // 1024 // 1024}MB를 넘습니다.",
-                "한 줄에 한 행만 적으세요.",
+                Say(
+                    f"한 줄이 {_LONGEST_LINE // 1024 // 1024}MB를 넘습니다.",
+                    f"A line is larger than {_LONGEST_LINE // 1024 // 1024} MB.",
+                ),
+                Say("한 줄에 한 행만 적으세요.", "Put one row on each line."),
                 too_large=True,
             )
         if self._left < 0:
             raise UnreadableLines(
-                "압축을 푼 크기가 1GB를 넘습니다.", "나누어 보내세요.", too_large=True
+                Say("압축을 푼 크기가 1GB를 넘습니다.", "The decompressed size is over 1 GB."),
+                Say("나누어 보내세요.", "Send it in parts."),
+                too_large=True,
             )
         return line
 
@@ -137,8 +147,14 @@ def _read_row(line: bytes, number: int, width: int) -> list[str | None]:
 
 def _bad_row(number: int) -> UnreadableLines:
     return UnreadableLines(
-        f"{number}번째 행의 모양이 맞지 않습니다.",
-        "한 줄에 한 행을, columns의 차례대로 글자나 null만 담은 JSON 배열로 적으세요.",
+        Say(
+            f"{number}번째 행의 형식이 올바르지 않습니다.",
+            f"Row {number} isn't in the right format.",
+        ),
+        Say(
+            "한 줄에 한 행씩, columns의 순서대로 문자열이나 null만 담은 JSON 배열로 적으세요.",
+            "Write one row per line as a JSON array of strings or nulls, in the order of columns.",
+        ),
     )
 
 

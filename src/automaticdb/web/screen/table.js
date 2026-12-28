@@ -3,23 +3,7 @@
 // 표를 보고 바꾸는 화면.
 
 const FROM_DB = { "timestamp without time zone": "timestamp", "timestamp with time zone": "timestamptz" };
-const WHAT = {
-  "table.create": "표를 만듦",
-  "table.describe": "표의 뜻을 바꿈",
-  "table.rename": "표의 DB 이름을 바꿈",
-  "table.subject": "누구의 정보인지 바꿈",
-  "table.restore": "표를 되살림",
-  "column.describe": "컬럼의 뜻을 바꿈",
-  "column.add": "컬럼을 더함",
-  "column.rename": "컬럼의 DB 이름을 바꿈",
-  "column.type": "컬럼의 타입을 바꿈",
-  "column.replacement": "번호를 가리는 방법을 바꿈",
-  "column.relation": "다른 표와 잇는 것을 바꿈",
-  "column.restore": "컬럼을 되살림",
-  "feed.confirm": "프로그램이 보내는 자료를 넣기로 함",
-  "schema.hide": "숨김",
-  "schema.drop": "지움",
-};
+const WHAT = T.tables.whats;
 
 const typeOf = (column) => labelOf(TYPES, FROM_DB[column.type] || column.type);
 const edit = (what) => call("/v1/changes", what);
@@ -30,20 +14,20 @@ async function showTables() {
   const { hidden } = admin ? (await call("/v1/hidden")).data : { hidden: [] };
   frame(
     showTables,
-    make("h1", {}, "표"),
+    make("h1", {}, T.tables.title),
     await keyNotice(),
     tables.length
       ? grid(
-          ["이름", "한 줄에 담긴 것", "줄 수(어림)", ""],
+          [T.word.name, T.rowUnit, T.tables.rows, ""],
           tables.map((table) => [
-            `${table.label} (${table.name})`,
+            T.named(table.label, table.name),
             table.row_meaning || "-",
             table.approx_rows,
-            button("열기", () => showRows(table.name)),
+            button(T.tables.open, () => showRows(table.name)),
           ]),
         )
-      : make("p", { className: "quiet" }, "아직 표가 없습니다. '넣기'에서 CSV 파일로 만들 수 있습니다."),
-    hidden.length ? make("h2", {}, "숨긴 것") : null,
+      : make("p", { className: "quiet" }, T.tables.none),
+    hidden.length ? make("h2", {}, T.tables.hidden) : null,
     hidden.length ? hiddenList(hidden) : null,
   );
 }
@@ -56,25 +40,25 @@ function hiddenList(hidden) {
         : { action: "table.restore", table: one.table },
     );
     await showTables();
-    tell("되살렸습니다.");
+    tell(T.tables.restored);
   };
   const drop = (one) => async () => {
     await change({ action: "schema.drop", table: one.table, column: one.column });
     await showTables();
-    tell("지웠습니다.");
+    tell(T.tables.dropped);
   };
   return grid(
-    ["숨긴 것", "숨긴 때", "지울 수 있는 때", ""],
+    [T.tables.hidden, T.tables.hiddenAt, T.tables.dropAt, ""],
     hidden.map((one) => [
-      one.column ? `${one.table_label}의 ${one.column_label} (${one.table}.${one.column})` : `${one.table_label} (${one.table})`,
+      one.column ? T.tables.hiddenColumn(one.table_label, one.column_label, `${one.table}.${one.column}`) : T.named(one.table_label, one.table),
       when(one.hidden_at),
       when(one.can_drop_at),
       make(
         "span",
         {},
-        button("되살리기", restore(one)),
+        button(T.tables.restore, restore(one)),
         " ",
-        button("아주 지우기", drop(one), { disabled: new Date(one.can_drop_at) > new Date() }),
+        button(T.tables.drop, drop(one), { disabled: new Date(one.can_drop_at) > new Date() }),
       ),
     ]),
   );
@@ -91,7 +75,7 @@ function drawRows(table, answer, opened) {
   const { columns, rows } = answer.data;
   const admin = person.role === "admin";
   const keys = columns.map((c, i) => (c.is_key ? i : -1)).filter((i) => i >= 0);
-  const about = table.description || (table.row_meaning && `한 줄에 담긴 것: ${table.row_meaning}`);
+  const about = table.description || (table.row_meaning && T.tables.rowIs(table.row_meaning));
   const reveal = (column) => async () => {
     const wanted = { action: "number.reveal", table: table.name, column: column.name };
     const done = await change({ ...wanted, rows: rows.map((row) => keys.map((i) => row[i])) });
@@ -111,20 +95,20 @@ function drawRows(table, answer, opened) {
     make(
       "p",
       {},
-      person.role !== "viewer" && table.accepts_files ? button("이 표에 넣기", () => showLoads(table.name)) : null,
+      person.role !== "viewer" && table.accepts_files ? button(T.tables.importHere, () => showLoads(table.name)) : null,
       " ",
-      admin ? button("표 바꾸기", () => showTable(table.name)) : null,
+      admin ? button(T.tables.settings, () => showTable(table.name)) : null,
     ),
     sealed.length
       ? make(
           "p",
           {},
-          "가린 번호의 원래 값을 기기로 확인하고 봅니다. 누가 어느 행을 봤는지 남습니다. ",
-          ...sealed.flatMap((c) => [button(`${c.label} 원래 값 보기`, reveal(c)), " "]),
+          T.tables.reveal,
+          ...sealed.flatMap((c) => [button(T.tables.revealOne(c.label), reveal(c)), " "]),
         )
       : null,
     grid(
-      columns.map((c) => (c.unit ? `${c.label} (${c.unit})` : c.label)),
+      columns.map((c) => (c.unit ? T.named(c.label, c.unit) : c.label)),
       shown,
     ),
     ...answer.notes.map((note) => make("p", { className: "quiet" }, note.message)),
@@ -139,11 +123,11 @@ function form(submit, text, ...children) {
 
 // 숨기는 일은 기기로 확인한다.
 function hideButton(table, column) {
-  return button("숨기기", async () => {
+  return button(T.word.hide, async () => {
     await change({ action: "schema.hide", table, column });
     if (column) await showTable(table);
     else await showTables();
-    tell("숨겼습니다. '표' 화면의 '숨긴 것'에서 되살릴 수 있습니다.");
+    tell(T.tables.hiddenDone);
   });
 }
 
@@ -154,25 +138,25 @@ async function showTable(name) {
   const save = (what, next = name) => async () => {
     await edit({ table: name, ...what() });
     await showTable(typeof next === "function" ? next() : next);
-    tell("바꿨습니다.");
+    tell(T.word.saved);
   };
   const label = make("input", { required: true, maxLength: 60, value: table.label });
-  const meaning = make("input", { maxLength: 60, value: table.row_meaning, placeholder: ROW_EXAMPLE });
+  const meaning = make("input", { maxLength: 60, value: table.row_meaning, placeholder: T.rowUnitExample });
   const about = make("input", { maxLength: 1000, value: table.description });
   const to = make("input", { required: true, maxLength: 63, value: table.name, spellcheck: false });
   const now = table.columns.find((c) => c.is_subject);
   const whose = choice(
     [
-      ["", "아직 답하지 않음"],
-      ["nobody", "사람의 정보가 없음"],
-      ["no_column", "사람의 정보가 있지만, 누구인지 알려 주는 컬럼이 없음"],
+      ["", T.word.unanswered],
+      ["nobody", T.privacy.nobody],
+      ["no_column", T.privacy.noColumn],
       ...table.columns
         .filter((c) => !seals(c.replacement))
-        .map((c) => [`column:${c.name}`, `'${c.label}' 컬럼이 누구인지 알려 줌`]),
+        .map((c) => [`column:${c.name}`, T.privacy.column(c.label)]),
     ],
     now ? `column:${now.name}` : table.subject,
   );
-  const system = choice([["", "새 번호"], ...systems.map((s) => [s.system_id, `${s.label}와 같은 번호`])]);
+  const system = choice([["", T.privacy.systemNew], ...systems.map((s) => [s.system_id, T.privacy.systemSame(s.label)])]);
   const subject = () => {
     const [answer, column] = whose.value.split(":");
     const system_id = (column && system.value) || null;
@@ -180,40 +164,40 @@ async function showTable(name) {
   };
   frame(
     null,
-    make("h1", {}, `${table.label} 바꾸기`),
-    make("p", {}, button("표로 돌아가기", () => showRows(name))),
+    make("h1", {}, T.tables.settingsTitle(table.label)),
+    make("p", {}, button(T.tables.back, () => showRows(name))),
     form(
       save(() => ({ action: "table.describe", label: label.value, row_meaning: meaning.value, description: about.value })),
-      "뜻 바꾸기",
-      make("div", { className: "pair" }, field("표의 이름", label), field(ROW_ASK, meaning), field("설명", about)),
+      T.word.save,
+      make("div", { className: "pair" }, field(T.imports.tableName, label), field(T.rowUnitAsk, meaning), field(T.word.description, about)),
     ),
-    make("h2", {}, "컬럼"),
+    make("h2", {}, T.tables.columns),
     grid(
-      ["이름", "DB 이름", "타입", "뜻", "등급", "번호", "잇는 표", ""],
+      [T.word.name, T.word.dbName, T.word.type, T.word.description, T.word.level, T.word.number, T.tables.relation, ""],
       table.columns.map((c) => [
-        (c.unit ? `${c.label} (${c.unit})` : c.label) + (c.is_key ? " · 키" : "") + (c.is_subject ? " · 누구" : ""),
+        (c.unit ? T.named(c.label, c.unit) : c.label) + (c.is_key ? T.tables.isKey : "") + (c.is_subject ? T.tables.isSubject : ""),
         c.name,
         typeOf(c),
         c.description || "-",
         c.sensitivity_status === "unreviewed" ? LEVELS[0][1] : labelOf(LEVELS, c.sensitivity),
         c.replacement ? labelOf(HIDING, c.replacement) : "-",
         c.refers_to || "-",
-        button("바꾸기", () => showColumn(name, c.name)),
+        button(T.word.edit, () => showColumn(name, c.name)),
       ]),
     ),
-    make("h2", {}, "컬럼 더하기"),
+    make("h2", {}, T.tables.addColumn),
     newColumn(name),
-    make("h2", {}, "누구의 정보인가"),
-    form(save(subject), "답 바꾸기", field("누구의 정보인가", whose), systems.length ? field("그 번호는", system) : null),
-    make("h2", {}, "DB 이름"),
-    make("p", { className: "quiet" }, "이 이름을 쓰는 프로그램이 있으면 그쪽도 함께 고쳐야 합니다."),
-    form(save(() => ({ action: "table.rename", to: to.value }), () => to.value), "DB 이름 바꾸기", field("DB 이름", to)),
-    make("h2", {}, "숨기기"),
-    make("p", { className: "quiet" }, "숨기면 조회와 넣기에서 빠집니다. 30일이 지나면 아주 지울 수 있습니다."),
+    make("h2", {}, T.privacy.title),
+    form(save(subject), T.word.save, field(T.privacy.title, whose), systems.length ? field(T.privacy.system, system) : null),
+    make("h2", {}, T.word.dbName),
+    make("p", { className: "quiet" }, T.tables.renameNote),
+    form(save(() => ({ action: "table.rename", to: to.value }), () => to.value), T.tables.rename, field(T.word.dbName, to)),
+    make("h2", {}, T.word.hide),
+    make("p", { className: "quiet" }, T.tables.hideNote),
     hideButton(name, null),
-    make("h2", {}, "바꾼 기록"),
+    make("h2", {}, T.tables.history),
     grid(
-      ["때", "한 일", "컬럼", "사람"],
+      [T.tables.at, T.tables.what, T.word.column, T.tables.who],
       changes.map((one) => [
         when(one.at),
         WHAT[one.what] || one.what,
@@ -226,28 +210,28 @@ async function showTable(name) {
 
 function newColumn(table) {
   const label = make("input", { required: true, maxLength: 60 });
-  const name = make("input", { required: true, maxLength: 63, spellcheck: false, placeholder: "예: memo" });
+  const name = make("input", { required: true, maxLength: 63, spellcheck: false, placeholder: T.tables.columnExample });
   const type = choice(TYPES, "text");
-  const hide = choice([["", "그대로 두기"], ...HIDING]);
+  const hide = choice([["", T.hiding.asIs], ...HIDING]);
   const level = choice(LEVELS);
   const add = async () => {
     const replacement = hide.value || null;
     const made = { name: name.value, label: label.value, type: type.value, sensitivity: level.value || null, replacement };
     await edit({ action: "column.add", table, new: made });
     await showTable(table);
-    tell("더했습니다. 이미 있는 행은 이 컬럼이 비어 있습니다.");
+    tell(T.tables.columnAdded);
   };
   return form(
     add,
-    "컬럼 더하기",
+    T.tables.addColumn,
     make(
       "div",
       { className: "pair" },
-      field("컬럼의 이름", label),
-      field("컬럼의 DB 이름", name),
-      field("타입", type),
-      field("번호 가리기", hide),
-      field("등급", level),
+      field(T.tables.columnName, label),
+      field(T.word.dbName, name),
+      field(T.word.type, type),
+      field(T.word.number, hide),
+      field(T.word.level, level),
     ),
   );
 }
@@ -259,23 +243,23 @@ async function showColumn(tableName, name) {
   const save = (what, next = () => name) => async () => {
     const { orphans } = (await edit({ table: tableName, column: name, ...what() })).data;
     await showColumn(tableName, next());
-    tell(orphans ? `이었습니다. 그 표에 없는 값을 가리키는 행이 ${count(orphans)}개 있습니다.` : "바꿨습니다.");
+    tell(orphans ? T.tables.linked(orphans) : T.word.saved);
   };
   const label = make("input", { required: true, maxLength: 60, value: column.label });
   const about = make("input", { maxLength: 1000, value: column.description });
-  const unit = make("input", { maxLength: 30, value: column.unit || "", placeholder: "예: 원" });
+  const unit = make("input", { maxLength: 30, value: column.unit || "", placeholder: T.tables.unitExample });
   // 아직 보지 않은 컬럼이면 사람이 골라야 넘어간다.
   const unseen = column.sensitivity_status === "unreviewed";
   const level = choice(
-    [...(unseen ? [["", "고르세요"]] : []), ...LEVELS.slice(1)],
+    [...(unseen ? [["", T.word.pick]] : []), ...LEVELS.slice(1)],
     unseen ? "" : column.sensitivity,
     { required: true, disabled: seals(column.replacement) },
   );
   const to = make("input", { required: true, maxLength: 63, value: column.name, spellcheck: false });
   const type = choice(TYPES, FROM_DB[column.type] || column.type);
-  const hide = choice([["", "아직 답하지 않음"], ...HIDING], column.replacement);
+  const hide = choice([["", T.word.unanswered], ...HIDING], column.replacement);
   const parent = choice(
-    [["", "잇지 않음"], ...tables.filter((t) => t.name !== tableName).map((t) => [t.name, `${t.label} (${t.name})`])],
+    [["", T.tables.linkNone], ...tables.filter((t) => t.name !== tableName).map((t) => [t.name, T.named(t.label, t.name)])],
     (column.refers_to || "").split(".")[0],
   );
   const describe = () => ({
@@ -287,32 +271,32 @@ async function showColumn(tableName, name) {
   });
   frame(
     null,
-    make("h1", {}, `${table.label}의 ${column.label}`),
-    make("p", {}, button("표 바꾸기로 돌아가기", () => showTable(tableName))),
+    make("h1", {}, T.tables.columnTitle(table.label, column.label)),
+    make("p", {}, button(T.tables.columnBack, () => showTable(tableName))),
     form(
       save(describe),
-      "뜻 바꾸기",
+      T.word.save,
       make(
         "div",
         { className: "pair" },
-        field("이름", label),
-        field("뜻", about),
-        field("단위", unit),
-        field("등급", level),
+        field(T.word.name, label),
+        field(T.word.description, about),
+        field(T.word.unit, unit),
+        field(T.word.level, level),
       ),
     ),
-    make("h2", {}, "DB 이름"),
-    form(save(() => ({ action: "column.rename", to: to.value }), () => to.value), "DB 이름 바꾸기", field("DB 이름", to)),
-    make("h2", {}, "타입"),
-    make("p", { className: "quiet" }, "바꾸면 달라지는 값이 하나라도 있으면 바꾸지 않습니다."),
-    form(save(() => ({ action: "column.type", type: type.value })), "타입 바꾸기", field("타입", type)),
-    make("h2", {}, "번호 가리기"),
-    make("p", { className: "quiet" }, "앞으로 들어오는 값에 씁니다. 이미 값이 있으면 바꾸지 못하는 것도 있습니다."),
-    form(save(() => ({ action: "column.replacement", replacement: hide.value })), "가리는 방법 바꾸기", field("번호 가리기", hide)),
-    make("h2", {}, "다른 표와 잇기"),
-    make("p", { className: "quiet" }, "이으면 그 표의 키에 없는 값이 든 행은 넣지 않습니다."),
-    form(save(() => ({ action: "column.relation", to_table: parent.value || null })), "잇기 바꾸기", field("이을 표", parent)),
-    column.is_key || column.is_subject ? null : make("h2", {}, "숨기기"),
+    make("h2", {}, T.word.dbName),
+    form(save(() => ({ action: "column.rename", to: to.value }), () => to.value), T.tables.rename, field(T.word.dbName, to)),
+    make("h2", {}, T.word.type),
+    make("p", { className: "quiet" }, T.tables.typeNote),
+    form(save(() => ({ action: "column.type", type: type.value })), T.tables.typeChange, field(T.word.type, type)),
+    make("h2", {}, T.word.number),
+    make("p", { className: "quiet" }, T.tables.numberNote),
+    form(save(() => ({ action: "column.replacement", replacement: hide.value })), T.tables.numberChange, field(T.word.number, hide)),
+    make("h2", {}, T.tables.link),
+    make("p", { className: "quiet" }, T.tables.linkNote),
+    form(save(() => ({ action: "column.relation", to_table: parent.value || null })), T.tables.linkChange, field(T.tables.linkTo, parent)),
+    column.is_key || column.is_subject ? null : make("h2", {}, T.word.hide),
     column.is_key || column.is_subject ? null : hideButton(tableName, name),
   );
 }

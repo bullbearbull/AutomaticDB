@@ -242,7 +242,7 @@ def test_runs_that_came_mixed_are_undone(office: Office, program: Program, name:
     # 앞 수집의 뒤 조각이 나중 수집의 묶음을 바꿨다. 까닭에 그 수집의 이름이 있다.
     status, message = undo_run(office, other)
     assert status == 409
-    assert f"수집 {one}의 2번 조각" in message
+    assert f"수집 {one}의 2번 전송" in message
     assert undo_run(office, one) == (200, "")
     assert undo_run(office, other) == (200, "")
     assert rows_of(office, name) == first

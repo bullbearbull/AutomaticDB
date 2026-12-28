@@ -15,6 +15,7 @@ from fastapi.routing import APIRoute
 from psycopg import sql
 from pydantic import BaseModel, ConfigDict, Field, WithJsonSchema
 
+from automaticdb.say import Say
 from automaticdb.web.catalog import Column, Table
 from automaticdb.web.envelope import ApiError
 
@@ -66,7 +67,7 @@ class QueryRequest(_Strict):
     limit: Annotated[int, Field(ge=1, le=MAX_ROWS)] = 100
 
 
-def _invalid(message: str, where: str, what_to_do: str) -> ApiError:
+def _invalid(message: Say, where: str, what_to_do: Say) -> ApiError:
     return ApiError(
         "invalid_request", message, where=where, what_to_do=what_to_do, retry="after_fix"
     )
@@ -77,14 +78,25 @@ def _as_text(value: Scalar, where: str) -> str:
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, float) and not math.isfinite(value):
-        raise _invalid("숫자가 아닌 값입니다.", where, "숫자는 글자로 적어 보내세요.")
+        raise _invalid(
+            Say("숫자가 아닌 값입니다.", "The value isn't a number."),
+            where,
+            Say("숫자는 문자열로 보내세요.", "Send numbers as strings."),
+        )
     text = str(value)
     try:
         encoded = text.encode("utf-8")
     except UnicodeEncodeError:
         encoded = b"\x00"
     if b"\x00" in encoded:
-        raise _invalid("쓸 수 없는 글자가 있습니다.", where, "NUL과 짝이 없는 대용 문자를 빼세요.")
+        raise _invalid(
+            Say("사용할 수 없는 문자가 있습니다.", "The value has characters that can't be used."),
+            where,
+            Say(
+                "NUL 문자와 짝이 맞지 않는 서로게이트 문자를 빼세요.",
+                "Remove NUL characters and unpaired surrogates.",
+            ),
+        )
     return text
 
 
@@ -104,7 +116,12 @@ def _check_zone(column: Column, value: Any, where: str) -> None:
         # 날짜만 적은 `2026-12-24`의 끝도 `-24`여서, 시각이 있는지를 함께 본다.
         if ":" not in str(one) or not _ZONED.search(str(one).strip()):
             raise _invalid(
-                "시각에 시간대가 없습니다.", where, "2026-12-24T09:00:00+09:00처럼 적으세요."
+                Say("시각에 시간대가 없습니다.", "The time has no time zone."),
+                where,
+                Say(
+                    "2026-12-24T09:00:00+09:00처럼 적으세요.",
+                    "Write it like 2026-12-24T09:00:00+09:00.",
+                ),
             )
 
 
@@ -116,12 +133,21 @@ def _condition(table: Table, item: Condition, where: str) -> tuple[sql.Composabl
     cast = sql.SQL("CAST(%s::text AS {})").format(sql.SQL(column.base_type))
     if item.op == "is_null":
         if item.value is not None and not isinstance(item.value, bool):
-            raise _invalid("is_null의 값은 true나 false입니다.", where, "값을 빼거나 고치세요.")
+            raise _invalid(
+                Say("is_null의 값은 true나 false여야 합니다.", "is_null takes true or false."),
+                where,
+                Say("값을 빼거나 고치세요.", "Remove or fix the value."),
+            )
         return sql.SQL("{} IS NOT NULL" if item.value is False else "{} IS NULL").format(name), []
     if item.op in ("between", "in"):
         if not isinstance(item.value, list) or (item.op == "between" and len(item.value) != 2):
             raise _invalid(
-                "값이 목록이어야 합니다. between은 둘입니다.", where, "value를 목록으로 보내세요."
+                Say(
+                    "값이 목록이어야 합니다. between에는 값이 두 개 필요합니다.",
+                    "The value must be a list. between takes two values.",
+                ),
+                where,
+                Say("value를 목록으로 보내세요.", "Send value as a list."),
             )
         values = [_as_text(v, where) for v in item.value]
         if item.op == "between":
@@ -129,11 +155,22 @@ def _condition(table: Table, item: Condition, where: str) -> tuple[sql.Composabl
         choices = sql.SQL(", ").join([cast] * len(values))
         return sql.SQL("{} IN ({})").format(name, choices), values
     if item.value is None or isinstance(item.value, list):
-        raise _invalid("값이 하나 있어야 합니다.", where, "빈 값을 찾으려면 is_null을 쓰세요.")
+        raise _invalid(
+            Say("값이 하나 있어야 합니다.", "Exactly one value is required."),
+            where,
+            Say("빈 값을 찾으려면 is_null을 사용하세요.", "Use is_null to find empty values."),
+        )
     text = _as_text(item.value, where)
     if item.op == "starts_with":
         if column.type != "text" and not column.type.startswith("character varying"):
-            raise _invalid("starts_with는 글자 컬럼에만 씁니다.", where, "between이나 eq를 쓰세요.")
+            raise _invalid(
+                Say(
+                    "starts_with는 텍스트 컬럼에만 사용할 수 있습니다.",
+                    "starts_with works only on text columns.",
+                ),
+                where,
+                Say("between이나 eq를 사용하세요.", "Use between or eq."),
+            )
         return sql.SQL("starts_with({}, %s::text)").format(name), [text]
     # 빈 값도 "다르다"에 든다. SQL의 <>는 빈 값을 아무 말 없이 뺀다.
     operator = {"eq": "=", "ne": "IS DISTINCT FROM", "gt": ">", "lt": "<"}[item.op]
@@ -160,7 +197,11 @@ def build(table: Table, request: QueryRequest) -> tuple[list[Column], sql.Compos
         columns = list(table.columns)
     else:
         if len(set(request.select)) != len(request.select):
-            raise _invalid("같은 컬럼이 두 번 있습니다.", "select", "겹친 이름을 빼세요.")
+            raise _invalid(
+                Say("같은 컬럼이 두 번 있습니다.", "The same column appears twice."),
+                "select",
+                Say("중복된 이름을 빼세요.", "Remove the duplicate name."),
+            )
         columns = [table.find(name, f"select[{i}]") for i, name in enumerate(request.select)]
     parts: list[sql.Composable] = [
         sql.SQL("SELECT {} FROM {} AS t").format(
@@ -202,22 +243,34 @@ async def run(
     except psycopg.errors.QueryCanceled as error:
         raise ApiError(
             "unavailable",
-            "조회가 너무 오래 걸려 끊었습니다.",
+            Say("조회가 너무 오래 걸려 중단했습니다.", "The query took too long and was stopped."),
             where=None,
-            what_to_do="조건을 더해 범위를 좁히세요.",
+            what_to_do=Say("조건을 추가해 범위를 좁히세요.", "Add conditions to narrow it down."),
             retry="after_fix",
         ) from error
     except psycopg.errors.UndefinedFunction as error:
         raise _invalid(
-            "이 타입의 컬럼에는 쓸 수 없는 조건이나 정렬이 있습니다.",
+            Say(
+                "이 타입의 컬럼에는 사용할 수 없는 조건이나 정렬이 있습니다.",
+                "A condition or sort doesn't work on this type of column.",
+            ),
             "where",
-            "is_null만 쓰거나 다른 컬럼으로 거르세요.",
+            Say(
+                "is_null만 사용하거나 다른 컬럼으로 검색하세요.",
+                "Use only is_null, or filter by another column.",
+            ),
         ) from error
     except psycopg.DataError as error:
         raise _invalid(
-            "조건의 값이 컬럼의 타입에 맞지 않습니다.",
+            Say(
+                "조건의 값이 컬럼의 타입에 맞지 않습니다.",
+                "A condition's value doesn't fit the column type.",
+            ),
             "where",
-            f"GET /v1/tables/{table.name} 로 컬럼의 타입을 확인하세요.",
+            Say(
+                f"GET /v1/tables/{table.name}에서 컬럼의 타입을 확인하세요.",
+                f"Check the column types with GET /v1/tables/{table.name}.",
+            ),
         ) from error
     data = {
         "table": table.name,

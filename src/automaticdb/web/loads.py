@@ -35,6 +35,7 @@ from automaticdb.loading.inspect import inspect
 from automaticdb.loading.naming import propose_name
 from automaticdb.loading.plan import LoadPlan
 from automaticdb.loading.rows import NumbersFound, Target, prepare_rows
+from automaticdb.say import Say
 from automaticdb.web.caller import LoggedIn, Person
 from automaticdb.web.envelope import ApiError, success
 from automaticdb.web.jobs import hand_over
@@ -77,7 +78,10 @@ Stop = Literal[
 #: 큰 파일을 여럿이 함께 읽으면 메모리가 모자랄 수 있다. 워커마다 하나씩 읽는다.
 _one_file = asyncio.Semaphore(1)
 
-_SPLIT_FILE = "파일을 나누어 올리세요. 나눈 파일마다 제목 줄이 있어야 합니다."
+_SPLIT_FILE = Say(
+    "파일을 나누어 올리세요. 나눈 파일마다 첫 줄에 제목이 있어야 합니다.",
+    "Split the file and import each part. Every part needs the header row.",
+)
 
 BatchId = Annotated[int, Field(ge=1, le=2**63 - 1)]
 
@@ -233,8 +237,14 @@ async def _find_loaded(conn: psycopg.AsyncConnection, table_id: int, digest: byt
 
 def _already(batch_id: int) -> ApiError:
     return conflict(
-        f"같은 파일이 이미 들어 있습니다({batch_id}번).",
-        "다시 넣으려면 그 묶음을 먼저 되돌리세요.",
+        Say(
+            f"같은 파일이 이미 저장되어 있습니다({batch_id}번).",
+            f"This file is already saved (No. {batch_id}).",
+        ),
+        Say(
+            "다시 저장하려면 그 기록을 먼저 되돌리세요.",
+            "To save it again, undo that import first.",
+        ),
     )
 
 
@@ -289,14 +299,22 @@ async def _find_target(
             raise no_table("table")
         if not found.loadable:
             raise invalid(
-                "파일을 넣을 수 없는 표입니다.", "올린 파일로 만든 표를 고르세요.", "table"
+                Say("파일을 가져올 수 없는 표입니다.", "You can't import files into this table."),
+                Say("파일로 만든 표를 선택하세요.", "Choose a table that was created from a file."),
+                "table",
             )
         return found
     cursor = await conn.execute("SELECT 1 FROM catalog.table_entry WHERE name = %s", [plan.table])
     if await cursor.fetchone() is not None:
         raise conflict(
-            "같은 이름의 표가 이미 있습니다. 숨긴 표일 수도 있습니다.",
-            "다른 이름을 쓰거나 그 표에 넣으세요.",
+            Say(
+                "같은 이름의 표가 이미 있습니다. 숨긴 표일 수도 있습니다.",
+                "A table with this name already exists. It may be hidden.",
+            ),
+            Say(
+                "다른 이름을 입력하거나 그 표에 저장하세요.",
+                "Use a different name, or save to that table.",
+            ),
             "new_table.name",
         )
     columns = tuple(
@@ -326,23 +344,38 @@ def _fill(plan: LoadPlan, table: Table) -> list[Column]:
         if chosen.column not in known:
             raise ApiError(
                 "column_not_available",
-                "넣을 수 없는 컬럼이 있습니다.",
+                Say("저장할 수 없는 컬럼이 있습니다.", "Some of these columns can't be saved to."),
                 where=f"columns[{i}].column",
-                what_to_do=f"GET /v1/tables/{table.name} 로 쓸 수 있는 컬럼을 확인하세요.",
+                what_to_do=Say(
+                    "표의 컬럼을 확인하고 다시 선택하세요.",
+                    "Check the table's columns and choose again.",
+                ),
                 retry="after_fix",
             )
         filled.append(known[chosen.column])
     absent = [c.label for c in known.values() if c.required and c not in filled]
     if absent:
         raise invalid(
-            "비면 안 되는 컬럼에 넣을 열이 없습니다: " + ", ".join(absent[:5]),
-            "그 컬럼에 넣을 파일의 열을 고르세요.",
+            Say(
+                f"필수 컬럼에 저장할 데이터를 선택하지 않았습니다: {', '.join(absent[:5])}",
+                f"Some required columns have no data: {', '.join(absent[:5])}",
+            ),
+            Say(
+                "필수 컬럼마다 파일의 컬럼을 선택하세요.",
+                "Choose a column from the file for each required column.",
+            ),
             "columns",
         )
     if plan.mode == "upsert" and not any(c.is_key for c in filled):
         raise invalid(
-            "줄을 구분하는 키가 없는 표에는 덮어쓸 수 없습니다.",
-            "더하기나 통째로 바꾸기를 고르세요.",
+            Say(
+                "키가 없는 표에는 덮어쓸 수 없습니다.",
+                "You can't overwrite rows in a table without a key.",
+            ),
+            Say(
+                "저장 방식에서 '추가'나 '전체 교체'를 선택하세요.",
+                "Choose Add or Replace all instead.",
+            ),
             "mode",
         )
     return filled
@@ -376,9 +409,12 @@ async def _read_batch(
     if row is None:
         raise ApiError(
             "not_found",
-            "그런 적재가 없습니다.",
+            Say("가져오기 기록을 찾을 수 없습니다.", "Import not found."),
             where="batch_id",
-            what_to_do="GET /v1/loads 로 번호를 확인하세요. 하루가 지난 것은 지워집니다.",
+            what_to_do=Say(
+                "기록을 새로고침하세요. 저장하지 않은 파일은 하루 뒤에 지워집니다.",
+                "Reload the import history. Files that weren't saved are removed after a day.",
+            ),
             retry="after_fix",
         )
     return row
@@ -394,8 +430,14 @@ def _targets(plan: LoadPlan, filled: list[Column], shape: Shape) -> list[Target]
     wrong = [i for i in chosen if i >= len(shape.titles) or chosen[i].title != shape.titles[i]]
     if unanswered or wrong:
         raise invalid(
-            f"파일의 {(unanswered or wrong)[0] + 1}번째 열이 확정한 것과 맞지 않습니다.",
-            "파일을 다시 읽고 열마다 넣을 곳을 고르세요.",
+            Say(
+                f"파일의 {(unanswered or wrong)[0] + 1}번째 컬럼이 선택한 내용과 맞지 않습니다.",
+                f"Column {(unanswered or wrong)[0] + 1} of the file doesn't match what you chose.",
+            ),
+            Say(
+                "파일을 다시 불러온 뒤 컬럼마다 저장할 곳을 선택하세요.",
+                "Open the file again and choose where to save each column.",
+            ),
             "file",
         )
     by_name = {c.name: c for c in filled}
@@ -424,7 +466,12 @@ async def send_rows(request: Request, person: LoggedIn, batch_id: BatchId) -> JS
                 raise _finished(batch)
             if digest != batch["sha256"]:
                 raise conflict(
-                    "확정한 파일과 내용이 다릅니다.", "파일을 다시 읽는 것부터 하세요.", "file"
+                    Say(
+                        "처음 불러온 파일과 내용이 다릅니다.",
+                        "This file is different from the one you opened first.",
+                    ),
+                    Say("파일을 다시 불러오세요.", "Open the file again."),
+                    "file",
                 )
             plan = LoadPlan.model_validate(batch["plan"])
             table = await _find_target(conn, plan, made=batch["table_id"] is not None)
@@ -439,9 +486,16 @@ async def send_rows(request: Request, person: LoggedIn, batch_id: BatchId) -> JS
                 raise _unusable(error) from error
             except NumbersFound as found:
                 raise conflict(
-                    f"'{found.target.title}' 열의 {found.line}번째 줄에 주민등록번호나 카드번호 "
-                    "같은 모양이 있습니다.",
-                    "그 컬럼의 번호를 어떻게 할지 먼저 고르세요.",
+                    Say(
+                        f"'{found.target.title}' 컬럼의 {found.line}번째 줄에 주민등록번호나 "
+                        "카드번호로 보이는 값이 있습니다.",
+                        f"Line {found.line} of '{found.target.title}' has a value that looks like "
+                        "an ID or card number.",
+                    ),
+                    Say(
+                        "이 컬럼의 번호 처리 방법을 먼저 선택하세요.",
+                        "Choose how to handle numbers in this column first.",
+                    ),
                     found.target.name,
                 ) from found
             report = await _examine(conn, batch_id, plan, table, filled, rows_read=shape.rows)
@@ -469,8 +523,10 @@ def _open(body: bytes, plan: LoadPlan) -> tuple[CsvFile, Shape]:
 
 def _finished(batch: dict[str, Any]) -> ApiError:
     return conflict(
-        "이미 되돌린 적재입니다." if batch["status"] == "rolled_back" else "이미 끝난 적재입니다.",
-        "다시 넣으려면 파일을 읽는 것부터 하세요.",
+        Say("이미 되돌린 파일입니다.", "This import has already been undone.")
+        if batch["status"] == "rolled_back"
+        else Say("이미 저장한 파일입니다.", "This file has already been saved."),
+        Say("다시 저장하려면 파일을 새로 불러오세요.", "To save it again, open the file again."),
     )
 
 
@@ -585,12 +641,22 @@ async def finish(
     except psycopg.errors.UniqueViolation as error:
         # 같은 파일을 두 곳에서 함께 넣으면 하나만 들어간다.
         raise conflict(
-            "같은 파일이 방금 다른 곳에서 들어갔습니다.", "적재 기록을 확인하세요."
+            Say(
+                "같은 파일이 방금 다른 곳에서 저장되었습니다.",
+                "The same file was just saved from somewhere else.",
+            ),
+            Say("가져오기 기록을 확인하세요.", "Check the import history."),
         ) from error
     except psycopg.errors.ProgramLimitExceeded as error:
         raise invalid(
-            "DB의 한 행이나 키가 담을 수 있는 크기를 넘는 행이 있습니다.",
-            "열을 나누어 두 표에 넣거나, 키로 쓰는 값을 줄이세요.",
+            Say(
+                "한 행이나 키에 저장할 수 있는 크기를 넘는 행이 있습니다.",
+                "A row or its key is too large to store.",
+            ),
+            Say(
+                "컬럼을 나누어 두 표에 저장하거나, 키로 쓰는 값을 줄이세요.",
+                "Split the columns into two tables, or use a shorter key.",
+            ),
         ) from error
     if table is not None:
         async with tools.loader.connection() as conn:
@@ -603,9 +669,15 @@ def _accepted(stops: list[Stop], accept: list[Stop]) -> None:
     if left:
         raise ApiError(
             "needs_confirmation",
-            "확인하지 않은 것이 있어 넣지 않았습니다: " + ", ".join(left),
+            Say(
+                f"확인이 필요한 항목이 있어 저장하지 않았습니다: {', '.join(left)}",
+                f"Not saved, because some items need your confirmation: {', '.join(left)}",
+            ),
             where="accept",
-            what_to_do="검사한 결과를 보고, 그래도 넣으려면 accept에 적으세요.",
+            what_to_do=Say(
+                "검사 결과를 확인하세요. 그래도 저장하려면 accept에 적어 보내세요.",
+                "Review the check results. To save anyway, list them in accept.",
+            ),
             retry="after_fix",
         )
 
@@ -621,14 +693,22 @@ async def _load(
         raise _finished(batch)
     before = batch["report"]
     if batch["status"] == "open" or await _lost_rows(conn, batch_id, before):
-        raise conflict("검사한 행이 없습니다.", "파일을 다시 보내세요.")
+        raise conflict(
+            Say("검사한 행이 없습니다.", "There are no checked rows."),
+            Say("파일을 다시 불러오세요.", "Open the file again."),
+        )
     plan = LoadPlan.model_validate(batch["plan"])
     table = await hold_table(conn, batch["table"])
     if table is None:
         raise no_table("table")
     filled = _fill(plan, table)
     if not _still_as_checked(filled, batch["checked_as"]):
-        raise conflict("검사한 뒤에 컬럼의 설정이 바뀌었습니다.", _CHECK_AGAIN)
+        raise conflict(
+            Say(
+                "검사한 뒤에 컬럼 설정이 바뀌었습니다.", "Column settings changed after the check."
+            ),
+            _CHECK_AGAIN,
+        )
     steps = LoadSql(table, filled, batch_id)
     loaded = await _find_loaded(conn, table.table_id, batch["sha256"])
     if loaded is not None:
@@ -645,10 +725,22 @@ async def _load(
     )
     report["blank_lines"] = before["blank_lines"]
     if any(report[count] > before[count] for count in ("deleted", "changed")):
-        raise conflict("검사한 뒤에 표가 달라져, 바꾸거나 지우는 행이 늘었습니다.", _CHECK_AGAIN)
+        raise conflict(
+            Say(
+                "검사한 뒤에 표가 바뀌어서, 변경하거나 삭제하는 행이 늘었습니다.",
+                "The table changed after the check, so more rows would be changed or deleted.",
+            ),
+            _CHECK_AGAIN,
+        )
     _accepted(report["stops"], accept)
     if not report["added"] + report["changed"] + report["unchanged"]:
-        raise invalid("넣을 행이 없습니다.", "틀린 행을 고쳐서 다시 올리세요.")
+        raise invalid(
+            Say("저장할 행이 없습니다.", "There are no rows to save."),
+            Say(
+                "오류가 있는 행을 고쳐서 파일을 다시 올리세요.",
+                "Fix the rows with errors and import the file again.",
+            ),
+        )
     cursor = await conn.execute(
         "SELECT EXISTS (SELECT 1 FROM load.feed WHERE table_id = %s)", [table.table_id]
     )
@@ -663,7 +755,9 @@ async def _load(
     return report, table
 
 
-_CHECK_AGAIN = "다시 검사해서 결과를 보고 넣으세요."
+_CHECK_AGAIN = Say(
+    "다시 검사한 뒤 결과를 확인하고 저장하세요.", "Check again, review the results, then save."
+)
 
 
 def _titles(plan: LoadPlan, filled: list[Column]) -> list[tuple[str, int, int, int | None]]:
@@ -690,7 +784,10 @@ async def roll_back(request: Request, person: LoggedIn, batch_id: BatchId) -> JS
     async with services(request).loader.connection() as conn, conn.transaction():
         batch = await _read_batch(conn, batch_id, person, own=False)
         if batch["status"] != "loaded":
-            raise conflict("들어 있는 적재가 아닙니다.", "적재 기록을 다시 여세요.")
+            raise conflict(
+                Say("저장되어 있는 파일이 아닙니다.", "This import isn't saved in the table."),
+                Say("가져오기 기록을 새로고침하세요.", "Reload the import history."),
+            )
         await take_back(conn, batch["table"], [batch_id], person.account_id)
     return success(request.state.request_id, {"batch_id": batch_id, "status": "rolled_back"})
 

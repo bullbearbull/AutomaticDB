@@ -353,7 +353,7 @@ def test_a_hidden_number_cannot_be_a_key(people: tuple[Server, Device]) -> None:
     load.new = {"jumindeungrokbeonho": {"is_key": True}}
     status, answer = load.open()
     assert (status, answer["error"]["code"]) == (400, "invalid_request")
-    assert "키로 쓸 수 없습니다" in answer["error"]["message"]
+    assert "키로 사용할 수 없습니다" in answer["error"]["message"]
 
 
 def test_a_lost_key_stops_new_numbers_until_it_is_restored(
@@ -400,7 +400,7 @@ def test_a_lost_key_stops_new_numbers_until_it_is_restored(
 
     assert restore("ABCD-" * 13).returncode == 1
     # 한글 자판인 채로 친 것.
-    assert "이 데이터의 열쇠가 아닙니다" in restore("ㅁㅠㅊㅇ-" * 13).stderr
+    assert "이 데이터의 암호화 키가 아닙니다" in restore("ㅁㅠㅊㅇ-" * 13).stderr
     done = restore(text[0].lower().replace("-", " ") + "\n")
     assert done.returncode == 0, done.stderr
     status, answer = reveal(server, device, "jumindeungrokbeonho", "7")

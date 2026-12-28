@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import uuid
-from typing import Any, Literal
+from collections.abc import Sequence
+from typing import Any, Literal, NamedTuple
 
 from fastapi.responses import JSONResponse
+
+from automaticdb.say import Say
 
 Retry = Literal["no", "later", "after_fix"]
 
@@ -35,10 +38,10 @@ class ApiError(Exception):
     def __init__(
         self,
         code: str,
-        message: str,
+        message: Say,
         *,
         where: str | None,
-        what_to_do: str,
+        what_to_do: Say,
         retry: Retry,
         retry_after_s: int | None = None,
     ) -> None:
@@ -55,13 +58,19 @@ def new_request_id() -> str:
     return f"req_{uuid.uuid4().hex}"
 
 
-def note(code: str, message: str) -> dict[str, str]:
-    return {"code": code, "message": message}
+class Note(NamedTuple):
+    code: str
+    message: Say
 
 
-def success(request_id: str, data: Any, notes: list[dict[str, str]] | None = None) -> JSONResponse:
+def success(request_id: str, data: Any, notes: Sequence[Note] = ()) -> JSONResponse:
     return JSONResponse(
-        {"request_id": request_id, "ok": True, "data": data, "notes": notes or []},
+        {
+            "request_id": request_id,
+            "ok": True,
+            "data": data,
+            "notes": [{"code": note.code, "message": str(note.message)} for note in notes],
+        },
         headers={"Cache-Control": "no-store"},
     )
 
@@ -69,9 +78,9 @@ def success(request_id: str, data: Any, notes: list[dict[str, str]] | None = Non
 def describe(error: ApiError) -> dict[str, Any]:
     return {
         "code": error.code,
-        "message": error.message,
+        "message": str(error.message),
         "where": error.where,
-        "what_to_do": error.what_to_do,
+        "what_to_do": str(error.what_to_do),
         "retry": error.retry,
     }
 

@@ -17,6 +17,7 @@ from automaticdb.access.change import NO_NUL, Strict
 from automaticdb.access.job import ConfirmFeeds
 from automaticdb.access.permission import DATA_LOAD, SCHEMA_APPROVE
 from automaticdb.loading.plan import FeedChoices
+from automaticdb.say import Say
 from automaticdb.web.caller import LoggedIn, Person
 from automaticdb.web.envelope import ApiError, success
 from automaticdb.web.jobs import hand_over
@@ -169,7 +170,11 @@ async def dismiss(request: Request, person: LoggedIn, feed_id: Id) -> JSONRespon
             [feed_id],
         )
         if not cursor.rowcount:
-            raise conflict("물어 둔 것이 없는 자료입니다.", "목록을 다시 여세요.", "feed_id")
+            raise conflict(
+                Say("확인할 것이 없는 데이터입니다.", "There's nothing to confirm for this data."),
+                Say("목록을 새로고침하세요.", "Reload the list."),
+                "feed_id",
+            )
     return success(request.state.request_id, {"feed_id": feed_id, "dismissed": True})
 
 
@@ -187,15 +192,27 @@ async def accept(request: Request, person: LoggedIn, batch_id: Id, body: Seen) -
         report = row[0]
         if "numbers_found" in report["stops"]:
             raise conflict(
-                "신분 번호의 모양이 있어 그대로 넣을 수 없습니다.",
-                "표에서 그 컬럼의 번호를 어떻게 할지 고르세요. 고르면 다시 보낼 때 들어갑니다.",
+                Say(
+                    "주민등록번호 같은 신분 번호로 보이는 값이 있어 그대로 저장할 수 없습니다.",
+                    "Some values look like ID numbers, so the data can't be saved as is.",
+                ),
+                Say(
+                    "표 설정에서 그 컬럼의 번호 처리 방법을 선택하세요. 선택하고 나면 다음에 "
+                    "보낼 때 저장됩니다.",
+                    "Choose how to handle numbers for that column in Table settings. The data is "
+                    "saved the next time it's sent.",
+                ),
                 "stops",
             )
         seen = body.model_dump(mode="json")
         # 앞선 판이 멈춘 조각에는 없는 것이 있다.
         shown = {name: report[name] for name in seen if name in report}
         if seen != {"vanished": 0, "losing": {}} | shown:
-            raise conflict("그 사이에 결과가 달라졌습니다.", "목록을 다시 열고 보세요.", "stops")
+            raise conflict(
+                Say("그사이에 결과가 바뀌었습니다.", "The results changed in the meantime."),
+                Say("목록을 새로고침하고 다시 확인하세요.", "Reload the list and check again."),
+                "stops",
+            )
         seen = shown
         # 넣을 표를 다시 정하면, 앞의 표를 보고 넣기로 한 것은 쓰지 않는다.
         seen["confirmed_at"] = report.get("confirmed_at")
@@ -220,7 +237,11 @@ async def refuse(request: Request, person: LoggedIn, batch_id: Id) -> JSONRespon
 
 
 def _not_waiting() -> ApiError:
-    return conflict("멈춰 있는 조각이 아닙니다.", "목록을 다시 여세요.", "batch_id")
+    return conflict(
+        Say("보류된 데이터가 아닙니다.", "This data isn't on hold."),
+        Say("목록을 새로고침하세요.", "Reload the list."),
+        "batch_id",
+    )
 
 
 @router.post(
@@ -245,7 +266,11 @@ async def roll_back_run(request: Request, person: LoggedIn, body: Run) -> JSONRe
         )
         tables = await cursor.fetchall()
         if not tables:
-            raise conflict("들어 있는 것이 없는 수집입니다.", "목록을 다시 여세요.", "run_id")
+            raise conflict(
+                Say("저장된 데이터가 없는 수집입니다.", "Nothing from this run is saved."),
+                Say("목록을 새로고침하세요.", "Reload the list."),
+                "run_id",
+            )
         count = 0
         for name, batches in tables:
             count += len(batches)

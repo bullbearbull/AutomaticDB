@@ -141,7 +141,10 @@ def _create(schema: psycopg.Connection, table: NewTable) -> int:
     if not keys:
         number = NewColumn(name=ROW_NUMBER, label="번호", type="bigint", sensitivity="L0")
         number = number.model_copy(
-            update={"is_key": True, "description": "프로그램이 붙인 번호. 파일의 차례와 관계없다."}
+            update={
+                "is_key": True,
+                "description": "자동으로 붙인 번호입니다. 파일의 순서와는 관계없습니다.",
+            }
         )
         _enter(schema, table_id, len(table.columns) + 1, number)
     if table.subject is not None:

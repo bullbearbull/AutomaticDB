@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from typing import Literal, NamedTuple, cast
 
 from automaticdb.loading import numbers
+from automaticdb.say import Say
 
 Delimiter = Literal[",", "\t", ";", "|"]
 DELIMITERS: tuple[Delimiter, ...] = (",", "\t", ";", "|")
@@ -21,27 +22,44 @@ DELIMITERS: tuple[Delimiter, ...] = (",", "\t", ";", "|")
 #: 엑셀이 구분 기호를 알리려고 첫 줄에 적는 표시.
 _SEP_LINE = re.compile(r"[ \t]*sep=([,;\t|])[ \t]*", re.IGNORECASE)
 #: 사람이 실제로 올리는 바이너리 파일의 첫 바이트 표식. 내용을 풀어 보지 않고 여기서만 본다.
-_BINARIES: tuple[tuple[bytes, str, str], ...] = (
+_BINARIES: tuple[tuple[bytes, Say, Say], ...] = (
     (
         b"%PDF-",
-        "PDF 문서는 CSV로 읽을 수 없습니다.",
-        "문서 대신 표가 든 CSV 파일을 올리세요.",
+        Say("PDF 문서는 CSV로 읽을 수 없습니다.", "PDF documents can't be read as CSV."),
+        Say(
+            "문서 대신 표가 들어 있는 CSV 파일을 올리세요.",
+            "Upload a CSV file with the table instead.",
+        ),
     ),
     (
         b"\x89PNG\r\n\x1a\n",
-        "PNG 그림은 CSV로 읽을 수 없습니다.",
-        "그림 대신 표가 든 CSV 파일을 올리세요.",
+        Say("PNG 이미지는 CSV로 읽을 수 없습니다.", "PNG images can't be read as CSV."),
+        Say(
+            "이미지 대신 표가 들어 있는 CSV 파일을 올리세요.",
+            "Upload a CSV file with the table instead.",
+        ),
     ),
     (
         b"\xff\xd8\xff",
-        "JPG 그림은 CSV로 읽을 수 없습니다.",
-        "그림 대신 표가 든 CSV 파일을 올리세요.",
+        Say("JPG 이미지는 CSV로 읽을 수 없습니다.", "JPG images can't be read as CSV."),
+        Say(
+            "이미지 대신 표가 들어 있는 CSV 파일을 올리세요.",
+            "Upload a CSV file with the table instead.",
+        ),
     ),
     (
         # 예전 엑셀, 한글, 워드 파일과 암호를 건 엑셀 파일의 첫 바이트가 모두 같다.
         b"\xd0\xcf\x11\xe0",
-        "엑셀 .xls, 한글 .hwp, 워드 .doc 같은 문서나 암호를 건 엑셀 파일은 CSV로 읽을 수 없습니다.",
-        "표를 엑셀에서 'CSV UTF-8(쉼표로 분리)'로 저장해서 올리세요.",
+        Say(
+            "엑셀 .xls, 한글 .hwp, 워드 .doc 같은 문서나 암호가 걸린 엑셀 파일은 CSV로 읽을 수 "
+            "없습니다.",
+            "Documents such as .xls, .hwp, and .doc, and password-protected Excel files, can't "
+            "be read as CSV.",
+        ),
+        Say(
+            "엑셀에서 표를 'CSV UTF-8(쉼표로 분리)' 형식으로 저장한 뒤 올리세요.",
+            "In Excel, save the table as 'CSV UTF-8 (Comma delimited)', then upload it.",
+        ),
     ),
 )
 
@@ -60,7 +78,7 @@ csv.field_size_limit(100_000_000)
 class UnusableFile(Exception):
     """받을 수 없는 파일. 까닭과 할 일을 사람에게 보여 준다."""
 
-    def __init__(self, message: str, what_to_do: str) -> None:
+    def __init__(self, message: Say, what_to_do: Say) -> None:
         super().__init__(message)
         self.message = message
         self.what_to_do = what_to_do
@@ -68,8 +86,14 @@ class UnusableFile(Exception):
 
 def no_titles() -> UnusableFile:
     return UnusableFile(
-        "첫 줄에 제목이 아니라 번호나 연락처가 있습니다.",
-        "첫 줄에 열의 제목을 적고, 그 아래에 행을 적어 올리세요.",
+        Say(
+            "첫 줄에 제목 대신 번호나 연락처가 있습니다.",
+            "The first line has numbers or contact details instead of column titles.",
+        ),
+        Say(
+            "첫 줄에 컬럼 제목을 넣고, 그 아래에 행을 넣어 다시 올리세요.",
+            "Put column titles on the first line and the rows below, then upload it again.",
+        ),
     )
 
 
@@ -121,9 +145,18 @@ class CsvFile:
                 line = reader.line_num + 1
         except csv.Error as error:
             raise UnusableFile(
-                f"{line}번째 줄에서 시작한 행의 따옴표가 맞지 않습니다. "
-                "거기서부터는 어디까지가 한 행인지 알 수 없습니다.",
-                "그 줄의 따옴표를 고쳐서 다시 올리세요. 값에 든 따옴표는 두 번 적습니다.",
+                Say(
+                    f"{line}번째 줄에서 시작하는 행의 따옴표가 맞지 않아, 그 뒤로는 행을 구분할 "
+                    "수 없습니다.",
+                    f"The quotes don't match in the row that starts on line {line}, so the rows "
+                    "after it can't be told apart.",
+                ),
+                Say(
+                    "그 줄의 따옴표를 고쳐서 다시 올리세요. 값에 들어 있는 따옴표는 두 번 "
+                    "적습니다.",
+                    "Fix the quotes on that line and upload it again. A quote inside a value is "
+                    "written twice.",
+                ),
             ) from error
 
 
@@ -161,11 +194,20 @@ def read_text(body: bytes) -> tuple[str, str]:
         # 파일 맨 끝의 Ctrl-Z는 도스 시절의 끝 표시다. 마지막 글자로만 남아 있으면 행이 아니다.
         text = text.removesuffix("\x1a")
         if not text.strip():
-            raise UnusableFile("비어 있는 파일입니다.", "제목과 행이 든 파일을 올리세요.")
+            raise UnusableFile(
+                Say("빈 파일입니다.", "The file is empty."),
+                Say(
+                    "제목과 행이 들어 있는 파일을 올리세요.",
+                    "Upload a file with a header and rows.",
+                ),
+            )
         return text, "utf-8" if encoding == "utf-8-sig" else encoding
     raise UnusableFile(
-        "CSV로 읽을 수 없는 파일입니다.",
-        "엑셀 파일이면 'CSV UTF-8(쉼표로 분리)'로 저장해서 올리세요.",
+        Say("CSV로 읽을 수 없는 파일입니다.", "This file can't be read as CSV."),
+        Say(
+            "엑셀 파일이라면 'CSV UTF-8(쉼표로 분리)' 형식으로 저장한 뒤 올리세요.",
+            "If it's an Excel file, save it as 'CSV UTF-8 (Comma delimited)', then upload it.",
+        ),
     )
 
 
@@ -175,12 +217,25 @@ def _refuse_binary(body: bytes) -> None:
         # .xlsx는 xl/라는 이름이 든 ZIP이다.
         if b"xl/" in body[:4096]:
             raise UnusableFile(
-                "엑셀 .xlsx 파일은 CSV로 읽을 수 없습니다.",
-                "엑셀에서 'CSV UTF-8(쉼표로 분리)'로 저장해서 올리세요.",
+                Say(
+                    "엑셀 .xlsx 파일은 CSV로 읽을 수 없습니다.",
+                    "Excel .xlsx files can't be read as CSV.",
+                ),
+                Say(
+                    "엑셀에서 'CSV UTF-8(쉼표로 분리)' 형식으로 저장한 뒤 올리세요.",
+                    "In Excel, save it as 'CSV UTF-8 (Comma delimited)', then upload it.",
+                ),
             )
         raise UnusableFile(
-            "ZIP 압축 파일이나 워드 .docx, 한글 .hwpx 같은 문서는 CSV로 읽을 수 없습니다.",
-            "압축을 풀어 그 안의 CSV 파일을 올리거나, 문서의 표를 CSV로 저장해서 올리세요.",
+            Say(
+                "ZIP 압축 파일이나 워드 .docx, 한글 .hwpx 문서는 CSV로 읽을 수 없습니다.",
+                "ZIP files and documents such as .docx and .hwpx can't be read as CSV.",
+            ),
+            Say(
+                "압축을 풀어 CSV 파일을 올리거나, 문서의 표를 CSV로 저장한 뒤 올리세요.",
+                "Unzip it and upload the CSV file, or save the document's table as CSV and "
+                "upload that.",
+            ),
         )
     for magic, message, what_to_do in _BINARIES:
         if body.startswith(magic):
@@ -260,15 +315,29 @@ def measure(file: CsvFile) -> Shape:
     records = file.records()
     header = next(records, None)
     if header is None:
-        raise UnusableFile("비어 있는 파일입니다.", "제목과 행이 든 파일을 올리세요.")
+        raise UnusableFile(
+            Say("빈 파일입니다.", "The file is empty."),
+            Say("제목과 행이 들어 있는 파일을 올리세요.", "Upload a file with a header and rows."),
+        )
     titles = [" ".join(cell.split()) for cell in header.cells]
     if len(titles) > MOST_COLUMNS:
         raise UnusableFile(
-            f"열이 {MOST_COLUMNS}개를 넘습니다.", "구분 기호를 확인하거나 열을 나누어 올리세요."
+            Say(
+                f"컬럼이 {MOST_COLUMNS}개를 넘습니다.",
+                f"There are more than {MOST_COLUMNS} columns.",
+            ),
+            Say(
+                "구분 기호를 확인하거나 컬럼을 나누어 올리세요.",
+                "Check the delimiter, or split the columns into separate files.",
+            ),
         )
     if any(len(title) > LONGEST_TITLE for title in titles):
         raise UnusableFile(
-            f"제목이 {LONGEST_TITLE:,}자를 넘는 열이 있습니다.", "첫 줄이 제목인지 확인하세요."
+            Say(
+                f"제목이 {LONGEST_TITLE:,}자를 넘는 컬럼이 있습니다.",
+                f"A column title is longer than {LONGEST_TITLE:,} characters.",
+            ),
+            Say("첫 줄이 제목인지 확인하세요.", "Check that the first line is the header."),
         )
     # 제목은 누구에게나 보이고 여러 곳에 남는다. 번호가 거기에 들어가지 않게 한다.
     if any(numbers.look(title) for title in titles):
@@ -286,7 +355,11 @@ def measure(file: CsvFile) -> Shape:
         width -= 1
     if not width or not rows:
         raise UnusableFile(
-            "제목 줄 아래에 행이 없습니다.", "첫 줄에 제목을, 그 아래에 행을 적어 올리세요."
+            Say("제목 아래에 행이 없습니다.", "There are no rows below the header."),
+            Say(
+                "첫 줄에 제목을, 그 아래에 행을 넣어 올리세요.",
+                "Put the header on the first line and the rows below it, then upload it.",
+            ),
         )
     untitled = tuple(i for i in blanks if i < width and filled[i])
     return Shape(tuple(titles[:width]), len(titles), untitled, rows)

@@ -14,6 +14,7 @@ from automaticdb.access import limits
 from automaticdb.access.permission import ROLES
 from automaticdb.access.secret import digest
 from automaticdb.loading.sealing import part_key
+from automaticdb.say import Say
 from automaticdb.web.catalog import TABLE_NAME
 from automaticdb.web.envelope import ApiError
 from automaticdb.web.services import services
@@ -36,7 +37,10 @@ class Person:
 
     def require(self, permission: str) -> None:
         if permission not in ROLES[self.role]:
-            raise out_of_scope("이 일을 할 권한이 없습니다.", "관리자에게 권한을 부탁하세요.")
+            raise out_of_scope(
+                Say("이 작업을 할 권한이 없습니다.", "You don't have permission to do this."),
+                Say("관리자에게 권한을 요청하세요.", "Ask an admin for access."),
+            )
 
 
 @dataclass(frozen=True)
@@ -56,11 +60,15 @@ class Token:
     def require(self, permission: str) -> None:
         if permission not in self.abilities:
             raise out_of_scope(
-                "이 토큰으로는 할 수 없는 일입니다.", "토큰을 발급한 사람에게 범위를 확인하세요."
+                Say("이 토큰으로는 할 수 없는 작업입니다.", "This token can't do that."),
+                Say(
+                    "토큰을 발급한 사람에게 권한을 확인하세요.",
+                    "Check the token's access with the person who issued it.",
+                ),
             )
 
 
-def out_of_scope(message: str, what_to_do: str, where: str | None = None) -> ApiError:
+def out_of_scope(message: Say, what_to_do: Say, where: str | None = None) -> ApiError:
     return ApiError("out_of_scope", message, where=where, what_to_do=what_to_do, retry="no")
 
 
@@ -68,10 +76,14 @@ def _unknown() -> ApiError:
     # 무엇이 틀렸는지는 알리지 않는다.
     return ApiError(
         "not_authenticated",
-        "로그인하거나 쓸 수 있는 토큰을 보내야 합니다.",
+        Say("로그인하거나 유효한 토큰을 보내야 합니다.", "Log in or send a valid token."),
         where=None,
-        what_to_do="화면에서 로그인하거나, Authorization: Bearer 헤더에 토큰을 실으세요. "
-        "멈췄거나 기한이 지난 토큰이면 화면에서 새로 발급하세요.",
+        what_to_do=Say(
+            "화면에서 로그인하거나, Authorization: Bearer 헤더에 토큰을 넣으세요. 토큰이 "
+            "중지되었거나 만료되었다면 화면에서 새로 발급하세요.",
+            "Log in on the screen, or put a token in the Authorization: Bearer header. If the "
+            "token was stopped or has expired, issue a new one on the screen.",
+        ),
         retry="after_fix",
     )
 
@@ -99,7 +111,10 @@ async def identify(
 
 async def identify_person(caller: Annotated[Person | Token, Depends(identify)]) -> Person:
     if isinstance(caller, Token):
-        raise out_of_scope("토큰으로는 부를 수 없습니다.", "화면에서 로그인해서 하세요.")
+        raise out_of_scope(
+            Say("토큰으로는 호출할 수 없습니다.", "This can't be called with a token."),
+            Say("화면에서 로그인한 뒤 사용하세요.", "Log in on the screen to do this."),
+        )
     return caller
 
 
@@ -181,17 +196,22 @@ async def _count(
     row: Any = await cursor.fetchone()
     this_minute, today, next_minute_s, tomorrow_s = row
     if today > per_day:
-        raise too_many("하루에 부를 수 있는 횟수를 넘었습니다.", tomorrow_s)
+        raise too_many(
+            Say("하루 호출 한도를 넘었습니다.", "The daily call limit was reached."), tomorrow_s
+        )
     if this_minute > per_minute:
-        raise too_many("1분에 부를 수 있는 횟수를 넘었습니다.", next_minute_s)
+        raise too_many(
+            Say("1분 호출 한도를 넘었습니다.", "The per-minute call limit was reached."),
+            next_minute_s,
+        )
 
 
-def too_many(message: str, wait_s: int) -> ApiError:
+def too_many(message: Say, wait_s: int) -> ApiError:
     return ApiError(
         "too_many_requests",
         message,
         where=None,
-        what_to_do=f"{wait_s}초 뒤에 다시 부르세요.",
+        what_to_do=Say(f"{wait_s}초 뒤에 다시 시도하세요.", f"Try again in {wait_s} seconds."),
         retry="later",
         retry_after_s=wait_s,
     )
@@ -211,5 +231,10 @@ async def check_table(conn: psycopg.AsyncConnection, token: Token, name: str, wh
     )
     if await cursor.fetchone() is None:
         raise out_of_scope(
-            "이 토큰의 범위에 없는 표입니다.", "토큰을 발급한 사람에게 범위를 확인하세요.", where
+            Say("이 토큰으로 볼 수 없는 표입니다.", "This token can't read this table."),
+            Say(
+                "토큰을 발급한 사람에게 권한을 확인하세요.",
+                "Check the token's access with the person who issued it.",
+            ),
+            where,
         )

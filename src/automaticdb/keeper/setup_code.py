@@ -51,27 +51,33 @@ def main() -> int:
             code = _issue(conn, recover=recover, allow_synced=allow_synced)
             refused = refuses_synced(conn)
     except psycopg.OperationalError:
-        print("DB에 붙지 못했습니다. `automaticdb start`로 먼저 켜세요.", file=sys.stderr)
+        print(
+            "데이터베이스에 연결하지 못했습니다. 먼저 `automaticdb start`로 실행하세요.",
+            file=sys.stderr,
+        )
         return 1
     if code is None:
         print(
-            "아직 등록한 사람이 없습니다. --recover를 빼고 실행하세요."
+            "아직 등록된 관리자가 없습니다. --recover 없이 실행하세요."
             if recover
-            else "이미 등록한 사람이 있습니다. 화면에서 로그인하세요.\n"
-            "기기를 모두 잃었으면 `automaticdb setup-code --recover`를 실행하세요.",
+            else "이미 등록된 관리자가 있습니다. 화면에서 로그인하세요.\n"
+            "패스키를 모두 잃어버렸다면 `automaticdb setup-code --recover`를 실행하세요.",
             file=sys.stderr,
         )
         return 1
     print(f"설정 코드: {code}")
-    print(f"{limits.SETUP_CODE.seconds // 60}분 안에 한 번만 쓸 수 있습니다.")
+    print(f"{limits.SETUP_CODE.seconds // 60}분 동안 한 번만 사용할 수 있습니다.")
     if recover:
-        print("이 코드로 새 기기를 등록하면 예전 기기, 로그인, 토큰이 모두 끊깁니다.")
+        print(
+            "이 코드로 새 패스키를 등록하면 기존 패스키와 토큰은 모두 사용할 수 없고, "
+            "로그인도 풀립니다."
+        )
     if recover and refused:
         print(
-            "동기화되는 패스키로 등록하면, 그런 패스키를 막아 둔 설정도 함께 풀립니다."
+            "동기화되는 패스키를 등록하면, 동기화 패스키를 차단한 설정도 함께 해제됩니다."
             if allow_synced
-            else "지금은 동기화되는 패스키(iCloud 키체인 등)를 받지 않습니다. 보안 키 같은 기기가 "
-            "없으면 --allow-synced를 붙여 코드를 새로 내세요."
+            else "동기화되는 패스키(iCloud 키체인 등)는 차단되어 있습니다. 보안 키가 없으면 "
+            "--allow-synced를 붙여 다시 실행하세요."
         )
     return 0
 
