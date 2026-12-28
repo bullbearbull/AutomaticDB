@@ -395,8 +395,8 @@ async function showDevices() {
 
 function tooFewDevices(usable, needed) {
   return (
-    `기기 지우기, 토큰 발급, 표 숨기기와 지우기, 설정 변경은 쓸 수 있는 기기가 ${needed}개 이상일 때 할 수 있습니다. ` +
-    `지금은 ${usable}개입니다. 기기를 더 등록하거나, 서버 PC에서 automaticdb change-devices 1 을 실행해 낮추세요.`
+    `토큰 발급, 표 숨기기와 지우기, 설정 변경은 쓸 수 있는 기기가 ${needed}개 이상일 때 할 수 있습니다. ` +
+    `지금은 ${usable}개입니다. 기기를 더 등록하거나, 서버 PC에서 automaticdb change-devices ${usable} 을 실행해 낮추세요.`
   );
 }
 
@@ -587,7 +587,7 @@ function changeDevices(needed, usable, lasting) {
       ? "1개이면 기기 하나로 토큰 발급, 표 숨기기와 지우기, 설정 변경이 모두 됩니다. " +
         "하나뿐인 기기를 잃으면 서버 PC에서 automaticdb setup-code --recover 로 되살려야 하고, " +
         "그때까지는 들어와서 토큰을 멈출 수도 없습니다."
-      : `등록한 기기가 ${count.value}개보다 적은 사람은 토큰 발급, 표 숨기기와 지우기, 설정 변경을 하지 못합니다. ` +
+      : `쓸 수 있는 기기가 ${count.value}개보다 적은 사람은 토큰 발급, 표 숨기기와 지우기, 설정 변경을 하지 못합니다. ` +
         "하나를 잃어도 다른 기기로 들어와 토큰을 멈추고 잃은 기기를 지울 수 있습니다.";
     save.disabled = Number(count.value) === needed || usable < needed;
   };
@@ -599,7 +599,7 @@ function changeDevices(needed, usable, lasting) {
       "p",
       {},
       "되돌리기 어려운 변경은 등록한 기기로 다시 확인합니다. 그런 변경을 하려면 기기를 몇 개 등록해 두어야 하는지 정합니다. " +
-        "확인은 그 가운데 하나로 합니다. 기기를 더하는 일과 가린 번호를 보는 일은 이 수와 상관없이 기기 하나로 됩니다.",
+        "확인은 그 가운데 하나로 합니다. 기기를 더하고 지우는 일과 가린 번호를 보는 일은 이 수와 상관없이 기기 하나로 됩니다.",
     ),
     make("p", {}, "엄격하게 관리하려면 2개 이상을 권합니다."),
     usable < needed ? make("p", { className: "notice" }, tooFewDevices(usable, needed)) : null,

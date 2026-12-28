@@ -51,8 +51,9 @@ _NEEDS = {
     HideOrDrop: SCHEMA_APPROVE,
     RevealNumbers: NUMBER_REVEAL,
 }
-#: 정한 수보다 기기가 적어도 하는 것. 바꾸는 것이 없거나, 기기를 늘리는 일이다.
-_ANY_DEVICES = (AddDevice, RevealNumbers)
+#: 정한 수보다 기기가 적어도 하는 것. 바꾸는 것이 없거나, 자기 기기를 더하고 지우는 일이다.
+#: 여럿을 함께 잃은 사람이 잃은 기기를 모두 지울 수 있어야 한다. 마지막 하나는 따로 지킨다.
+_ANY_DEVICES = (AddDevice, RemoveDevice, RevealNumbers)
 
 
 def propose(conn: psycopg.Connection, site: Site, job: ProposeChange) -> dict[str, Any]:

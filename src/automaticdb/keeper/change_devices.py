@@ -1,6 +1,6 @@
 """되돌리기 어려운 변경에 필요한 기기의 수.
 
-화면에서는 그 수를 채운 관리자만 바꾼다. 기기가 모자란 사람이 낮추는 길은 이 PC의 명령뿐이다.
+화면에서는 그 수를 채운 관리자만 바꾼다. 기기가 모자라면 더 등록하거나, 이 PC의 명령으로 낮춘다.
 `automaticdb change-devices`가 이 모듈을 집행 계정으로 돌린다. 네트워크로는 부를 수 없다.
 """
 
@@ -15,7 +15,8 @@ from automaticdb.layout import Layout
 
 
 def needed(conn: psycopg.Connection) -> int:
-    (count,) = fetch_one(conn, "SELECT devices_for_change FROM access.login_policy", [])
+    """지금 정한 수. 줄을 잡고 읽어, 화면과 명령이 함께 바꿔도 앞의 것이 끝난 뒤의 수를 본다."""
+    (count,) = fetch_one(conn, "SELECT devices_for_change FROM access.login_policy FOR UPDATE", [])
     return int(count)
 
 
@@ -67,6 +68,14 @@ def main() -> int:
             return 0
     except psycopg.OperationalError:
         print("DB에 붙지 못했습니다. `automaticdb start`로 먼저 켜세요.", file=sys.stderr)
+        return 1
+    except psycopg.errors.UndefinedColumn:
+        # 프로그램만 새것이고 DB는 아직 예전 것이다. 켤 때 고친다.
+        print(
+            "새 판으로 다시 켜지 않았습니다. `automaticdb stop`으로 끄고"
+            " `automaticdb start`로 켠 뒤에 하세요.",
+            file=sys.stderr,
+        )
         return 1
 
 

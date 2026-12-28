@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import threading
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -81,7 +83,6 @@ def test_a_change_waits_for_enough_devices(new_server: Callable[[], Server]) -> 
     for change in (
         ISSUE,
         REFUSE_SYNCED,
-        {"action": "device.remove", "device_id": ids[0]},
         {"action": "schema.hide", "table": "orders"},
         {"action": "change_devices.set", "devices": 1},
         {"action": "change_devices.set", "devices": 2},
@@ -92,6 +93,23 @@ def test_a_change_waits_for_enough_devices(new_server: Callable[[], Server]) -> 
     assert server.add_device(first, Device(server.origin))[0] == 200
     assert _set(server, first, 1)[0] == 200
     assert _needed(server) == 1
+
+
+def test_every_lost_device_can_be_removed(new_server: Callable[[], Server]) -> None:
+    server = new_server()
+    server.start()
+    first = server.register()
+    for _ in range(2):
+        assert server.add_device(first, Device(server.origin))[0] == 200
+    assert _set(server, first, 3)[0] == 200
+    # 둘을 함께 잃었다. 정한 수보다 적어져도, 잃은 기기로 들어오지 못하게 모두 지울 수 있다.
+    kept, *lost = [d["device_id"] for d in server.ask("/v1/admin/devices")["devices"]]
+    for device_id in lost:
+        assert server.change(first, action="device.remove", device_id=device_id)[0] == 200
+    status, answer = server.change(first, action="device.remove", device_id=kept)
+    assert (status, answer["error"]["code"]) == (409, "conflict")
+    assert "남지 않습니다" in answer["error"]["message"]
+    _refused(server.change(first, **ISSUE), 3)
 
 
 @pytest.mark.parametrize("count", [0, -1, 21, "2", 1.5, None, True])
@@ -151,12 +169,14 @@ def test_devices_that_will_end_do_not_count(new_server: Callable[[], Server]) ->
     assert after["changed_at"] == policy["login_policy"]["changed_at"]
 
 
-def _saved(server: Server) -> str:
-    done = as_account(
-        server, KEEPER, ACCESS_ROLE, "SELECT devices_for_change FROM access.login_policy"
-    )
+def _ask_db(server: Server, question: str) -> str:
+    done = as_account(server, KEEPER, ACCESS_ROLE, question)
     assert done.returncode == 0, done.stderr
     return done.stdout.strip()
+
+
+def _saved(server: Server) -> str:
+    return _ask_db(server, "SELECT devices_for_change FROM access.login_policy")
 
 
 def test_the_command_only_lowers(new_server: Callable[[], Server]) -> None:
@@ -169,7 +189,9 @@ def test_the_command_only_lowers(new_server: Callable[[], Server]) -> None:
     assert _set(server, first, 3)[0] == 200
     assert "3개" in server.command("change-devices").stdout
     for wrong in ("4", "0", "-1", "x", ""):
-        assert server.command("change-devices", wrong).returncode != 0, wrong
+        answer = server.command("change-devices", wrong)
+        assert answer.returncode != 0, wrong
+        assert "Traceback" not in answer.stderr, wrong
     assert server.command("change-devices", "3").returncode == 0
     assert _saved(server) == "3"
     lowered = server.command("change-devices", "2")
@@ -185,6 +207,50 @@ def test_the_command_only_lowers(new_server: Callable[[], Server]) -> None:
     )
     # 화면에서 한 일에는 사람이, 이 PC의 명령이 한 일에는 빈칸이 남는다.
     assert written == ["1 1 3", "- 3 2"]
+
+
+def test_the_command_waits_for_a_change_in_progress(new_server: Callable[[], Server]) -> None:
+    server = new_server()
+    server.start()
+    _ask_db(server, "UPDATE access.login_policy SET devices_for_change = 3")
+    # 화면에서 1로 바꾸는 일이 아직 끝나지 않았다. 명령이 기다리기 시작하면 끝난다.
+    hold = """
+        DO $$ BEGIN
+            UPDATE access.login_policy SET devices_for_change = 1;
+            FOR i IN 1..400 LOOP
+                EXIT WHEN EXISTS (SELECT FROM pg_locks WHERE NOT granted);
+                PERFORM pg_sleep(0.05);
+            END LOOP;
+        END $$
+    """
+    other = threading.Thread(target=_ask_db, args=(server, hold))
+    other.start()
+    look = (
+        "SELECT count(*) FROM pg_locks WHERE relation = 'access.login_policy'::regclass"
+        " AND mode = 'RowExclusiveLock'"
+    )
+    deadline = time.monotonic() + 20
+    while _ask_db(server, look) == "0":
+        assert time.monotonic() < deadline
+    # 예전 수를 보고 2로 "낮추면" 1을 올리는 일이 된다.
+    answer = server.command("change-devices", "2")
+    other.join()
+    assert answer.returncode == 1, answer.stderr
+    assert "지금은 1개입니다" in answer.stderr
+    assert _saved(server) == "1"
+
+
+def test_the_command_asks_to_restart_after_an_update(new_server: Callable[[], Server]) -> None:
+    server = new_server()
+    server.start()
+    server.stop()
+    # 프로그램만 새것이고 DB는 아직 이 수를 모른다.
+    read_stopped(server, "ALTER TABLE access.login_policy DROP COLUMN devices_for_change")
+    server.start()
+    answer = server.command("change-devices")
+    assert answer.returncode == 1
+    assert "다시 켜지 않았습니다" in answer.stderr
+    assert "Traceback" not in answer.stderr
 
 
 @pytest.mark.skipif(DEDICATED, reason="예전 폴더를 시험하는 계정으로 만들어서, 전용 계정이 못 쓴다")

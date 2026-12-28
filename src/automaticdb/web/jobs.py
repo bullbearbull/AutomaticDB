@@ -106,8 +106,8 @@ REASONS: dict[Reason, tuple[str, str, str, Retry]] = {
     "more_devices_needed": (
         "conflict",
         "쓸 수 있는 기기가 {needed}개 이상일 때 할 수 있습니다.",
-        "기기를 더 등록하세요. 필요한 수를 낮추려면 서버 PC에서 `automaticdb change-devices 1`을"
-        " 실행하세요.",
+        "기기를 더 등록하세요. 필요한 수를 낮추려면 서버 PC에서 `automaticdb change-devices` 뒤에"
+        " 낮출 수를 적어 실행하세요.",
         "after_fix",
     ),
     "fixed_devices_needed": (
