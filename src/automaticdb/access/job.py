@@ -8,7 +8,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from automaticdb.access.change import Change, Label
-from automaticdb.loading.plan import FeedPlan, NewTable, SchemaChange
+from automaticdb.loading.plan import FeedChoices, NewTable, SchemaChange
 
 #: 웹이 일감을 넣고 집행을 깨우는 통로.
 CHANNEL = "access_job"
@@ -49,6 +49,8 @@ Reason = Literal[
     "number_key_missing",
     "no_such_row",
     "no_such_feed",
+    "feed_changed",
+    "number_answered",
     "table_not_loadable",
     "columns_needed",
     "keys_needed",
@@ -123,13 +125,12 @@ class ChangeSchema(_Job):
     change: SchemaChange
 
 
-class ConfirmFeed(_Job):
-    """프로그램이 보내는 자료를 어디에 넣을지, 사람이 확정한 대로 적는다."""
+class ConfirmFeeds(_Job):
+    """프로그램이 보내는 자료들을 어디에 넣을지, 사람이 확정한 대로 적는다."""
 
     kind: Literal["feed.confirm"] = "feed.confirm"
     account_id: int
-    feed_id: int
-    plan: FeedPlan
+    choices: FeedChoices
 
 
 Job = Annotated[
@@ -139,7 +140,7 @@ Job = Annotated[
     | ConfirmChange
     | CreateTable
     | ChangeSchema
-    | ConfirmFeed,
+    | ConfirmFeeds,
     Field(discriminator="kind"),
 ]
 read_job: TypeAdapter[Job] = TypeAdapter(Job)

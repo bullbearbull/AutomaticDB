@@ -62,11 +62,14 @@ def test_meanings_are_changed_and_read_back(made: tuple[Server, str]) -> None:
     )
     seen = server.ask(f"/v1/tables/{table}")
     assert {k: seen[k] for k in words} == words
+    assert edit(server, "table.describe", table, **words | {"row_meaning": " "})[0] == 200
+    assert server.ask(f"/v1/tables/{table}")["row_meaning"] == ""
     found = column(server, table, "geumaek")
     assert {k: found[k] for k in meaning} == meaning
     assert (found["sensitivity"], found["sensitivity_status"]) == ("L1", "confirmed")
     history = server.ask(f"/v1/changes?table={table}")["changes"]
     assert [one["what"] for one in history] == [
+        "table.describe",
         "column.describe",
         "table.describe",
         "table.create",

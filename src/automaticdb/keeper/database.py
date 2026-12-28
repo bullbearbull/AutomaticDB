@@ -17,10 +17,14 @@ from automaticdb.process import say
 class Refusal(Exception):
     """맡은 일을 하지 않는 까닭. 이름과, 있어야 하는 기기의 수만 웹에 돌려준다."""
 
-    def __init__(self, reason: Reason, *, needed: int | None = None) -> None:
+    def __init__(
+        self, reason: Reason, *, needed: int | None = None, where: str | None = None
+    ) -> None:
         super().__init__(reason)
         self.reason = reason
         self.needed = needed
+        #: 여럿을 함께 맡겼을 때, 그 가운데 어느 것 때문인가.
+        self.where = where
 
 
 def connect(folder: str) -> psycopg.Connection:

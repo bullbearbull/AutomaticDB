@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Annotated, Literal, Self
 
-from pydantic import AfterValidator, Field, TypeAdapter, model_validator
+from pydantic import AfterValidator, AwareDatetime, Field, TypeAdapter, model_validator
 from pydantic_core import PydanticCustomError
 
 from automaticdb.access.change import NO_NUL, Label, Name, Strict
@@ -31,7 +31,12 @@ def _usable(text: str) -> str:
 
 Text = Annotated[str, Field(max_length=1000, pattern=NO_NUL), AfterValidator(_usable)]
 Unit = Annotated[str, Field(max_length=30, pattern=NO_NUL), AfterValidator(_usable)]
+#: 한 줄에 담긴 것. 공시 한 건, 직원 한 명처럼 적는다. 비어 있으면 아직 아무도 적지 않았다.
+RowMeaning = Annotated[str, Field(max_length=60, pattern=NO_NUL), AfterValidator(_usable)]
 SystemId = Annotated[str, Field(pattern="^sk_[0-9a-f]{32}$")]
+
+#: 자료를 한 번에 이만큼까지 확정한다. 확정하지 않은 새 자료를 받는 수와 같다.
+MOST_TOGETHER = 200
 
 #: 이만큼부터는 개인정보다.
 PERSONAL = ("L2", "L3")
@@ -105,8 +110,7 @@ ROW_NUMBER = "row_no"
 class NewTable(Strict):
     name: Name
     label: Label
-    #: 한 줄은 무엇인가.
-    row_meaning: Label
+    row_meaning: RowMeaning = ""
     description: Text = ""
     columns: Annotated[list[NewColumn], Field(min_length=1, max_length=MOST_COLUMNS)]
     subject: Subject | None = None
@@ -250,6 +254,27 @@ class FeedPlan(Strict):
         return self
 
 
+class FeedChoice(Strict):
+    """자료 하나와, 그것을 어디에 어떻게 넣을지 정한 것."""
+
+    feed_id: Annotated[int, Field(ge=1, le=2**63 - 1)]
+    #: 목록에서 본, 마지막으로 확정한 때. 그 뒤에 다시 확정했으면 모르고 덮지 않는다.
+    confirmed_at: Annotated[AwareDatetime, Field(strict=False)] | None
+    plan: FeedPlan
+
+
+class FeedChoices(Strict):
+    """함께 확정하는 자료들. 모두 되거나, 하나도 되지 않는다."""
+
+    feeds: Annotated[list[FeedChoice], Field(min_length=1, max_length=MOST_TOGETHER)]
+
+    @model_validator(mode="after")
+    def _matches(self) -> Self:
+        if len({one.feed_id for one in self.feeds}) != len(self.feeds):
+            raise bad_table("같은 자료가 두 번 있습니다.")
+        return self
+
+
 class _TableChange(Strict):
     table: Name
 
@@ -261,7 +286,7 @@ class _ColumnChange(_TableChange):
 class DescribeTable(_TableChange):
     action: Literal["table.describe"]
     label: Label
-    row_meaning: Label
+    row_meaning: RowMeaning
     description: Text
 
 

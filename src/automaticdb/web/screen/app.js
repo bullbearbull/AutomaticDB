@@ -37,15 +37,20 @@ function field(label, control) {
   return make("label", { className: "field" }, label, control);
 }
 
-function grid(titles, rows) {
+// `numbers`에 적은 차례의 칸은 숫자라 오른쪽에 맞춘다.
+function grid(titles, rows, numbers = []) {
+  const align = (one, index) => {
+    if (numbers.includes(index)) one.className = "num";
+    return one;
+  };
   return make(
     "div",
     { className: "scroll" },
     make(
       "table",
       {},
-      make("thead", {}, make("tr", {}, ...titles.map((t) => make("th", { scope: "col" }, t)))),
-      make("tbody", {}, ...rows.map((row) => make("tr", {}, ...row.map(cell)))),
+      make("thead", {}, make("tr", {}, ...titles.map((t, i) => align(make("th", { scope: "col" }, t), i)))),
+      make("tbody", {}, ...rows.map((row) => make("tr", {}, ...row.map((one, i) => align(cell(one), i))))),
     ),
   );
 }
@@ -121,6 +126,7 @@ class ApiError extends Error {
   constructor(error) {
     super(error.message);
     this.code = error.code;
+    this.where = error.where;
     this.whatToDo = error.what_to_do;
   }
 }

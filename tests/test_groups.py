@@ -745,8 +745,7 @@ def test_a_person_cannot_replace_what_was_not_sent_so(
 
 
 def confirm(office: Office, name: str, plan: dict[str, Any]) -> tuple[int, str]:
-    path = f"/v1/feeds/{office.feed(name)['feed_id']}/confirm"
-    status, answer = office.server.call(path, plan)
+    status, answer = office.settle(**{name: plan})
     return status, "" if status == 200 else answer["error"]["code"]
 
 

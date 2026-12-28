@@ -53,7 +53,7 @@ def _read(result: dict[str, Any]) -> dict[str, Any]:
     if reason is not None:
         code, message, what_to_do, retry = REASONS[reason]
         message = message.replace("{needed}", str(result.get("needed")))
-        raise ApiError(code, message, where=None, what_to_do=what_to_do, retry=retry)
+        raise ApiError(code, message, where=result.get("where"), what_to_do=what_to_do, retry=retry)
     if result.get("failed"):
         raise ApiError(
             "internal_error",
@@ -229,7 +229,7 @@ REASONS: dict[Reason, tuple[str, str, str, Retry]] = {
         "conflict",
         "다른 데에 쓰고 있어 바꿀 수 없는 컬럼입니다.",
         "줄을 구분하는 키, 누구의 정보인지 알려 주는 컬럼, 다른 표와 이은 컬럼, 프로그램 자료의"
-        " 묶음을 가르는 컬럼인지 확인하세요.",
+        " 묶음을 가르는 컬럼인지 확인하세요. 번호를 가리려면 타입이 글자여야 합니다.",
         "after_fix",
     ),
     "column_has_values": (
@@ -298,6 +298,18 @@ REASONS: dict[Reason, tuple[str, str, str, Retry]] = {
         "conflict",
         "보내는 프로그램이 통째로 바꾸라고 한 자료가 아닙니다.",
         "바뀐 행만 보내는 자료이면 나머지 행이 지워집니다. 더하기나 덮어쓰기를 고르세요.",
+        "after_fix",
+    ),
+    "feed_changed": (
+        "conflict",
+        "그 사이에 이 자료를 다시 정했습니다.",
+        "목록을 다시 열고, 지금 정해져 있는 것을 본 뒤에 하세요.",
+        "after_fix",
+    ),
+    "number_answered": (
+        "conflict",
+        "이 컬럼의 번호를 어떻게 할지 이미 다르게 정했습니다.",
+        "한 표에 함께 넣는 자료이면 같은 답을 고르세요. 앞에 정한 답은 '표'에서 바꿉니다.",
         "after_fix",
     ),
     "table_taken": (

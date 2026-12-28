@@ -34,10 +34,10 @@ async function showTables() {
     await keyNotice(),
     tables.length
       ? grid(
-          ["이름", "한 줄의 뜻", "줄 수(어림)", ""],
+          ["이름", "한 줄에 담긴 것", "줄 수(어림)", ""],
           tables.map((table) => [
             `${table.label} (${table.name})`,
-            table.row_meaning,
+            table.row_meaning || "-",
             table.approx_rows,
             button("열기", () => showRows(table.name)),
           ]),
@@ -91,6 +91,7 @@ function drawRows(table, answer, opened) {
   const { columns, rows } = answer.data;
   const admin = person.role === "admin";
   const keys = columns.map((c, i) => (c.is_key ? i : -1)).filter((i) => i >= 0);
+  const about = table.description || (table.row_meaning && `한 줄에 담긴 것: ${table.row_meaning}`);
   const reveal = (column) => async () => {
     const wanted = { action: "number.reveal", table: table.name, column: column.name };
     const done = await change({ ...wanted, rows: rows.map((row) => keys.map((i) => row[i])) });
@@ -106,7 +107,7 @@ function drawRows(table, answer, opened) {
   frame(
     null,
     make("h1", {}, table.label),
-    make("p", { className: "quiet" }, table.description || `한 줄은 ${table.row_meaning}입니다.`),
+    about ? make("p", { className: "quiet" }, about) : null,
     make(
       "p",
       {},
@@ -156,7 +157,7 @@ async function showTable(name) {
     tell("바꿨습니다.");
   };
   const label = make("input", { required: true, maxLength: 60, value: table.label });
-  const meaning = make("input", { required: true, maxLength: 60, value: table.row_meaning });
+  const meaning = make("input", { maxLength: 60, value: table.row_meaning, placeholder: ROW_EXAMPLE });
   const about = make("input", { maxLength: 1000, value: table.description });
   const to = make("input", { required: true, maxLength: 63, value: table.name, spellcheck: false });
   const now = table.columns.find((c) => c.is_subject);
@@ -184,7 +185,7 @@ async function showTable(name) {
     form(
       save(() => ({ action: "table.describe", label: label.value, row_meaning: meaning.value, description: about.value })),
       "뜻 바꾸기",
-      make("div", { className: "pair" }, field("표의 이름", label), field("한 줄은 무엇인가", meaning), field("설명", about)),
+      make("div", { className: "pair" }, field("표의 이름", label), field(ROW_ASK, meaning), field("설명", about)),
     ),
     make("h2", {}, "컬럼"),
     grid(
