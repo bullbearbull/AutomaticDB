@@ -76,7 +76,36 @@ const EN = {
     label: "Passkey name",
     labelValue: "My device",
     go: "Register passkey",
-    back: "Back to login",
+  },
+
+  setup: {
+    title: "First-time setup",
+    steps: { language: "Language", admin: "Admin", safety: "Security", connect: "Connect a program" },
+    back: "Back",
+    next: "Next",
+    later: "Later",
+    languageTitle: "Choose your language",
+    languageAbout: "You can change it later in Settings.",
+    taken: "An admin is already registered. Log in.",
+    adminDone: (name) => `${name} is registered as the admin.`,
+    safetyTitle: "Choose how many passkeys changes require",
+    safetyAbout:
+      "Important changes, such as issuing tokens or deleting tables, ask for your passkey again. " +
+      "This sets how many passkeys someone must have registered to make them. You can change it later in Settings.",
+    registered: "Registered passkeys",
+    connectTitle: "Connect a program that sends data",
+    connectAbout:
+      "Programs that collect data connect with a token. The token you issue here can only save data. " +
+      "If you don't have a program to connect yet, choose Later.",
+    program: "Program name",
+    connected: "Token issued",
+    connectedAbout: "Enter the token in your program's settings. The first time the program sends data, it appears in Feeds.",
+    doneTitle: "You're all set",
+    doneAbout: "You can change the language and the number of passkeys in Settings, and manage passkeys and tokens in Passkeys and Tokens.",
+    howMany: (n) => count(n),
+    issued: (n) => `${plural(n, "token")} issued`,
+    notConnected: "Not connected yet",
+    start: "Get started",
   },
 
   passkeys: {
@@ -120,6 +149,9 @@ const EN = {
     expired: "Expired",
     idle: "Stopped after long disuse",
     issued: "Copy this token now. You won't see it again.",
+    copy: "Copy",
+    copied: "Copied.",
+    notCopied: "Couldn't copy. Copy the selected token yourself.",
     use: "Access",
     expires: "Expires",
     lastUsed: "Last used",
@@ -140,6 +172,8 @@ const EN = {
       "The tables don't have to exist yet. New data is saved only after you confirm its table in Feeds. " +
       "Backups and access logs aren't available yet, so issue these only to programs that send public data, such as public filings.",
     needTargets: "Enter at least one table name.",
+    wrongTargets: (names) =>
+      `These can't be table names: ${names}. Start with a lowercase letter and use only lowercase letters, numbers, and underscores (_), up to 63 characters.`,
     needTables: "Choose at least one table, or choose all tables.",
     issue: "Issue token",
   },
