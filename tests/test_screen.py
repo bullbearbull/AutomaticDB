@@ -779,6 +779,10 @@ def test_the_whole_way_through_the_screen(screen: Screen) -> None:
     screen.button("기기로 로그인")
     screen.title("내 기기")
 
+    # 화면의 글자는 이 서버가 준 글꼴로 그린다.
+    fonts = "document.fonts.ready.then(() => [...document.fonts].map((font) => font.status))"
+    assert page.evaluate(fonts) == ["loaded"] * 4
+
     assert {url.split("/")[2] for url in screen.requests} == {
         f"127.0.0.1:{server.port}",
         f"localhost:{server.port}",
