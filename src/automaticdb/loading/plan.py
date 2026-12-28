@@ -352,6 +352,8 @@ class FeedChoice(Strict):
     confirmed_at: Annotated[AwareDatetime, Field(strict=False)] | None
     #: 목록에서 본, 마지막으로 물은 때. 그 뒤에 온 것이 채워 둔 값을 바꿨을 수 있다.
     proposed_at: Annotated[AwareDatetime, Field(strict=False)] | None
+    #: 목록에서 본, 프로그램이 설명을 마지막으로 바꾼 때. 사람은 그 설명을 보고 답한다.
+    described_at: Annotated[AwareDatetime, Field(strict=False)] | None
     plan: FeedPlan
 
 

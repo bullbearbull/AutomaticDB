@@ -602,6 +602,13 @@ def _confirm_feed(schema: psycopg.Connection, account_id: int, choice: FeedChoic
         raise Refusal("feed_changed")
     if feed[7] != choice.proposed_at:
         raise Refusal("feed_asked_again", where="proposed_at")
+    told = schema.execute(
+        "SELECT told_at FROM load.description JOIN load.feed USING (service, dataset, target)"
+        " WHERE feed_id = %s",
+        [feed_id],
+    ).fetchone()
+    if (told[0] if told else None) != choice.described_at:
+        raise Refusal("feed_asked_again", where="described_at")
     if plan.new_table is not None:
         table_id = _create(schema, plan.new_table)
     else:

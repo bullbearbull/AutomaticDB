@@ -74,6 +74,7 @@ async def list_feeds(request: Request, person: LoggedIn) -> JSONResponse:
                    t.name AS table, t.label AS table_label, t.hidden_at IS NOT NULL AS table_hidden,
                    f.mode, f.group_by, f.renewed, f.sent, f.confirmed_at,
                    f.proposal, f.proposed_at, last.loaded_at,
+                   d.told AS described, d.told_at AS described_at,
                    -- 줄 수는 PostgreSQL이 어림해 둔 것이다. 세지 않은 표는 빈 값으로 준다.
                    (SELECT nullif(c.reltuples, -1)::bigint FROM pg_class c
                     WHERE c.oid = to_regclass('business.' || t.name)) AS approx_rows,
@@ -93,6 +94,7 @@ async def list_feeds(request: Request, person: LoggedIn) -> JSONResponse:
                         ON e.table_id = f.table_id AND e.name = one ->> 'name') AS existing
             FROM load.feed f JOIN access.account a USING (account_id)
             LEFT JOIN catalog.table_entry t USING (table_id)
+            LEFT JOIN load.description d USING (service, dataset, target)
             LEFT JOIN LATERAL (
                 SELECT max(b.loaded_at) AS loaded_at FROM load.batch b
                 WHERE b.table_id = f.table_id AND b.feed_id = f.feed_id AND b.status = 'loaded'
@@ -154,6 +156,7 @@ async def _fill_in(conn: psycopg.AsyncConnection, feeds: list[dict[str, Any]]) -
 
     넣던 표가 없어졌으면 모두 처음 보는 것과 같다.
     """
+    described = {feed["feed_id"]: _take_columns(feed) for feed in feeds}
     asked = [
         (feed, column)
         for feed in feeds
@@ -166,8 +169,19 @@ async def _fill_in(conn: psycopg.AsyncConnection, feeds: list[dict[str, Any]]) -
         column["filled"] = recommend(
             column,
             known.get((feed["service"], column["name"])),
+            described[feed["feed_id"]].get(column["name"]),
             is_key=column["name"] in feed["proposal"]["keys"],
         )
+
+
+def _take_columns(feed: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """프로그램이 미리 알린 컬럼의 설명을 꺼내고, 화면에서 볼 것만 남긴다."""
+    told = feed["described"] or {}
+    columns = {column["name"]: column for column in told.pop("columns", [])}
+    # 그런 번호가 아니라고 적은 까닭. 이것만으로 답이 되지 않고, 사람이 보고 답한다.
+    told["reasons"] = {name: one["reason"] for name, one in columns.items() if "reason" in one}
+    feed["described"] = told
+    return columns
 
 
 async def _find_known(

@@ -63,6 +63,8 @@ class Seen(TypedDict):
     fits: list[ColumnType]
     #: 그 가운데 권하는 것. 권할 만큼 보지 못했으면 비어 있다.
     type: ColumnType | None
+    #: 숫자로 바꾸었다가 다시 적어도 모두 그대로인가. `7.`이나 `-0`은 다르게 적힌다.
+    same: bool
     #: 연락처의 모양이 하나라도 있다.
     contacts: bool
     number: Number | None
@@ -146,6 +148,7 @@ class ColumnScan:
             "all": True,
             "fits": self.guess.left,
             "type": self._choose_type(title),
+            "same": self._all_same,
             "contacts": self._has_contact,
             "number": number,
         }
@@ -165,6 +168,8 @@ def merge(before: Seen | None, now: Seen | None, *, is_first: bool = False) -> S
         "all": before["all"] and now["all"],
         "fits": fits,
         "type": next((k for k in (before["type"], now["type"]) if k in fits), None),
+        # 앞선 판이 훑어 둔 것에는 없다.
+        "same": before.get("same", False) and now["same"],
         "contacts": before["contacts"] or now["contacts"],
         "number": "found" if "found" in found else "amount" if "amount" in found else None,
     }

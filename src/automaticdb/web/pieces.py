@@ -98,7 +98,7 @@ class Sender:
     token: Token
     targets: frozenset[str]
 
-    def check(self, target: str) -> None:
+    def check(self, target: str, where: str = "tables[0].target_table") -> None:
         if target not in self.targets:
             raise out_of_scope(
                 Say("이 토큰으로 보낼 수 없는 표입니다.", "This token can't send to this table."),
@@ -106,7 +106,7 @@ class Sender:
                     "토큰을 발급할 때 target_table의 이름을 입력했는지 확인하세요.",
                     "Check that the target_table name was entered when the token was issued.",
                 ),
-                "tables[0].target_table",
+                where,
             )
 
 
