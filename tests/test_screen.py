@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
-from playwright.sync_api import CDPSession, FilePayload, Page, expect, sync_playwright
+from playwright.sync_api import CDPSession, FilePayload, Page, Route, expect, sync_playwright
 
 import automaticdb
 from automaticdb.postgres import LOADER_ROLE
@@ -116,11 +116,25 @@ def start(screen: Screen) -> str:
     """첫 관리자로 등록하고, 쓴 기기를 돌려준다."""
     device = screen.plug("internal")
     screen.page.goto(f"{screen.server.origin}/")
-    screen.page.get_by_label("설정 코드").fill(screen.server.setup_code())
-    screen.page.get_by_label("이름", exact=True).fill("김관리")
-    screen.button("패스키 등록")
+    screen.title("사용할 언어를 선택하세요")
+    screen.button("다음")
+    enroll(screen, screen.server.setup_code())
+    screen.button("다음")
+    screen.button("나중에")
+    screen.button("시작하기")
+    screen.title("표")
+    screen.button("패스키")
     screen.title("패스키")
     return device
+
+
+def enroll(screen: Screen, code: str) -> None:
+    """처음 설정 창에서 첫 관리자로 등록한다."""
+    screen.title("관리자 등록")
+    screen.page.get_by_label("설정 코드").fill(code)
+    screen.page.get_by_label("이름", exact=True).fill("김관리")
+    screen.button("패스키 등록")
+    screen.title("변경에 필요한 패스키 수를 정하세요")
 
 
 def csv(name: str, text: str) -> FilePayload:
@@ -245,7 +259,7 @@ def test_a_table_is_changed_through_the_screen(screen: Screen) -> None:
     page = screen.page
     laptop = start(screen)
     page.get_by_label("새 패스키 이름").fill("보안 키")
-    screen.button("추가")
+    screen.button("패스키 추가")
     screen.title("새 패스키 등록")
     screen.plug("usb")
     screen.touch(laptop, yes=False)
@@ -314,7 +328,7 @@ def second_device(screen: Screen, first: str) -> str:
     """기기를 하나 더 등록하고 돌려준다."""
     page = screen.page
     page.get_by_label("새 패스키 이름").fill("보안 키")
-    screen.button("추가")
+    screen.button("패스키 추가")
     screen.title("새 패스키 등록")
     second = screen.plug("usb")
     screen.touch(first, yes=False)
@@ -1249,6 +1263,8 @@ def test_the_whole_way_through_the_screen(screen: Screen) -> None:
     # 숫자 주소로 열어도 기기가 묶인 이름으로 옮겨 준다.
     page.goto(f"http://127.0.0.1:{server.port}/")
     expect(page).to_have_url(f"{server.origin}/")
+    screen.title("사용할 언어를 선택하세요")
+    screen.button("다음")
     screen.title("관리자 등록")
     page.get_by_label("설정 코드").fill(server.setup_code())
     page.get_by_label("이름", exact=True).fill("김관리")
@@ -1263,6 +1279,12 @@ def test_the_whole_way_through_the_screen(screen: Screen) -> None:
     screen.picture("1-등록")
     screen.button("패스키 등록")
 
+    screen.title("변경에 필요한 패스키 수를 정하세요")
+    expect(page.get_by_text("<img src=x onerror=alert(1)> (현재 사용 중)")).to_be_visible()
+    screen.button("다음")
+    screen.button("나중에")
+    screen.button("시작하기")
+    screen.button("패스키")
     screen.title("패스키")
     expect(page.get_by_text("<img src=x onerror=alert(1)> (현재 사용 중)")).to_be_visible()
     expect(page.get_by_text("사용할 수 있는 패스키가 하나뿐입니다")).to_be_visible()
@@ -1270,7 +1292,7 @@ def test_the_whole_way_through_the_screen(screen: Screen) -> None:
 
     # 지금 기기로 확인하고 나서 새 기기를 등록한다.
     page.get_by_label("새 패스키 이름").fill("보안 키")
-    screen.button("추가")
+    screen.button("패스키 추가")
     screen.title("새 패스키 등록")
     key = screen.plug("usb")
     screen.touch(laptop, yes=False)
@@ -1281,7 +1303,7 @@ def test_the_whole_way_through_the_screen(screen: Screen) -> None:
 
     # 같은 기기를 또 등록하면 브라우저가 막고, 먼저 등록한 것은 그대로다.
     page.get_by_label("새 패스키 이름").fill("보안 키 또")
-    screen.button("추가")
+    screen.button("패스키 추가")
     screen.title("새 패스키 등록")
     screen.button("새 패스키 등록하기")
     expect(page.get_by_role("status")).to_contain_text("이미 등록된 패스키입니다")
@@ -1463,7 +1485,7 @@ def shown(screen: Screen) -> str:
 def test_both_languages_have_every_word(screen: Screen) -> None:
     page = screen.page
     page.goto(f"{screen.server.origin}/")
-    screen.title("관리자 등록")
+    screen.title("사용할 언어를 선택하세요")
     # 이름과, 글인지 함수인지와, 받는 값의 수가 같아야 한다.
     flat = """(words) => {
       const found = {};
@@ -1495,16 +1517,19 @@ def test_the_screen_speaks_english(screen: Screen) -> None:
     hangul = re.compile("[가-힣]")
     first = screen.plug("internal")
     page.goto(f"{server.origin}/")
-    screen.title("Create the admin account")
+    screen.title("Choose your language")
     expect(page.locator("html")).to_have_attribute("lang", "en")
     assert not hangul.search(shown(screen))
 
-    # 로그인하기 전에도 언어를 바꿀 수 있고, 고른 것은 새로 열어도 남는다.
-    page.get_by_label("Language").select_option("한국어")
-    screen.title("관리자 등록")
+    # 언어를 고르면 바로 바뀌고, 고른 것은 새로 열어도 남는다.
+    page.locator(".setup").get_by_label("Language").select_option("한국어")
+    screen.title("사용할 언어를 선택하세요")
     page.reload()
-    screen.title("관리자 등록")
-    page.get_by_label("언어").select_option("English")
+    screen.title("사용할 언어를 선택하세요")
+    page.locator(".setup").get_by_label("언어").select_option("English")
+    screen.title("Choose your language")
+    screen.picture("e0-language")
+    screen.button("Next")
     screen.title("Create the admin account")
 
     # 서버의 답도 영어이다.
@@ -1516,12 +1541,23 @@ def test_the_screen_speaks_english(screen: Screen) -> None:
     screen.picture("e1-register")
     page.get_by_label("Setup code").fill(server.setup_code())
     screen.button("Register passkey")
+    screen.title("Choose how many passkeys changes require")
+    screen.picture("e1-safety")
+    assert not hangul.search(shown(screen))
+    screen.button("Next")
+    screen.title("Connect a program that sends data")
+    screen.picture("e1-connect")
+    assert not hangul.search(shown(screen))
+    screen.button("Later")
+    screen.title("You're all set")
+    screen.picture("e1-done")
+    assert not hangul.search(shown(screen))
+    screen.button("Get started")
+    screen.button("Passkeys")
     screen.title("Passkeys")
-    # 로그인한 뒤에는 설정에서 바꾼다.
-    expect(page.get_by_label("Language")).to_be_hidden()
     assert not hangul.search(shown(screen))
     page.get_by_label("New passkey name").fill("Security key")
-    screen.button("Add")
+    screen.button("Add a passkey")
     screen.title("Register the new passkey")
     screen.plug("usb")
     screen.touch(first, yes=False)
@@ -1558,6 +1594,8 @@ def test_the_screen_speaks_english(screen: Screen) -> None:
     page.get_by_label("Name", exact=True).fill("collector")
     page.get_by_label("Access").select_option("Write-only")
     page.get_by_label("Table names the program sends").fill("filings, prices")
+    held: list[Route] = []
+    page.route("**/v1/tables", held.append, times=1)
     screen.button("Issue token")
     token = page.locator("#token")
     expect(token).to_contain_text("adb_")
@@ -1566,6 +1604,12 @@ def test_the_screen_speaks_english(screen: Screen) -> None:
     prices = Piece("prices", ["area", "price"], [("a", "1")], ["area"], "replace")
     program.send(filings, prices)
     screen.button("Feeds")
+    screen.title("1 item needs setup")
+    # 토큰의 목록이 늦게 와도, 그사이에 연 화면을 덮지 않는다.
+    with page.expect_response("**/v1/tables") as late:
+        held[0].continue_()
+    late.value.finished()
+    page.evaluate("new Promise((done) => setTimeout(done, 100))")
     screen.title("1 item needs setup")
     screen.picture("e5-feeds")
     assert not hangul.search(shown(screen))
@@ -1593,5 +1637,214 @@ def test_the_screen_speaks_english(screen: Screen) -> None:
     screen.title("설정")
     page.reload()
     screen.title("표")
+    # 로그인하기 전에도 언어를 바꿀 수 있다.
+    screen.button("로그아웃")
+    page.get_by_label("언어").select_option("English")
+    screen.title("Log in")
     seen = [re.findall(r"status of (\d+)", problem) for problem in screen.problems]
     assert seen == [["401"]], screen.problems
+
+
+def step(screen: Screen, name: str) -> None:
+    expect(screen.page.locator(".steps [aria-current=step]")).to_have_text(name)
+
+
+def test_the_first_setup_leads_the_way(screen: Screen) -> None:
+    page, server = screen.page, screen.server
+    laptop = screen.plug("internal")
+    page.goto(f"{server.origin}/")
+    screen.title("사용할 언어를 선택하세요")
+    step(screen, "언어")
+    screen.picture("s1-언어")
+    screen.button("다음")
+    step(screen, "관리자")
+    screen.button("이전")
+    screen.title("사용할 언어를 선택하세요")
+    screen.button("다음")
+    screen.title("관리자 등록")
+    # 닫았다 열면 하던 단계부터 한다.
+    page.reload()
+    screen.title("관리자 등록")
+    screen.picture("s2-관리자")
+
+    # 서버 PC에서 낸 코드가 없으면 아무도 등록하지 못한다.
+    server.setup_code()
+    page.get_by_label("설정 코드").fill("AAAA-AAAA-AAAA-AAAA")
+    page.get_by_label("이름", exact=True).fill("모르는 사람")
+    screen.button("패스키 등록")
+    expect(page.get_by_role("status")).to_contain_text("코드")
+    screen.title("관리자 등록")
+    assert screen.kept(laptop) == 0
+    # 화면의 단계를 억지로 넘겨도 등록하지 않았으면 처음부터이다.
+    page.evaluate("localStorage.setItem('automaticdb.setup', 'connect')")
+    page.reload()
+    screen.title("사용할 언어를 선택하세요")
+    screen.button("다음")
+    enroll(screen, server.setup_code())
+    step(screen, "보안")
+    expect(page.locator("h1")).to_be_focused()
+    count = page.get_by_label("필요한 패스키 수")
+    expect(count).to_have_value("1")
+    expect(count.locator("option").nth(1)).to_be_disabled()
+    screen.picture("s3-패스키 하나")
+
+    # 패스키를 더 등록하면 2개로 정할 수 있다.
+    page.get_by_label("새 패스키 이름").fill("보안 키")
+    screen.button("패스키 추가")
+    screen.title("새 패스키 등록")
+    screen.picture("s3-새 패스키")
+    screen.button("취소")
+    screen.title("변경에 필요한 패스키 수를 정하세요")
+    page.get_by_label("새 패스키 이름").fill("보안 키")
+    screen.button("패스키 추가")
+    screen.title("새 패스키 등록")
+    screen.plug("usb")
+    screen.touch(laptop, yes=False)
+    screen.button("새 패스키 등록하기")
+    expect(page.get_by_role("status")).to_contain_text("패스키를 등록했습니다")
+    screen.touch(laptop, yes=True)
+    expect(page.get_by_role("listitem").filter(has_text="보안 키")).to_be_visible()
+    count.select_option("2")
+    # 패스키를 추가하러 갔다 와도 골라 둔 수가 남는다.
+    page.get_by_label("새 패스키 이름").fill("휴대전화")
+    screen.button("패스키 추가")
+    screen.button("취소")
+    expect(count).to_have_value("2")
+    screen.picture("s3-패스키 둘")
+    screen.button("다음")
+    screen.title("데이터를 보낼 프로그램을 연결하세요")
+    step(screen, "프로그램 연결")
+
+    # 앞으로 돌아가면 정한 것이 보인다. 등록은 다시 하지 않는다.
+    screen.button("이전")
+    expect(count).to_have_value("2")
+    screen.button("이전")
+    expect(page.get_by_text("김관리 님을 관리자로 등록했습니다.")).to_be_visible()
+    expect(page.get_by_label("설정 코드")).to_have_count(0)
+    screen.button("다음")
+    screen.button("다음")
+    screen.title("데이터를 보낼 프로그램을 연결하세요")
+
+    # 나갔다 들어와도 이어서 한다.
+    screen.button("로그아웃")
+    screen.button("패스키로 로그인")
+    screen.title("데이터를 보낼 프로그램을 연결하세요")
+    page.get_by_label("프로그램 이름").fill("공시 수집")
+    screen.button("발급")
+    expect(page.get_by_role("status")).to_contain_text("표 이름을 하나 이상 입력하세요")
+    targets = page.get_by_label("프로그램이 보낼 표 이름")
+    targets.fill("filings, Filings, 공시")
+    screen.button("발급")
+    expect(page.get_by_role("status")).to_contain_text("사용할 수 없습니다: Filings, 공시.")
+    targets.fill("filings, filings")
+    page.get_by_label("유효 기간").select_option("7")
+    screen.picture("s4-연결")
+    # 토큰은 한 번만 오므로, 답을 기다리는 동안 다른 화면으로 가지 못한다.
+    held: list[Route] = []
+    answer = re.compile("/v1/admin/confirmations/")
+    page.route(answer, held.append)
+    with page.expect_request(answer):
+        screen.button("발급")
+    expect(page.locator("main")).to_have_js_property("inert", True)
+    held[0].continue_()
+    screen.title("토큰을 발급했습니다")
+    expect(page.locator("main")).to_have_js_property("inert", False)
+    text = page.locator("#token").inner_text()
+    screen.picture("s4-토큰")
+    days = """async () => {
+      const [token] = (await call("/v1/admin/tokens")).data.tokens;
+      return Math.round((new Date(token.expires_at) - new Date(token.created_at)) / 864e5);
+    }"""
+    assert page.evaluate(days) == 7
+    page.context.grant_permissions(["clipboard-read", "clipboard-write"])
+    screen.button("복사")
+    expect(page.get_by_role("status")).to_have_text("복사했습니다.")
+    assert page.evaluate("navigator.clipboard.readText()") == text
+    assert text not in page.evaluate("JSON.stringify([localStorage, sessionStorage])")
+    # 넣기만 하는 토큰이라 아무것도 보지 못한다.
+    headers = {"Authorization": f"Bearer {text}"}
+    assert server.send("/v1/tables", headers=headers)[0] == 403
+    piece = Piece("filings", ["no"], [("1",)], ["no"])
+    assert Program(server, headers).one(piece)["state"] == "waiting"
+
+    # 토큰은 다시 보이지 않고, 마친 화면으로 이어진다.
+    page.reload()
+    screen.title("설정을 마쳤습니다")
+    expect(page.get_by_text(text)).to_have_count(0)
+    expect(page.locator("dl")).to_contain_text("토큰 1개 발급")
+    screen.picture("s5-마침")
+    screen.button("시작하기")
+    screen.title("표")
+    page.reload()
+    screen.title("표")
+    seen = [re.findall(r"status of (\d+)", problem) for problem in screen.problems]
+    assert seen == [["401"]], screen.problems
+
+
+def test_the_setup_ends_when_someone_else_registered(screen: Screen) -> None:
+    page, server = screen.page, screen.server
+    screen.plug("internal")
+    browser = page.context.browser
+    assert browser is not None
+    old = browser.new_page(locale="ko-KR")
+    for one in (old, page):
+        one.goto(f"{server.origin}/")
+        one.get_by_role("button", name="다음").click()
+        expect(one.locator("h1")).to_have_text("관리자 등록")
+    enroll(screen, server.setup_code())
+    screen.button("다음")
+    screen.button("나중에")
+    # 하나뿐인 패스키를 잃으면 어떻게 되는지 마지막에 알린다.
+    expect(page.get_by_text("사용할 수 있는 패스키가 하나뿐입니다")).to_be_visible()
+    screen.button("시작하기")
+    screen.title("표")
+
+    # 먼저 열어 둔 다른 브라우저에서 등록하려 하면, 코드를 다시 받으라고 하지 않고 로그인하게 한다.
+    old.get_by_label("설정 코드").fill("AAAA-AAAA-AAAA-AAAA")
+    old.get_by_label("이름", exact=True).fill("늦은 사람")
+    old.get_by_role("button", name="패스키 등록").click()
+    expect(old.get_by_role("status")).to_contain_text("이미 등록된 관리자가 있습니다")
+    expect(old.locator("h1")).to_have_text("로그인")
+
+    # 등록하기 전에 멈춘 창을 나중에 열어도 설정을 잇지 않는다.
+    page.evaluate("localStorage.clear(); localStorage.setItem('automaticdb.setup', 'admin')")
+    page.reload()
+    screen.title("로그인")
+    screen.button("패스키로 로그인")
+    screen.title("표")
+
+    # 다른 탭에서 마쳤으면, 남아 있던 창도 더 잇지 않는다.
+    page.evaluate("localStorage.setItem('automaticdb.setup', 'safety')")
+    page.reload()
+    step(screen, "보안")
+    page.evaluate("localStorage.removeItem('automaticdb.setup')")
+    screen.button("다음")
+    screen.title("표")
+    page.reload()
+    screen.title("표")
+    assert screen.problems == []
+
+
+def test_the_setup_never_opens_for_data_already_in_use(screen: Screen) -> None:
+    page = screen.page
+    start(screen)
+    # 다른 브라우저로 온 것과 같다.
+    page.evaluate("localStorage.clear()")
+    page.reload()
+    screen.title("로그인")
+    screen.button("패스키로 로그인")
+    screen.title("표")
+    # 하다 만 것이 있어도 계정을 복구하면 이어 하지 않는다.
+    page.evaluate("localStorage.setItem('automaticdb.setup', 'connect')")
+    screen.button("로그아웃")
+    screen.button("패스키를 모두 잃어버렸나요?")
+    screen.title("계정 복구")
+    screen.button("취소")
+    screen.title("로그인")
+    screen.button("패스키를 모두 잃어버렸나요?")
+    page.get_by_label("설정 코드").fill(screen.server.setup_code("--recover"))
+    screen.button("패스키 등록")
+    screen.title("패스키")
+    page.reload()
+    screen.title("표")
+    assert screen.problems == []
