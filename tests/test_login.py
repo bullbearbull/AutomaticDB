@@ -320,27 +320,11 @@ def test_recovery_cuts_everything_old(new_server: Callable[[], Server]) -> None:
     assert "예전 기기" in server.output.read_text()
 
 
-def test_changes_need_a_second_device(new_server: Callable[[], Server]) -> None:
+def test_a_device_is_registered_once(new_server: Callable[[], Server]) -> None:
     server = new_server()
     server.start()
-    first = server.register()
-    _, answer = server.call("/v1/session")
-    assert [item["code"] for item in answer["notes"]] == ["one_device"]
-    issue = {"action": "token.issue", "label": "x", "abilities": ["data:read"], "all_tables": True}
-    for change in (
-        issue,
-        {"action": "device.remove", "device_id": 1},
-        {"action": "login_policy.set", "synced_devices": "restricted"},
-    ):
-        status, answer = server.change(first, **change)
-        assert (status, answer["error"]["code"]) == (409, "conflict")
-        assert "둘 이상" in answer["error"]["message"]
-
-    second = Device(server.origin)
+    first, second = server.register(), Device(server.origin)
     assert server.add_device(first, second)[0] == 200
-    assert server.call("/v1/session")[1]["notes"] == []
-    assert server.change(second, **issue)[0] == 200
-    # 같은 기기를 두 번 등록할 수 없다.
     assert server.add_device(first, second)[1]["error"]["code"] == "conflict"
 
 
@@ -396,6 +380,7 @@ def test_a_change_is_checked_again_when_confirmed(new_server: Callable[[], Serve
     server.start()
     first, second = server.register(), Device(server.origin)
     assert server.add_device(first, second)[0] == 200
+    assert server.change(first, action="change_devices.set", devices=2)[0] == 200
     path, options = _propose(server)
     ids = [d["device_id"] for d in server.ask("/v1/admin/devices")["devices"]]
     assert server.change(first, action="device.remove", device_id=ids[1])[0] == 200
@@ -504,12 +489,13 @@ def test_synced_passkeys_can_be_refused(new_server: Callable[[], Server]) -> Non
     assert server.add_device(synced, also_synced)[0] == 200
     refuse = {"action": "login_policy.set", "synced_devices": "restricted"}
     allow = {"action": "login_policy.set", "synced_devices": "allowed"}
-    # 막은 뒤에도 기기가 둘 남아야 설정을 다시 바꿀 수 있다. 하나로는 막을 수 없다.
+    # 막은 뒤에도 변경에 필요한 수가 남아야 설정을 다시 바꿀 수 있다. 모자라면 막을 수 없다.
+    assert server.change(synced, action="change_devices.set", devices=2)[0] == 200
     key, other_key = Device(server.origin), Device(server.origin)
     for new in (key, other_key):
         status, answer = server.change(synced, **refuse)
         assert (status, answer["error"]["code"]) == (409, "conflict")
-        assert "둘 이상" in answer["error"]["message"]
+        assert "2개 이상" in answer["error"]["message"]
         assert server.add_device(synced, new)[0] == 200
     assert server.change(synced, **refuse)[0] == 200
     assert server.ask("/v1/admin/settings")["login_policy"]["synced_devices"] == "restricted"

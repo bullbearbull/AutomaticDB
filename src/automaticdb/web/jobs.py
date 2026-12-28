@@ -52,6 +52,7 @@ def _read(result: dict[str, Any]) -> dict[str, Any]:
     reason = result.get("refused")
     if reason is not None:
         code, message, what_to_do, retry = REASONS[reason]
+        message = message.replace("{needed}", str(result.get("needed")))
         raise ApiError(code, message, where=result.get("where"), what_to_do=what_to_do, retry=retry)
     if result.get("failed"):
         raise ApiError(
@@ -102,16 +103,23 @@ REASONS: dict[Reason, tuple[str, str, str, Retry]] = {
         "관리자에게 권한을 부탁하세요.",
         "no",
     ),
-    "second_device_needed": (
+    "more_devices_needed": (
         "conflict",
-        "기기를 둘 이상 등록한 뒤에 할 수 있습니다.",
-        "하나를 잃어버려도 들어올 수 있도록 기기를 하나 더 등록하세요.",
+        "쓸 수 있는 기기가 {needed}개 이상일 때 할 수 있습니다.",
+        "기기를 더 등록하세요. 필요한 수를 낮추려면 서버 PC에서 `automaticdb change-devices` 뒤에"
+        " 낮출 수를 적어 실행하세요.",
         "after_fix",
     ),
     "fixed_devices_needed": (
         "conflict",
-        "동기화되지 않는 기기(보안 키 등)를 먼저 둘 이상 등록해야 합니다.",
+        "동기화되지 않는 기기(보안 키 등)를 먼저 {needed}개 이상 등록해야 합니다.",
         "그런 기기를 등록한 뒤에 다시 하세요. 막고 14일이 지나면 그런 기기로만 들어올 수 있습니다.",
+        "after_fix",
+    ),
+    "lasting_devices_needed": (
+        "conflict",
+        "계속 쓸 수 있는 기기가 {needed}개 이상일 때 그 수로 정할 수 있습니다.",
+        "기기를 먼저 더 등록하세요. 막아 두어 곧 못 쓰게 될 동기화되는 패스키는 세지 않습니다.",
         "after_fix",
     ),
     "synced_device": (

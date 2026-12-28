@@ -215,15 +215,26 @@ async def _log_in(request: Request, account_id: int, device_id: int) -> JSONResp
 async def read_session(request: Request, person: LoggedIn) -> JSONResponse:
     async with services(request).state.connection() as conn:
         cursor = await conn.execute(
-            "SELECT count(*) FROM access.usable_device WHERE account_id = %s", [person.account_id]
+            "SELECT (SELECT count(*) FROM access.usable_device WHERE account_id = %s),"
+            " devices_for_change FROM access.login_policy",
+            [person.account_id],
         )
         row = await cursor.fetchone()
     notes = []
-    if row is not None and row[0] < limits.DEVICES_FOR_CHANGE:
+    if row is not None and row[0] < row[1]:
+        notes.append(
+            note(
+                "more_devices_needed",
+                f"쓸 수 있는 기기가 {row[0]}개입니다. 토큰 발급이나 설정 변경은 {row[1]}개 이상일"
+                " 때 할 수 있습니다.",
+            )
+        )
+    elif row is not None and row[0] == 1:
         notes.append(
             note(
                 "one_device",
-                "등록한 기기가 하나뿐입니다. 잃어버려도 들어올 수 있도록 하나 더 등록하세요.",
+                "쓸 수 있는 기기가 하나뿐입니다. 잃어버리면 서버 PC에서 복구 코드를 내야 다시"
+                " 들어올 수 있습니다.",
             )
         )
     return success(request.state.request_id, _describe(person), notes)

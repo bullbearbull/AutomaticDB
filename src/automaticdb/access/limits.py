@@ -26,8 +26,6 @@ TOKEN_ENDS_SOON = timedelta(days=14)
 
 #: 한 사람이 등록할 수 있는 기기.
 MOST_DEVICES = 20
-#: 기기가 이만큼 있어야 되돌리기 어려운 변경을 한다. 하나뿐이면 잃어버렸을 때 막을 길이 없다.
-DEVICES_FOR_CHANGE = 2
 
 #: 웹이 집행의 답을 기다리는 시간. 집행은 웹이 이미 포기한 일을 뒤늦게 하지 않는다.
 JOB_WAIT = timedelta(seconds=10)

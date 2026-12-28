@@ -298,17 +298,18 @@ def test_a_table_is_changed_through_the_screen(screen: Screen) -> None:
     assert seen == [["400"]], screen.problems
 
 
-def second_device(screen: Screen, first: str) -> None:
-    """토큰을 발급할 수 있게 기기를 하나 더 등록한다."""
+def second_device(screen: Screen, first: str) -> str:
+    """기기를 하나 더 등록하고 돌려준다."""
     page = screen.page
     page.get_by_label("새 기기의 이름").fill("보안 키")
     screen.button("더하기")
     screen.title("새 기기 등록")
-    screen.plug("usb")
+    second = screen.plug("usb")
     screen.touch(first, yes=False)
     screen.button("새 기기로 확인")
     screen.title("내 기기")
     screen.touch(first, yes=True)
+    return second
 
 
 def test_what_a_program_sends_is_settled_through_the_screen(screen: Screen) -> None:
@@ -817,6 +818,58 @@ def test_choices_that_keep_data_coming_are_made_at_once(screen: Screen) -> None:
     assert screen.problems == []
 
 
+def test_the_number_of_devices_is_chosen_on_the_screen(screen: Screen) -> None:
+    page, server = screen.page, screen.server
+    first = start(screen)
+    expect(page.get_by_text("쓸 수 있는 기기가 하나뿐입니다")).to_be_visible()
+    # 처음에는 하나로 된다. 더 많은 수는 기기를 등록한 뒤에 고를 수 있다.
+    screen.button("설정")
+    screen.title("설정")
+    count = page.get_by_label("필요한 기기 수")
+    save = page.get_by_role("button", name="바꾸기", exact=True)
+    expect(count).to_have_value("1")
+    expect(save).to_be_disabled()
+    expect(page.get_by_text("엄격하게 관리하려면 2개 이상을 권합니다")).to_be_visible()
+    expect(page.get_by_text("기기 하나로 토큰 발급, 표 숨기기와 지우기")).to_be_visible()
+    expect(count.locator("option").nth(1)).to_be_disabled()
+    screen.picture("31-처음 설정")
+    # 하나뿐이어도 다시 들어오면 표부터 보인다.
+    page.reload()
+    screen.title("표")
+
+    screen.button("기기")
+    second = second_device(screen, first)
+    screen.touch(second, yes=False)
+    screen.button("설정")
+    count.select_option("2")
+    screen.picture("32-올리기")
+    save.click()
+    expect(page.get_by_role("status")).to_have_text("바꿨습니다.")
+    expect(count).to_have_value("2")
+    expect(page.get_by_text("(보안 키 등)가 2개 이상")).to_be_visible()
+
+    # 하나를 지우면 모자란다. 무엇을 할 수 있는지 알리고, 화면에서는 낮추지 못한다.
+    screen.button("기기")
+    page.get_by_role("row", name="보안 키").get_by_role("button", name="지우기").click()
+    expect(page.get_by_text("쓸 수 있는 기기가 2개 이상일 때 할 수 있습니다")).to_be_visible()
+    screen.picture("33-모자란 기기")
+    page.reload()
+    screen.title("내 기기")
+    screen.button("설정")
+    expect(page.get_by_text("automaticdb change-devices 1")).to_be_visible()
+    count.select_option("1")
+    expect(save).to_be_disabled()
+    screen.picture("34-모자란 설정")
+    screen.button("막기")
+    expect(page.get_by_role("status")).to_contain_text("기기가 2개 이상일 때 할 수 있습니다")
+    assert server.command("change-devices", "1").returncode == 0
+    screen.button("설정")
+    expect(count).to_have_value("1")
+    expect(page.get_by_text("automaticdb change-devices 1")).to_have_count(0)
+    seen = [re.findall(r"status of (\d+)", problem) for problem in screen.problems]
+    assert seen == [["409"]], screen.problems
+
+
 def test_the_whole_way_through_the_screen(screen: Screen) -> None:
     page, server = screen.page, screen.server
     laptop = screen.plug("internal")
@@ -946,7 +999,7 @@ def test_the_whole_way_through_the_screen(screen: Screen) -> None:
     screen.button("로그아웃")
     screen.title("로그인")
     screen.button("기기로 로그인")
-    screen.title("내 기기")
+    screen.title("표")
 
     # 화면의 글자는 이 서버가 준 글꼴로 그린다.
     fonts = "document.fonts.ready.then(() => [...document.fonts].map((font) => font.status))"

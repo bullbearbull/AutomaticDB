@@ -566,7 +566,7 @@ def confirm_feeds(conn: psycopg.Connection, job: ConfirmFeeds) -> dict[str, Any]
                 with _explained():
                     tables.append(_confirm_feed(schema, job.account_id, one.feed_id, one.plan))
             except Refusal as refusal:
-                raise Refusal(refusal.reason, f"feeds[{index}]") from refusal
+                raise Refusal(refusal.reason, where=f"feeds[{index}]") from refusal
     return {"tables": tables}
 
 
