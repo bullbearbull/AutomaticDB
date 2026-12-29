@@ -37,6 +37,7 @@ def main(arguments: list[str] | None = None) -> int:
             "setup-accounts": _setup_accounts,
             "update": _update,
         }[options.command]
+        _look_at_update(options.command)
         return handler(options)
     except SetupError as error:
         print(error, file=sys.stderr)
@@ -96,6 +97,21 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _look_at_update(command: str) -> None:
+    """업데이트가 프로그램을 바꾸는 중이거나, 바꾸다가 꺼졌는지 본다.
+
+    그때는 패키지가 빠져 있을 수 있으므로, 명령에 필요한 것을 불러오기 전에 본다.
+    """
+    from automaticdb.checkout import undo_unfinished
+    from automaticdb.program import refuse_while_replaced, run_again
+
+    if command in ("start", "update"):
+        if undo_unfinished():
+            run_again()
+    elif command != "setup-accounts":
+        refuse_while_replaced()
+
+
 def _start(options: argparse.Namespace) -> int:
     from automaticdb.layout import find_layout
     from automaticdb.process import stop_when_abandoned
@@ -135,10 +151,8 @@ def _is_timezone(name: str) -> bool:
 
 def _stop(options: argparse.Namespace) -> int:
     from automaticdb.layout import find_layout
-    from automaticdb.program import refuse_while_replaced
     from automaticdb.supervisor import running
 
-    refuse_while_replaced()
     layout = find_layout(options.home)
     record = running(layout)
     if record is None:
@@ -159,10 +173,8 @@ def _stop(options: argparse.Namespace) -> int:
 def _status(options: argparse.Namespace) -> int:
     from automaticdb.layout import find_layout
     from automaticdb.process import ask_health
-    from automaticdb.program import refuse_while_replaced
     from automaticdb.supervisor import running
 
-    refuse_while_replaced()
     layout = find_layout(options.home)
     record = running(layout)
     if record is None:
@@ -182,10 +194,8 @@ def _status(options: argparse.Namespace) -> int:
 def _sample(options: argparse.Namespace) -> int:
     from automaticdb import sample
     from automaticdb.layout import find_layout
-    from automaticdb.program import refuse_while_replaced
     from automaticdb.supervisor import run_as
 
-    refuse_while_replaced()
     layout = find_layout(options.home)
     return run_as(layout.keeper_account, sample.command(layout))
 
@@ -193,10 +203,8 @@ def _sample(options: argparse.Namespace) -> int:
 def _setup_code(options: argparse.Namespace) -> int:
     from automaticdb.keeper import setup_code
     from automaticdb.layout import find_layout
-    from automaticdb.program import refuse_while_replaced
     from automaticdb.supervisor import run_as, running
 
-    refuse_while_replaced()
     if options.allow_synced and not options.recover:
         raise SetupError("--allow-synced는 --recover와 함께 사용하세요.")
     layout = find_layout(options.home)
@@ -213,10 +221,8 @@ def _setup_code(options: argparse.Namespace) -> int:
 def _change_devices(options: argparse.Namespace) -> int:
     from automaticdb.keeper import change_devices
     from automaticdb.layout import find_layout
-    from automaticdb.program import refuse_while_replaced
     from automaticdb.supervisor import run_as, running
 
-    refuse_while_replaced()
     layout = find_layout(options.home)
     if running(layout) is None:
         raise SetupError("실행 중이 아닙니다. 먼저 `automaticdb start`로 실행하세요.")
@@ -226,10 +232,8 @@ def _change_devices(options: argparse.Namespace) -> int:
 def _number_key(options: argparse.Namespace) -> int:
     from automaticdb.keeper import number_key
     from automaticdb.layout import find_layout
-    from automaticdb.program import refuse_while_replaced
     from automaticdb.supervisor import run_as, running
 
-    refuse_while_replaced()
     layout = find_layout(options.home)
     if running(layout) is None:
         raise SetupError("실행 중이 아닙니다. 먼저 `automaticdb start`로 실행하세요.")

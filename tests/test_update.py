@@ -13,13 +13,14 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
 from automaticdb.layout import find_layout
-from automaticdb.postgres import find_binaries
+from automaticdb.postgres import find_binaries, find_running
 from tests.conftest import DEDICATED, KEEPER, Server, as_account, pids_of, wait_for
 
 ROOT = Path(__file__).parents[1]
@@ -34,6 +35,7 @@ _ADDED = "9999_new.sql"
 #: 웹이 켜질 때 처음 하는 일. 바꾸면 켜지지 않는 버전이 된다.
 _WEB = "src/automaticdb/web/__main__.py"
 _FIRST = "    stop_when_abandoned()\n"
+_MAIN = "src/automaticdb/__main__.py"
 
 
 def _run(*command: str | Path, cwd: Path) -> str:
@@ -69,13 +71,23 @@ class Program:
         # 올려 둔 것과 같은 방식의 저장소로 시험한다.
         _git(self.origin, "init", "--quiet", "--initial-branch=main", "--object-format=sha256")
         self.release("첫 버전")
-        _git(base, "clone", "--quiet", str(self.origin), str(self.folder))
-        environment = self.folder / ".venv"
-        python = Path(sys.executable).resolve()
-        _run(UV or "", "venv", "--quiet", "--python", python, environment, cwd=self.folder)
-        _run(UV or "", "sync", "--quiet", "--frozen", "--no-dev", cwd=self.folder)
-        self.python = str(environment / "bin" / "python")
+        self.python = self._install(self.folder)
         self.servers: list[Server] = []
+
+    def _install(self, folder: Path) -> str:
+        """`origin`에서 받아 설치하고, 그 환경의 파이썬을 돌려준다."""
+        _git(self.base, "clone", "--quiet", str(self.origin), str(folder))
+        environment = folder / ".venv"
+        python = Path(sys.executable).resolve()
+        _run(UV or "", "venv", "--quiet", "--python", python, environment, cwd=folder)
+        _run(UV or "", "sync", "--quiet", "--frozen", "--no-dev", cwd=folder)
+        return str(environment / "bin" / "python")
+
+    def elsewhere(self, server: Server) -> Server:
+        """다른 폴더에 한 번 더 받은 프로그램으로, 같은 데이터를 쓰는 것."""
+        other = Server(server.home, self._install(self.base / "elsewhere"))
+        self.servers.append(other)
+        return other
 
     def release(self, title: str) -> str:
         """`origin`의 폴더에 있는 것을 새 버전으로 낸다."""
@@ -101,11 +113,16 @@ class Program:
         return _git(self.folder, "rev-parse", "HEAD")
 
     @property
+    def own(self) -> Path:
+        """업데이트가 쓰는 폴더."""
+        return self.folder / ".git" / "automaticdb"
+
+    @property
     def leftovers(self) -> list[str]:
         """바꾼 파일과, 업데이트가 풀어 둔 것."""
         return [
             *_git(self.folder, "status", "--porcelain").splitlines(),
-            *(path.name for path in (self.folder / ".git").glob("automaticdb-update*")),
+            *(path.name for path in self.own.iterdir() if path.suffix != ".lock"),
         ]
 
     def server(self) -> Server:
@@ -178,6 +195,8 @@ def test_a_new_version_replaces_the_running_one(program: Program, server: Server
     # 로그인도 데이터도 그대로다.
     assert _count(server) == 40
     assert (_copies(server), program.leftovers) == ([], [])
+    # 다른 계정이 잠그고 놓지 않으면 켜지 못한다.
+    assert {path.stat().st_mode & 0o777 for path in program.own.glob("*.lock")} == {0o600}
 
     again = server.command("update")
     assert (again.returncode, again.stdout) == (0, "이미 최신 버전입니다.\n")
@@ -252,6 +271,8 @@ def test_an_interrupted_update_is_undone(
         ),
         "새 버전을 시험하기",
     )
+    # 오류 글에는 데이터의 값이 섞일 수 있다.
+    assert (program.own / "new" / "program.log").stat().st_mode & 0o777 == 0o600
     # 그동안 적는 것은 되돌릴 때 없어지므로 받지 않는다.
     for command in ("status", "stop", "sample", "setup-code"):
         refused = server.command(command)
@@ -270,6 +291,133 @@ def test_an_interrupted_update_is_undone(
     assert _copies(server) == []
 
 
+def _update(server: Server) -> subprocess.Popen[bytes]:
+    """업데이트를 켜 두고, 새 버전의 마이그레이션을 하는 중일 때 돌아온다."""
+    updating = subprocess.Popen(
+        [server.python, "-m", "automaticdb", "update", "--home", str(server.home)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+    )
+    socket = server.home / "postgres" / "admin" / ".s.PGSQL.5432"
+    wait_for(lambda: _copies(server) == ["data.before"] and socket.exists(), "마이그레이션하기")
+    return updating
+
+
+def test_asking_twice_to_stop_does_not_break_the_data(program: Program, server: Server) -> None:
+    old, version = program.head, _version(server)
+    program.name_version("2.0")
+    program.add_migration("DELETE FROM access.session; SELECT pg_sleep(3);")
+    program.release("오래 걸리는 버전")
+    updating = _update(server)
+    # Ctrl+C를 두 번 누르고 터미널도 닫는다.
+    for number in (signal.SIGINT, signal.SIGINT, signal.SIGHUP):
+        updating.send_signal(number)
+        time.sleep(0.3)
+    said = updating.communicate(timeout=60)[0].decode()
+    assert (updating.returncode, "이전 버전으로 다시 실행 중입니다" in said) == (1, True), said
+    assert (program.head, _version(server), _count(server)) == (old, version, 40)
+    assert (_copies(server), program.leftovers) == ([], [])
+
+
+def test_a_program_elsewhere_does_not_touch_the_same_data(program: Program, server: Server) -> None:
+    web = pids_of(server, "automaticdb.web")
+    other = program.elsewhere(server)
+    program.name_version("2.0")
+    program.add_migration("SELECT pg_sleep(3);")
+    new = program.release("새 버전")
+    refused = other.command("update")
+    assert refused.returncode == 1
+    assert f"다른 폴더에 있는 프로그램입니다: {program.folder}" in refused.stderr
+    assert pids_of(server, "automaticdb.web") == web
+
+    # 서버를 멈춰 둔 동안에도 켜지지 않는다.
+    updating = _update(server)
+    refused = other.command("start", "--port", str(other.port))
+    assert (refused.returncode, "이미 실행 중입니다" in refused.stderr) == (1, True)
+    said = updating.communicate(timeout=60)[0].decode()
+    assert updating.returncode == 0, said
+    assert (program.head, _version(server), _count(server)) == (new, "2.0", 40)
+
+
+def test_a_postgres_left_running_is_stopped_first(program: Program, server: Server) -> None:
+    assert server.process is not None
+    server.process.kill()
+    server.process.wait()
+    data = find_layout(server.home).data
+    assert find_running(data) is not None
+    program.add_migration("DELETE FROM access.session;")
+    program.rewrite(_WEB, _FIRST, "    boom()\n")
+    program.release("켜지지 않는 버전")
+    answer = server.command("update")
+    assert (answer.returncode, "NameError" in answer.stderr) == (1, True)
+    assert find_running(data) is None
+    server.start()
+    assert _count(server) == 40
+
+
+@pytest.mark.skipif(DEDICATED, reason="관리자는 쓰지 못하는 폴더에도 쓴다")
+def test_files_replaced_halfway_are_undone(program: Program, server: Server) -> None:
+    old, version = program.head, _version(server)
+    program.name_version("2.0")
+    (program.origin / "migrations" / "note.txt").write_text("더한 파일")
+    tool = program.origin / "tools" / "fetch_postgres.py"
+    tool.write_text(tool.read_text() + "\n")
+    program.release("새 버전")
+    tools = program.folder / "tools"
+    tools.chmod(0o555)
+    try:
+        answer = server.command("update")
+    finally:
+        tools.chmod(0o755)
+    assert answer.returncode == 1
+    assert "받은 파일로 바꾸지 못했습니다" in answer.stderr
+    assert "업데이트하기 전과 같습니다" in answer.stdout
+    assert (program.head, _version(server), _count(server)) == (old, version, 40)
+    assert program.leftovers == []
+
+
+def test_a_replacement_cut_off_is_undone_at_the_next_start(
+    program: Program, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 바꾼 파일에 맞춰 패키지를 설치할 때, 지우기만 하고 업데이트와 함께 죽는다.
+    environment = program.folder / ".venv"
+    flag, uv = program.base / "flag", program.base / "uv"
+    uv.write_text(
+        "#!/bin/sh\n"
+        f'if [ "$UV_PROJECT_ENVIRONMENT" = "{environment}" ] && rm "{flag}" 2>/dev/null; then\n'
+        f'  rm -rf "{environment}"/lib/python*/site-packages/psycopg*\n'
+        "  kill -9 $PPID\n"
+        "  exit 1\n"
+        "fi\n"
+        f'exec "{UV}" "$@"\n'
+    )
+    uv.chmod(0o755)
+    monkeypatch.setenv("UV", str(uv))
+    server = program.server()
+    server.start()
+    server.register()
+    assert server.command("sample").returncode == 0
+    old, version = program.head, _version(server)
+    program.name_version("2.0")
+    program.add_migration("DELETE FROM access.session;")
+    program.release("새 버전")
+    for must_wait in (True, False):
+        flag.touch()
+        if not must_wait:
+            server.stop()
+        assert server.command("update").returncode == -signal.SIGKILL
+        if not must_wait:
+            # 되돌리기 전에는 반쯤 바꾼 프로그램으로 아무것도 하지 않는다.
+            assert "이전 버전으로 되돌립니다" in server.command("status").stderr
+            server.launch()
+        wait_for(server.healthy, "되돌리고 켜기")
+        assert (program.head, _version(server), _count(server)) == (old, version, 40)
+        assert (_copies(server), program.leftovers) == ([], [])
+    # 되돌린 뒤에는 다시 받을 수 있다.
+    assert server.command("update").returncode == 0
+    assert _version(server) == "2.0"
+
+
 def test_changed_files_are_not_overwritten(program: Program, server: Server) -> None:
     web = pids_of(server, "automaticdb.web")
     old = program.head
@@ -284,20 +432,21 @@ def test_changed_files_are_not_overwritten(program: Program, server: Server) -> 
     assert (mine.read_text(), program.head) == (text, old)
     assert pids_of(server, "automaticdb.web") == web
 
-    # 새 버전에 같은 이름의 파일이 있으면, 이 폴더에만 있던 파일도 그대로 둔다.
+    # 새 버전에 같은 이름의 파일이 있으면, 이 폴더에만 있던 파일도 그대로 둔다. 깃이 무시하는
+    # 것이어도 그렇다.
     _git(program.folder, "restore", ".")
     (program.origin / "메모.txt").write_text("새 버전의 것")
     program.release("파일을 더한다")
     note = program.folder / "메모.txt"
     note.write_text("내 것")
-    answer = server.command("update")
-    assert answer.returncode == 1
-    assert "메모.txt" in answer.stderr
-    assert (note.read_text(), program.head) == ("내 것", old)
-    wait_for(server.healthy, "이전 버전을 다시 켜기")
+    for ignored in ("", "메모.txt\n"):
+        (program.folder / ".git" / "info" / "exclude").write_text(ignored)
+        answer = server.command("update")
+        assert answer.returncode == 1
+        assert "- 메모.txt" in answer.stderr
+        assert (note.read_text(), program.head) == ("내 것", old)
 
-    # 이 폴더에서 커밋했거나 다른 브랜치를 쓰고 있으면 서버를 멈추지도 않는다.
-    web = pids_of(server, "automaticdb.web")
+    # 이 폴더에서 커밋했거나 다른 브랜치를 쓰고 있어도 그대로 둔다.
     note.unlink()
     _git(program.folder, "commit", "--quiet", "--allow-empty", "--message", "내 커밋")
     assert "이 폴더에만 있는 커밋이 1개" in server.command("update").stderr
@@ -375,12 +524,21 @@ def test_the_bundled_postgres_follows_the_program(
     server = program.server()
     server.start()
     (program.origin / "tools" / "fetch_postgres.py").write_text(fetch)
-    program.rewrite(_WEB, _FIRST, "    boom()\n")
-    program.release("켜지지 않는 버전")
-    assert server.command("update").returncode == 1
+    # 시험할 때는 켜지지만, 바꾼 뒤에는 켜지지 않는다.
+    works = "from automaticdb.cli import main\n"
+    breaks = f"assert '.git' in __file__, '제자리에서는 켜지지 않는다'\n{works}"
+    program.rewrite(_MAIN, works, breaks)
+    program.name_version("2.0")
+    program.release("바꾼 뒤에 켜지지 않는 버전")
+    old, version = program.head, _version(server)
+    answer = server.command("update")
+    assert answer.returncode == 1
+    assert "제자리에서는 켜지지 않는다" in answer.stderr
+    assert "업데이트하기 전과 같습니다" in answer.stdout
     assert not (bundled / "fresh").exists()
+    assert (program.head, _version(server), program.leftovers) == (old, version, [])
 
-    program.rewrite(_WEB, "    boom()\n", _FIRST)
+    program.rewrite(_MAIN, breaks, works)
     program.release("새 PostgreSQL을 쓰는 버전")
     answer = server.command("update")
     assert answer.returncode == 0, answer.stderr

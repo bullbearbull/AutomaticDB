@@ -25,12 +25,21 @@ from automaticdb.layout import Layout
 from automaticdb.postgres import (
     child_environment,
     find_binaries,
+    find_running,
     is_ready,
     server_command,
+    wait_until_off,
     web_connections,
 )
 from automaticdb.process import ask_health, open_local, say
-from automaticdb.program import find_commit, in_use, is_updating, run_again
+from automaticdb.program import (
+    PACKAGE,
+    find_commit,
+    in_use,
+    is_being_replaced,
+    is_updating,
+    run_again,
+)
 
 _READY_LIMIT_S = 60.0
 _STOP_LIMIT_S = 20.0
@@ -194,6 +203,7 @@ def _arrangement(port: int) -> dict[str, Any]:
     return {
         "pid": os.getpid(),
         "port": port,
+        "program": str(PACKAGE),
         # 켠 뒤에 폴더의 프로그램만 바뀌었는지 안다.
         "commit": find_commit(),
         "arguments": sys.argv[1:],
@@ -206,22 +216,31 @@ def _arrangement(port: int) -> dict[str, Any]:
 
 
 @contextlib.contextmanager
-def _only_one(layout: Layout, port: int) -> Iterator[None]:
-    """같은 폴더에서 둘이 돌지 못하게 한다. 누가 도는지도 적어 둔다."""
+def only_one(
+    layout: Layout,
+    record: dict[str, Any],
+    *,
+    limit_s: float = 1.0,
+    failure: str = "이 폴더에서 이미 실행 중입니다. `automaticdb status`로 확인하세요.",
+) -> Iterator[int]:
+    """같은 폴더에서 둘이 돌지 못하게 한다. 누가 도는지도 적어 둔다.
+
+    잠근 파일의 번호를 준다. 자식에게 물려주면 이쪽이 갑자기 죽어도 자식이 끝날 때까지 잠겨 있다.
+    """
     with layout.lock.open("a+", encoding="utf-8") as file:
         os.fchmod(file.fileno(), 0o600)
         # `status`가 잠깐 잡고 있을 수 있어 조금 기다려 본다.
-        deadline = time.monotonic() + 1
+        deadline = time.monotonic() + limit_s
         while not _try_lock(file):
             if time.monotonic() < deadline:
                 time.sleep(0.1)
                 continue
-            raise SetupError("이 폴더에서 이미 실행 중입니다. `automaticdb status`로 확인하세요.")
+            raise SetupError(failure)
         file.truncate(0)
-        json.dump(_arrangement(port), file)
+        json.dump(record, file)
         file.flush()
         try:
-            yield
+            yield file.fileno()
         finally:
             file.truncate(0)
 
@@ -265,25 +284,16 @@ def _free_port() -> int:
 
 
 def stop_leftover(layout: Layout, binaries: Path) -> None:
-    """지난번에 이쪽만 갑자기 죽어 홀로 남은 PostgreSQL을 끈다.
-
-    소켓이 답할 때만 끈다. PC가 갑자기 꺼졌다 켜지면 파일에 적힌 번호를 다른 프로그램이 쓰고
-    있을 수 있는데, `pg_ctl`은 그것을 가리지 않고 신호를 보낸다.
-    """
-    if _answers(layout.socket) or _answers(layout.admin_socket):
+    """지난번에 이쪽만 갑자기 죽어 홀로 남은 PostgreSQL을 끈다."""
+    deadline = time.monotonic() + _STOP_LIMIT_S
+    # `dbsetup`이 함께 남아 있으면, 끈 뒤에도 하던 일을 마치느라 몇 번 더 켠다.
+    while find_running(layout.data) is not None and time.monotonic() < deadline:
         run_as(
             layout.db_account,
             [str(binaries / "pg_ctl"), "stop", "-s", "-m", "fast", "-D", str(layout.data)],
         )
-
-
-def _answers(folder: Path) -> bool:
-    with socket.socket(socket.AF_UNIX) as probe:
-        try:
-            probe.connect(str(folder / ".s.PGSQL.5432"))
-        except OSError:
-            return False
-    return True
+        time.sleep(0.1)
+    wait_until_off(layout.data)
 
 
 @dataclass
@@ -327,7 +337,7 @@ def serve(layout: Layout, port: int, workers: int, timezone: str, *, trial: bool
         return
     if is_updating():
         say("업데이트가 끝나면 다시 시작합니다.")
-    while is_updating() and not stop.asked:
+    while (is_updating() or is_being_replaced()) and not stop.asked:
         time.sleep(0.2)
     if not stop.asked:
         run_again()
@@ -338,12 +348,21 @@ def _serve(
 ) -> None:
     binaries = find_binaries()
     _make_folders(layout)
-    with _only_one(layout, port):
+    if trial:
+        _check_lent(layout)
+    with contextlib.nullcontext() if trial else only_one(layout, _arrangement(port)):
         _check_port(port)
         stop_leftover(layout, binaries)
         if run_as(layout.db_account, dbsetup.command(layout, binaries, trial=trial)) != 0:
             raise SetupError("데이터베이스를 준비하지 못했습니다. 위의 기록을 확인하세요.")
         _look_after_all(layout, binaries, port, workers, timezone, stop, trial=trial)
+
+
+def _check_lent(layout: Layout) -> None:
+    """시험은 업데이트가 잠가 둔 폴더에서 한다. 켠 쪽이 잠그고 자기 번호를 적어 두었는지 본다."""
+    holder = running(layout)
+    if holder is None or holder["pid"] != os.getppid():
+        raise SetupError("--trial은 업데이트할 때만 사용합니다.")
 
 
 def _look_after_all(

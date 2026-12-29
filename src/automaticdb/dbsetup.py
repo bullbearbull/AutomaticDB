@@ -6,13 +6,17 @@ DB 계정으로 도는 별도의 프로세스다. 최고 관리자는 이 일을
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import hashlib
 import json
+import os
 import shutil
 import signal
 import subprocess
 import sys
 import time
+from collections.abc import Iterator
 from dataclasses import asdict
 from pathlib import Path
 
@@ -27,6 +31,7 @@ from automaticdb.postgres import (
     child_environment,
     is_ready,
     server_command,
+    wait_until_off,
     write_access_rules,
 )
 from automaticdb.process import say, sync_folder
@@ -52,6 +57,22 @@ def _read_migrations(folder: Path) -> dict[str, str]:
 def is_applied(layout: Layout, folder: Path) -> bool:
     """그 폴더의 마이그레이션이 이 데이터에 이미 모두 적용되어 있는가."""
     return _read_record(layout) == _digests(_read_migrations(folder))
+
+
+@contextlib.contextmanager
+def alone(layout: Layout) -> Iterator[None]:
+    """데이터 폴더를 만들고 옮기는 일은 한 번에 하나만 한다.
+
+    켠 쪽이 갑자기 죽으면 이 일을 하던 프로세스만 남아 있을 수 있다. 끝나기를 기다린다.
+    """
+    # 관리자가 만들어도 DB 계정이 열 수 있다. 폴더에는 그 둘만 들어간다.
+    options = os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW
+    place = os.open(layout.private / "setup.lock", options, 0o644)
+    try:
+        fcntl.flock(place, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(place)
 
 
 def prepare(layout: Layout, binaries: Path, *, trial: bool = False) -> None:
@@ -86,6 +107,8 @@ def _put_back(layout: Layout) -> None:
             shutil.rmtree(leftover)
     if not layout.kept.exists():
         return
+    # 도는 채로 폴더만 옮기면, 옮긴 뒤에도 거기에 계속 적는다.
+    wait_until_off(layout.data)
     # 새 버전이 적은 기록이 남으면, 되돌린 데이터에도 마이그레이션이 적용된 것으로 안다.
     layout.setup_record.unlink(missing_ok=True)
     if layout.data.exists():
@@ -267,7 +290,8 @@ def main() -> int:
     parts = json.loads(sys.argv[1])
     layout = Layout(**{**parts, "home": Path(parts["home"])})
     try:
-        prepare(layout, Path(sys.argv[2]), trial=sys.argv[3:] == ["trial"])
+        with alone(layout):
+            prepare(layout, Path(sys.argv[2]), trial=sys.argv[3:] == ["trial"])
     except SetupError as error:
         print(error, file=sys.stderr)
         return 1

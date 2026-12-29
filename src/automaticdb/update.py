@@ -3,11 +3,12 @@
 1. 새 버전을 따로 풀고 필요한 것을 받는다. 서버는 그대로 돈다.
 2. 서버를 잠시 멈춘다. 새 버전이 DB의 표를 고치면 데이터를 복사해 둔다.
 3. 푼 자리에서 새 버전을 켜 본다. 포트를 아무도 모르므로 이때 들어오는 데이터는 없다.
-4. 켜지면 프로그램을 바꾸고 복사본을 지운다. 안 되면 복사본으로 되돌린다.
+4. 켜지면 프로그램을 바꾸고(checkout.py) 복사본을 지운다. 안 되면 둘 다 되돌린다.
 5. 멈춰 둔 서버가 폴더에 있는 버전으로 다시 켜진다.
 
 어느 때에 꺼져도 데이터를 잃지 않는다. 복사본이 있는 동안에는 그것이 진짜이고, 다음에 켤 때
-되돌린다. 복사본은 새 버전이 밖에서 데이터를 받기 전에 지운다.
+되돌린다. 복사본은 새 버전이 밖에서 데이터를 받기 전에 지운다. 멈춘 동안에는 데이터 폴더도 이쪽이
+잠그므로, 다른 곳에 받은 프로그램이 같은 데이터로 켜지지 않는다.
 
 프로그램을 바꾼 뒤에는 이 모듈이 쓰는 것을 새로 불러오지 않는다. 폴더에는 이미 새 버전이 있다.
 """
@@ -23,21 +24,24 @@ import subprocess
 import sys
 import tarfile
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from types import FrameType
 from typing import Any
 
 from automaticdb import dbsetup
+from automaticdb.checkout import STAGING, Checkout, NotUndone, find_uv, shorten
 from automaticdb.errors import SetupError
 from automaticdb.layout import Layout, find_layout
-from automaticdb.postgres import child_environment, find_binaries
+from automaticdb.postgres import child_environment, find_binaries, wait_until_off
 from automaticdb.process import ask_health, sync_folder
-from automaticdb.program import PACKAGE, find_checkout, hold
+from automaticdb.program import PACKAGE, PLAN, UPDATE_LOCK, USE_LOCK, find_checkout, hold
 from automaticdb.supervisor import (
     PAUSE,
     SETTING_PREFIX,
     account_options,
+    only_one,
     run_as,
     running,
     stop_leftover,
@@ -48,19 +52,6 @@ _PAUSE_LIMIT_S = 120.0
 _BACK_LIMIT_S = 180.0
 #: 복사하고도 이만큼은 남아야 한다.
 _SPARE_BYTES = 256 * 1024 * 1024
-_MOST_TITLES = 10
-
-_GIT_OPTIONS = (
-    # 이 폴더에 걸어 둔 훅은 돌리지 않는다.
-    "core.hooksPath=/dev/null",
-    # 한글 파일 이름을 그대로 보여 준다.
-    "core.quotePath=false",
-    # 뒤에 남아 도는 것이 폴더를 잠근 채로 있지 않게 한다.
-    "gc.auto=0",
-    "maintenance.auto=false",
-    "core.fsmonitor=false",
-)
-
 _SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 
 
@@ -68,19 +59,18 @@ def update(home: Path | None) -> int:
     root = _find_root()
     layout = find_layout(home)
     # 멈춰 둔 서버는 이것이 풀리면 다시 켜진다. 이쪽이 갑자기 죽어도 풀린다.
-    lock = hold(root, alone=True)
+    lock = hold(UPDATE_LOCK, alone=True)
     if lock is None:
         raise SetupError("다른 업데이트가 진행 중입니다.")
+    work = _Work(Checkout(root, find_uv(), [lock]), layout)
     for number in _SIGNALS:
-        signal.signal(number, signal.default_int_handler)
-    work = _Work(root, layout, [lock])
+        signal.signal(number, work.on_signal)
     trouble = None
     try:
         if not work.find_new():
             work.check_server()
             _tell("이미 최신 버전입니다.")
             return 0
-        work.check_folder()
         work.run()
     except KeyboardInterrupt:
         trouble = "업데이트를 중단했습니다."
@@ -117,18 +107,10 @@ def _tell(text: str) -> None:
         print(text, flush=True)
 
 
-def _ignore_signals() -> None:
-    """바꾸거나 되돌리는 동안에는 도중에 그만두지 않는다."""
-    for number in _SIGNALS:
-        signal.signal(number, signal.SIG_IGN)
-
-
 @dataclass
 class _Work:
-    root: Path
+    checkout: Checkout
     layout: Layout
-    #: 폴더를 잠근 것. 켜는 명령에 물려주어, 이쪽만 죽어도 명령이 끝날 때까지 풀리지 않게 한다.
-    locks: list[int]
     old: str = ""
     new: str = ""
     #: 멈춘 서버. 실행 중이 아니었으면 None.
@@ -137,91 +119,85 @@ class _Work:
     has_begun: bool = False
     #: 업데이트하기 전으로 다 되돌리지 못했다.
     is_broken: bool = False
+    #: 그만두라는 신호를 받았다.
+    is_asked_to_stop: bool = False
+    #: 신호를 받은 자리에서 바로 그만두어도 된다. 시험을 켠 뒤로는 끝내는 차례가 있다.
+    can_stop_at_once: bool = True
 
-    # 명령
-
-    def _run(self, *command: str | Path, cwd: Path, failure: str, **environment: str) -> str:
-        answer = subprocess.run(
-            [str(word) for word in command],
-            cwd=cwd,
-            env={**_plain_environment(), **environment},
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            start_new_session=True,
-            pass_fds=self.locks,
-            check=False,
-        )
-        if answer.returncode != 0:
-            raise SetupError(f"{failure}\n{answer.stderr.strip()[-2000:]}".strip())
-        return answer.stdout
-
-    def _git(self, *words: str, failure: str = "깃 명령이 실패했습니다.") -> str:
-        options = (word for option in _GIT_OPTIONS for word in ("-c", option))
-        return self._run("git", *options, *words, cwd=self.root, failure=failure)
-
-    def _install(self, folder: Path, environment: Path) -> None:
-        """이 폴더의 버전에 필요한 것을 그 환경에 설치한다. 다른 것이 깔려 있으면 그대로 둔다."""
-        self._run(
-            *(_find_uv(), "sync", "--frozen", "--no-dev", "--inexact"),
-            cwd=folder,
-            failure="필요한 패키지를 설치하지 못했습니다.",
-            UV_PROJECT_ENVIRONMENT=str(environment),
-        )
+    def on_signal(self, _number: int, _frame: FrameType | None) -> None:
+        # Ctrl+C를 여러 번 눌러도, 되돌리던 일은 마친다.
+        was_asked, self.is_asked_to_stop = self.is_asked_to_stop, True
+        if self.can_stop_at_once and not was_asked:
+            raise KeyboardInterrupt
 
     # 새 버전 찾기
 
     def find_new(self) -> bool:
         """새 버전이 있으면 참."""
-        branch = self._git("branch", "--show-current").strip()
+        git, root = self.checkout.git, self.checkout.root
+        branch = git("branch", "--show-current").strip()
         if branch != _BRANCH:
             raise SetupError(
                 f"{_BRANCH} 브랜치에서만 업데이트할 수 있습니다. 지금은 {branch or '브랜치 밖'}"
-                f"입니다: {self.root}"
+                f"입니다: {root}"
             )
-        self._git(
+        git(
             *("fetch", "--quiet", "--no-tags", "origin", _BRANCH),
             failure="새 버전을 확인하지 못했습니다. 인터넷 연결을 확인하세요.",
         )
-        self.old = self._git("rev-parse", "HEAD").strip()
-        self.new = self._git("rev-parse", "FETCH_HEAD").strip()
-        counts = self._git("rev-list", "--left-right", "--count", f"{self.old}...{self.new}")
+        self.old = git("rev-parse", "HEAD").strip()
+        self.new = git("rev-parse", "FETCH_HEAD").strip()
+        counts = git("rev-list", "--left-right", "--count", f"{self.old}...{self.new}")
         ahead, behind = map(int, counts.split())
         if not behind:
             return False
         if ahead:
             raise SetupError(
-                f"이 폴더에만 있는 커밋이 {ahead}개 있어 업데이트하지 않았습니다: {self.root}\n"
+                f"이 폴더에만 있는 커밋이 {ahead}개 있어 업데이트하지 않았습니다: {root}\n"
                 f"`git log origin/{_BRANCH}..`로 확인하세요."
             )
-        titles = self._git("log", "--format=%s", f"{self.old}..{self.new}").splitlines()
-        _tell("새 버전이 있습니다.\n" + "\n".join(_shorten(titles)))
+        titles = git("log", "--format=%s", f"{self.old}..{self.new}").splitlines()
+        _tell("새 버전이 있습니다.\n" + "\n".join(shorten(titles)))
         return True
 
     def check_server(self) -> None:
         """새 버전을 직접 받아 두고 서버는 다시 시작하지 않았으면 알린다."""
-        server = running(self.layout)
+        server = self._find_server()
         if server is not None and server.get("commit", "") not in (None, self.old):
             raise SetupError(
                 "프로그램은 최신 버전이지만 실행 중인 서버는 이전 버전입니다.\n"
                 "`automaticdb stop`으로 종료하고 `automaticdb start`로 다시 실행하세요."
             )
 
-    def check_folder(self) -> None:
-        """이 폴더에서 고친 것이 있으면 덮어쓰지 않고 멈춘다."""
-        changed = self._git("status", "--porcelain", "--untracked-files=no").splitlines()
-        if changed:
+    def _find_server(self) -> dict[str, Any] | None:
+        """이 데이터 폴더로 실행 중인 서버. 이 폴더의 프로그램이 아니면 멈춘다."""
+        server = running(self.layout)
+        if server is not None and server.get("program", str(PACKAGE)) != str(PACKAGE):
             raise SetupError(
-                f"이 폴더에 수정한 파일이 있어 업데이트하지 않았습니다: {self.root}\n"
-                + "\n".join(_shorten([line[3:] for line in changed]))
-                + "\n`git diff`로 내용을 확인하고, 버려도 되면 `git restore 파일`로 되돌린 뒤 "
-                "다시 실행하세요."
+                "이 데이터로 실행 중인 서버는 다른 폴더에 있는 프로그램입니다: "
+                f"{server['program']}\n그 폴더에서 업데이트하세요."
             )
+        return server
 
     # 설치
 
     def run(self) -> None:
-        server = running(self.layout)
+        self.checkout.check_clean(self.old, self.new)
+        self._look_at_server()
+        self.has_begun = True
+        with self._staging() as place:
+            _tell("필요한 파일을 받고 있습니다.")
+            fresh_postgres = self._unpack(place)
+            # 받는 동안에 껐거나 다르게 켰을 수 있다.
+            server, binaries = self._look_at_server()
+            if server is not None:
+                _tell("서버를 잠시 멈추고 새 버전이 실행되는지 확인합니다.")
+            with self._pausing(server), self._alone():
+                self._replace(place, binaries, server, fresh_postgres)
+
+    def _look_at_server(self) -> tuple[dict[str, Any] | None, Path]:
+        """실행 중인 서버와, 그 서버가 쓰는 PostgreSQL."""
+        server = self._find_server()
         if server is not None and "arguments" not in server:
             raise SetupError(
                 "실행 중인 서버는 스스로 다시 시작하지 못하는 이전 버전입니다.\n"
@@ -230,53 +206,47 @@ class _Work:
             )
         if server is not None:
             _use_settings_of(server)
-        binaries = find_binaries()
-        self.has_begun = True
-        with self._staging() as place:
-            _tell("필요한 파일을 받고 있습니다.")
-            has_new_postgres = self._unpack(place)
-            if server is not None:
-                _tell("서버를 잠시 멈추고 새 버전이 실행되는지 확인합니다.")
-                self._pause(server)
-            with self._alone():
-                self._replace(place, binaries, server, has_new_postgres=has_new_postgres)
+        return server, find_binaries()
 
     @contextlib.contextmanager
     def _staging(self) -> Iterator[Path]:
-        """새 버전을 풀 자리. 깃 폴더 안이라 고친 파일로 보이지 않고, 옮길 때 같은 디스크다."""
-        folder = Path(self._git("rev-parse", "--absolute-git-dir").strip()) / "automaticdb-update"
-        if folder.exists():
-            shutil.rmtree(folder)
-        folder.mkdir()
+        """새 버전을 풀 자리."""
+        if STAGING.exists():
+            shutil.rmtree(STAGING)
+        STAGING.mkdir()
         try:
-            yield folder / "program"
+            yield STAGING / "program"
         finally:
-            shutil.rmtree(folder, ignore_errors=True)
+            # 되돌리지 못했으면 이전 PostgreSQL이 여기에 남아 있다.
+            if not PLAN.exists():
+                shutil.rmtree(STAGING, ignore_errors=True)
 
-    def _unpack(self, place: Path) -> bool:
-        """새 버전을 풀고 켤 수 있게 갖춘다. PostgreSQL도 새로 받았으면 참."""
+    def _unpack(self, place: Path) -> Path | None:
+        """새 버전을 풀고 켤 수 있게 갖춘다. PostgreSQL도 새로 받았으면 그 폴더를 돌려준다."""
         archive = place.with_suffix(".tar")
-        self._git("archive", "--format=tar", f"--output={archive}", self.new)
+        self.checkout.git("archive", "--format=tar", f"--output={archive}", self.new)
         with tarfile.open(archive) as bundle:
             bundle.extractall(place, filter="data")
         environment = place / ".venv"
         # 지금 쓰는 파이썬으로 만든다. 새 버전이 쓸 수 없는 것이면 uv가 맞는 것으로 바꾼다.
         python = Path(sys.executable).resolve()
-        self._run(
-            *(_find_uv(), "venv", "--no-project", "--python", python, environment),
+        self.checkout.run(
+            *(self.checkout.uv, "venv", "--no-project", "--python", python, environment),
             cwd=place,
             failure="파이썬 환경을 만들지 못했습니다.",
         )
-        self._install(place, environment)
+        self.checkout.install(place, environment)
         package = place / "src" / "automaticdb"
         for name in ("_postgres", "_llama"):
             if (PACKAGE / name).is_dir():
                 (package / name).symlink_to(PACKAGE / name)
         has_llama = (PACKAGE / "_llama" / "llama-server").is_file()
-        self.must_rebuild_llama = has_llama and _differs(self.root, place, "tools/build_llama.py")
+        self.must_rebuild_llama = has_llama and _differs(
+            self.checkout.root, place, "tools/build_llama.py"
+        )
         if self.layout.dedicated:
             # 새 버전이 계정을 더 쓰면 만든다. 있는 계정은 그대로 둔다.
-            made = self._run(
+            made = self.checkout.run(
                 *(environment / "bin" / "python", "-m", "automaticdb", "setup-accounts"),
                 cwd=place,
                 failure="전용 계정을 만들지 못했습니다.",
@@ -286,54 +256,66 @@ class _Work:
                     _tell(line)
         return self._fetch_postgres(place, package / "_postgres")
 
-    def _fetch_postgres(self, place: Path, folder: Path) -> bool:
+    def _fetch_postgres(self, place: Path, folder: Path) -> Path | None:
         """받아 쓰는 PostgreSQL이 새 버전의 것과 다르면 새로 받는다."""
         if not folder.is_symlink():
-            return False
+            return None
         tool = place / "tools" / "fetch_postgres.py"
         wanted = re.search(r'^VERSION = "([0-9.]+)', tool.read_text(encoding="utf-8"), re.M)
-        has = self._run(
+        has = self.checkout.run(
             *(folder / "bin" / "postgres", "--version"),
             cwd=place,
             failure="지금 쓰는 PostgreSQL의 버전을 알 수 없습니다.",
         ).split()
         if wanted is None or wanted[1] in has:
-            return False
+            return None
         folder.unlink()
         _tell(f"PostgreSQL {wanted[1]}을 받고 있습니다(약 460MB).")
-        self._run(
+        self.checkout.run(
             *(place / ".venv" / "bin" / "python", tool),
             cwd=place,
             failure="새 버전에 필요한 PostgreSQL을 받지 못했습니다.",
         )
-        return True
+        return folder
 
-    def _pause(self, server: dict[str, Any]) -> None:
-        self.paused = server
-        with contextlib.suppress(ProcessLookupError):
-            os.kill(server["pid"], PAUSE)
-        deadline = time.monotonic() + _PAUSE_LIMIT_S
-        while running(self.layout) is not None:
-            if time.monotonic() > deadline:
-                raise SetupError("서버가 2분이 지나도 멈추지 않았습니다.")
-            time.sleep(0.1)
+    @contextlib.contextmanager
+    def _pausing(self, server: dict[str, Any] | None) -> Iterator[None]:
+        """서버를 멈추고, 다 바꿀 때까지 아무도 이 데이터로 켜지 못하게 한다."""
+        if not self.layout.home.exists():
+            yield
+            return
+        if server is not None:
+            self.paused = server
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(server["pid"], PAUSE)
+        # 시험하는 새 버전은 이 번호를 보고, 켠 쪽이 폴더를 잠갔는지 안다.
+        port = server["port"] if server is not None else 0
+        record = {"pid": os.getpid(), "port": port, "program": str(PACKAGE)}
+        limit_s = _PAUSE_LIMIT_S if server is not None else 1.0
+        failure = "이 데이터를 쓰는 서버가 멈추지 않았습니다. `automaticdb status`로 확인하세요."
+        with only_one(self.layout, record, limit_s=limit_s, failure=failure) as using:
+            self.checkout.locks.append(using)
+            try:
+                yield
+            finally:
+                self.checkout.locks.remove(using)
 
     @contextlib.contextmanager
     def _alone(self) -> Iterator[None]:
         """프로그램의 파일을 쓰는 서버가 없게 한다."""
         deadline = time.monotonic() + 5
-        while (using := hold(PACKAGE, alone=True)) is None:
+        while (using := hold(USE_LOCK, alone=True)) is None:
             if time.monotonic() > deadline:
                 raise SetupError(
                     "이 프로그램으로 실행 중인 서버가 더 있습니다. 다른 데이터 폴더를 쓰는 서버를 "
                     "모두 종료하거나, 하나뿐이면 --home으로 그 폴더를 지정하세요."
                 )
             time.sleep(0.1)
-        self.locks.append(using)
+        self.checkout.locks.append(using)
         try:
             yield
         finally:
-            self.locks.remove(using)
+            self.checkout.locks.remove(using)
             os.close(using)
 
     def _replace(
@@ -341,8 +323,7 @@ class _Work:
         place: Path,
         binaries: Path,
         server: dict[str, Any] | None,
-        *,
-        has_new_postgres: bool,
+        fresh_postgres: Path | None,
     ) -> None:
         layout = self.layout
         if layout.kept.exists():
@@ -350,16 +331,20 @@ class _Work:
             self._restore(binaries)
         try:
             if (layout.data / "PG_VERSION").exists():
+                stop_leftover(layout, binaries)
                 if not dbsetup.is_applied(layout, place / "migrations"):
                     self._keep_copy(binaries)
                 self._try_out(place, server["arguments"] if server is not None else ["start"])
-            _ignore_signals()
-            self._swap(place, has_new_postgres=has_new_postgres)
+            self.can_stop_at_once = False
+            self.checkout.swap(self.old, self.new, fresh_postgres)
+        except NotUndone:
+            # 데이터도 그대로 둔다. 다음에 켤 때 프로그램을 먼저 되돌리고 데이터를 되돌린다.
+            self.is_broken = True
+            raise
         except BaseException:
-            _ignore_signals()
             try:
                 self._restore(binaries)
-            except SetupError as error:
+            except (SetupError, OSError) as error:
                 self.is_broken = True
                 _tell(str(error))
             raise
@@ -382,27 +367,30 @@ class _Work:
                 capture_output=True,
                 text=True,
                 start_new_session=True,
-                pass_fds=self.locks,
+                pass_fds=self.checkout.locks,
                 check=False,
                 **account_options(layout.db_account),
             )
             if answer.returncode != 0:
                 raise SetupError(f"{failure}\n{answer.stderr.strip()[-2000:]}")
 
-        as_db("rm", "-rf", copy)
-        try:
-            # 파일 시스템이 할 수 있으면 공간을 더 쓰지 않고 바로 복사한다.
-            options = ("-Rpc",) if sys.platform == "darwin" else ("-a", "--reflink=always")
-            as_db("cp", *options, str(layout.data), copy)
-        except SetupError:
+        with dbsetup.alone(layout):
+            # 도는 데이터베이스의 폴더를 복사하면 쓸 수 없는 것이 될 수 있다.
+            wait_until_off(layout.data)
             as_db("rm", "-rf", copy)
-            self._check_room()
-            _tell("데이터를 복사해 두고 있습니다. 데이터가 많으면 몇 분 걸릴 수 있습니다.")
-            as_db("cp", "-Rp", str(layout.data), copy)
-        # 갑자기 꺼져도 온전하게, 디스크에 다 적힌 것을 본 뒤에 이름을 바꾼다.
-        as_db(str(binaries / "initdb"), "--sync-only", "-D", copy)
-        layout.unfinished_copy.rename(layout.kept)
-        sync_folder(layout.private)
+            try:
+                # 파일 시스템이 할 수 있으면 공간을 더 쓰지 않고 바로 복사한다.
+                options = ("-Rpc",) if sys.platform == "darwin" else ("-a", "--reflink=always")
+                as_db("cp", *options, str(layout.data), copy)
+            except SetupError:
+                as_db("rm", "-rf", copy)
+                self._check_room()
+                _tell("데이터를 복사해 두고 있습니다. 데이터가 많으면 몇 분 걸릴 수 있습니다.")
+                as_db("cp", "-Rp", str(layout.data), copy)
+            # 갑자기 꺼져도 온전하게, 디스크에 다 적힌 것을 본 뒤에 이름을 바꾼다.
+            as_db(str(binaries / "initdb"), "--sync-only", "-D", copy)
+            layout.unfinished_copy.rename(layout.kept)
+            sync_folder(layout.private)
 
     def _check_room(self) -> None:
         needed = _SPARE_BYTES + sum(
@@ -431,6 +419,7 @@ class _Work:
 
     def _restore(self, binaries: Path) -> None:
         """이전 버전으로 데이터 폴더를 맞춘다. 떼어 둔 복사본이 있으면 되돌린다."""
+        self.can_stop_at_once = False
         # 시험이 갑자기 죽었으면 PostgreSQL만 남아 있을 수 있다.
         stop_leftover(self.layout, binaries)
         if (self.layout.data / "PG_VERSION").exists() or self.layout.kept.exists():
@@ -441,13 +430,16 @@ class _Work:
                     f"{self.layout.kept}에 그대로 있습니다. 서버를 실행하면 다시 되돌립니다."
                 )
 
-    # 프로그램
+    # 시험
 
     def _try_out(self, place: Path, arguments: list[str]) -> None:
         """새 버전을 데이터와 함께 켜 본다. 새 버전이 스스로 보고 끝난 값으로 알린다."""
         python = place / ".venv" / "bin" / "python"
         log = place.with_suffix(".log")
-        with log.open("wb") as output:
+        # 이제부터는 신호를 받아도, 시험이 다 끝난 것을 보고 나서 되돌린다.
+        self.can_stop_at_once = False
+        # 오류 글에 데이터의 값이 섞일 수 있어 다른 계정이 읽지 못하게 한다.
+        with open(os.open(log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as output:
             process = subprocess.Popen(
                 [python, "-m", "automaticdb", *arguments, "--home", self.layout.home, "--trial"],
                 cwd="/",
@@ -456,79 +448,20 @@ class _Work:
                 stdout=output,
                 stderr=output,
                 start_new_session=True,
-                pass_fds=self.locks,
+                pass_fds=self.checkout.locks,
             )
-        try:
-            ended = process.wait()
-        except BaseException:
-            process.terminate()
-            process.wait()
-            raise
+        is_told = False
+        while (ended := process.poll()) is None:
+            if self.is_asked_to_stop and not is_told:
+                _tell("중단하고 있습니다.")
+                process.terminate()
+                is_told = True
+            time.sleep(0.1)
+        if self.is_asked_to_stop:
+            raise KeyboardInterrupt
         if ended != 0:
             said = log.read_text(encoding="utf-8", errors="replace").strip()
             raise SetupError(f"새 버전이 이 PC에서 실행되지 않았습니다.\n{said[-4000:]}")
-
-    def _swap(self, place: Path, *, has_new_postgres: bool) -> None:
-        """폴더의 프로그램을 새 버전으로 바꾼다. 하나라도 안 되면 모두 되돌린다."""
-        undo: list[Callable[[], object]] = []
-        environment = Path(sys.prefix)
-        try:
-            if has_new_postgres:
-                mine, fresh = PACKAGE / "_postgres", place / "src" / "automaticdb" / "_postgres"
-                old = place / "old_postgres"
-                mine.rename(old)
-                undo.append(lambda: old.rename(mine))
-                fresh.rename(mine)
-                undo.append(lambda: mine.rename(fresh))
-            undo.append(lambda: self._install(self.root, environment))
-            undo.append(lambda: self._git("reset", "--quiet", "--keep", self.old))
-            self._git(
-                *("merge", "--quiet", "--ff-only", self.new),
-                failure="받은 파일로 바꾸지 못했습니다.",
-            )
-            self._install(self.root, environment)
-            self._run(
-                *(sys.executable, "-m", "automaticdb", "--version"),
-                cwd=self.root,
-                failure="바꾼 프로그램이 실행되지 않습니다.",
-            )
-        except (SetupError, OSError) as error:
-            try:
-                for step in reversed(undo):
-                    step()
-            except (SetupError, OSError) as again:
-                self.is_broken = True
-                raise SetupError(
-                    f"{error}\n이전 버전으로 되돌리지도 못했습니다: {again}\n"
-                    f"{self.root}에서 `git reset --keep {self.old}`와 `uv sync --frozen`을 "
-                    "실행하세요."
-                ) from again
-            raise
-
-
-def _plain_environment() -> dict[str, str]:
-    """깃과 uv에 줄 환경 변수. 다른 폴더를 가리키는 것과, 답을 기다리게 하는 것을 뺀다."""
-    away = {"VIRTUAL_ENV", "UV_PROJECT_ENVIRONMENT", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"}
-    kept = {name: value for name, value in os.environ.items() if name not in away}
-    return {**kept, "GIT_TERMINAL_PROMPT": "0"}
-
-
-def _find_uv() -> str:
-    # `uv run`으로 켰으면 그 uv의 자리가 `UV`에 적혀 있다.
-    found = os.environ.get("UV") or shutil.which("uv")
-    for place in (
-        "~/.local/bin/uv",
-        "~/.cargo/bin/uv",
-        "/opt/homebrew/bin/uv",
-        "/usr/local/bin/uv",
-    ):
-        if found:
-            break
-        path = Path(place).expanduser()
-        found = str(path) if path.is_file() else None
-    if not found:
-        raise SetupError("uv를 찾지 못했습니다. 환경 변수 `UV`에 uv의 경로를 지정하세요.")
-    return found
 
 
 def _use_settings_of(server: dict[str, Any]) -> None:
@@ -541,12 +474,6 @@ def _use_settings_of(server: dict[str, Any]) -> None:
 def _differs(one: Path, other: Path, name: str) -> bool:
     files = (one / name, other / name)
     return files[1].is_file() and files[0].read_bytes() != files[1].read_bytes()
-
-
-def _shorten(lines: list[str]) -> list[str]:
-    rest = len(lines) - _MOST_TITLES
-    shown = [f"- {line}" for line in lines[:_MOST_TITLES]]
-    return [*shown, f"- 외 {rest}개"] if rest > 0 else shown
 
 
 def _gigabytes(size: int) -> str:
