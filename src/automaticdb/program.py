@@ -20,7 +20,7 @@ from pathlib import Path
 from automaticdb.errors import SetupError
 
 #: 지금 도는 코드가 든 폴더.
-PACKAGE = Path(__file__).parent
+PACKAGE = Path(__file__).resolve().parent
 _ROOT = PACKAGE.parents[1]
 OWN = _ROOT / ".git" / "automaticdb"
 #: 업데이트가 처음부터 끝까지 혼자 잠근다. 멈춰 둔 서버는 이것이 풀리면 다시 켜진다.

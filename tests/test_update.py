@@ -135,7 +135,8 @@ class Program:
 def program(monkeypatch: pytest.MonkeyPatch) -> Iterator[Program]:
     # 받은 폴더에는 PostgreSQL이 없다. 시험하는 쪽의 것을 함께 쓴다.
     monkeypatch.setenv("AUTOMATICDB_PG_BIN", str(find_binaries()))
-    base = Path(tempfile.mkdtemp(prefix="adbu", dir="/tmp"))
+    # macOS의 `/tmp`는 다른 곳을 가리킨다. 프로그램이 알리는 것과 같은 경로를 쓴다.
+    base = Path(tempfile.mkdtemp(prefix="adbu", dir="/tmp")).resolve()
     base.chmod(0o755)
     one = Program(base)
     yield one
@@ -384,11 +385,15 @@ def test_a_replacement_cut_off_is_undone_at_the_next_start(
     flag, uv = program.base / "flag", program.base / "uv"
     uv.write_text(
         "#!/bin/sh\n"
-        f'if [ "$UV_PROJECT_ENVIRONMENT" = "{environment}" ] && rm "{flag}" 2>/dev/null; then\n'
+        'case "$UV_PROJECT_ENVIRONMENT" in\n'
+        # 새 버전을 풀어 둔 자리에 설치하는 때다.
+        '"" | */.git/*) ;;\n'
+        f'*) if rm "{flag}" 2>/dev/null; then\n'
         f'  rm -rf "{environment}"/lib/python*/site-packages/psycopg*\n'
         "  kill -9 $PPID\n"
         "  exit 1\n"
-        "fi\n"
+        "fi ;;\n"
+        "esac\n"
         f'exec "{UV}" "$@"\n'
     )
     uv.chmod(0o755)
