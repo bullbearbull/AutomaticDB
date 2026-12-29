@@ -54,6 +54,24 @@ class Layout:
         return self.private / "data"
 
     @property
+    def kept(self) -> Path:
+        """새 버전을 시험하기 전에 떼어 둔 `data`의 복사본. 있으면 이쪽이 진짜다.
+
+        이전 버전의 `update`가 만들고 새 버전도 켤 때 찾으므로, 이름을 바꾸지 않는다.
+        """
+        return self.private / "data.before"
+
+    @property
+    def unfinished_copy(self) -> Path:
+        """복사하는 중인 것. 다 되면 `kept`로 옮긴다."""
+        return self.private / "data.copy"
+
+    @property
+    def dropped(self) -> Path:
+        """지우는 중인 것."""
+        return self.private / "data.drop"
+
+    @property
     def admin_socket(self) -> Path:
         """설치와 판 올리기 때만 쓰는 소켓의 폴더."""
         return self.private / "admin"

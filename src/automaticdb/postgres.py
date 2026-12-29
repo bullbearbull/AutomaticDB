@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import time
 from pathlib import Path
 
 from automaticdb.errors import SetupError
@@ -26,6 +27,8 @@ LOADER_ROLE = "loader"
 
 #: 웹 워커 하나가 DB 계정마다 여는 접속의 한도.
 WEB_POOL_SIZE = 5
+
+_OFF_LIMIT_S = 60.0
 
 _BUNDLED = Path(__file__).parent / "_postgres" / "bin"
 _SYSTEM = (Path(f"/usr/lib/postgresql/{MAJOR}/bin"), Path(f"/usr/pgsql-{MAJOR}/bin"))
@@ -147,6 +150,42 @@ def write_access_rules(layout: Layout) -> None:
             f"automaticdb_admin {_quote(layout.db_account)} {ADMIN_ROLE}",
         ],
     )
+
+
+def find_running(data: Path) -> int | None:
+    """이 데이터 폴더를 쓰고 있는 PostgreSQL의 프로세스 번호.
+
+    갑자기 꺼지면 파일에 적힌 번호를 다른 프로그램이 쓰고 있을 수 있으므로, 켠 명령도 본다.
+    """
+    try:
+        first = (data / "postmaster.pid").read_text(encoding="utf-8").splitlines()[0]
+        # 단독 모드는 음수로 적는다.
+        pid = abs(int(first))
+    except (FileNotFoundError, IndexError, ValueError):
+        return None
+    return pid if str(data) in _command_of(pid) else None
+
+
+def _command_of(pid: int) -> str:
+    """그 프로세스를 켠 명령. 없는 프로세스이면 빈 글."""
+    if Path("/proc/self").exists():
+        try:
+            words = Path(f"/proc/{pid}/cmdline").read_bytes()
+        except (FileNotFoundError, ProcessLookupError):
+            return ""
+        return os.fsdecode(words.replace(b"\0", b" "))
+    return subprocess.run(
+        ["ps", "-ww", "-o", "args=", "-p", str(pid)], capture_output=True, text=True, check=False
+    ).stdout
+
+
+def wait_until_off(data: Path) -> None:
+    """이 데이터 폴더를 쓰는 PostgreSQL이 없어질 때까지 기다린다."""
+    deadline = time.monotonic() + _OFF_LIMIT_S
+    while (pid := find_running(data)) is not None:
+        if time.monotonic() > deadline:
+            raise SetupError(f"앞서 켠 PostgreSQL이 꺼지지 않습니다. 프로세스 번호: {pid}")
+        time.sleep(0.1)
 
 
 def _quote(account: str) -> str:

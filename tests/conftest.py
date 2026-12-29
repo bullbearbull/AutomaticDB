@@ -52,8 +52,10 @@ def wait_for(condition: Callable[[], bool], what: str, limit_s: float = START_LI
 class Server:
     """시험용으로 켠 프로그램 하나."""
 
-    def __init__(self, home: Path) -> None:
+    def __init__(self, home: Path, python: str = sys.executable) -> None:
         self.home = home
+        #: 프로그램을 설치한 환경의 파이썬.
+        self.python = python
         self.output = home.parent / f"{home.name}.log"
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
@@ -68,7 +70,7 @@ class Server:
 
     def command(self, *words: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            [sys.executable, "-m", "automaticdb", *words, "--home", str(self.home)],
+            [self.python, "-m", "automaticdb", *words, "--home", str(self.home)],
             capture_output=True,
             text=True,
             timeout=90,
@@ -80,7 +82,7 @@ class Server:
         with self.output.open("ab") as output:
             place = ["--home", str(self.home), "--port", str(self.port), *words]
             self.process = subprocess.Popen(
-                [sys.executable, "-m", "automaticdb", "start", *place],
+                [self.python, "-m", "automaticdb", "start", *place],
                 stdout=screen or output,
                 stderr=screen or output,
             )
