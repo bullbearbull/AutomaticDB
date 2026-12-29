@@ -25,17 +25,33 @@ from automaticdb.layout import Layout
 from automaticdb.postgres import (
     child_environment,
     find_binaries,
+    find_running,
     is_ready,
     server_command,
+    wait_until_off,
     web_connections,
 )
-from automaticdb.process import open_local, say
+from automaticdb.process import ask_health, open_local, say
+from automaticdb.program import (
+    PACKAGE,
+    find_commit,
+    in_use,
+    is_being_replaced,
+    is_updating,
+    run_again,
+)
 
 _READY_LIMIT_S = 60.0
 _STOP_LIMIT_S = 20.0
 #: 이만큼 살아 있었으면 다음에 죽어도 바로 다시 켠다.
 _STEADY_S = 60.0
 _LONGEST_WAIT_S = 30.0
+#: 시험으로 켠 것이 답한 뒤에도 이만큼은 살아 있어야 한다.
+_TRIAL_STEADY_S = 3.0
+#: 다시 켤 준비를 하고 멈추라는 신호. 앞선 버전의 `update`도 보내므로 바꾸지 않는다.
+PAUSE = signal.SIGUSR1
+#: 이 프로그램의 설정으로 쓰는 환경 변수.
+SETTING_PREFIX = "AUTOMATICDB_"
 #: AI에 물려주는 설정. 모델을 내려받을 때 회사 프록시를 거쳐야 할 수 있다.
 _FOR_AI = (
     "AUTOMATICDB_AI_MEMORY",
@@ -48,7 +64,7 @@ _FOR_AI = (
 )
 
 
-def _run_as(account: str) -> dict[str, Any]:
+def account_options(account: str) -> dict[str, Any]:
     """그 운영체제 계정으로 자식을 켜는 인자. 보통 사용자는 자기 계정으로만 켤 수 있다."""
     if os.geteuid() != 0:
         return {}
@@ -67,7 +83,7 @@ def run_as(account: str, command: list[str], *, text_in: str = "") -> int:
             check=False,
             # 도중에 Ctrl+C를 눌러도 하던 일은 마친다. 반쯤 바꾼 채로 남지 않는다.
             start_new_session=True,
-            **_run_as(account),
+            **account_options(account),
         ).returncode
     except PermissionError as error:
         raise SetupError(_unreadable(account)) from error
@@ -104,7 +120,7 @@ class _Child:
                 stdin=subprocess.PIPE,
                 # Ctrl+C가 자식에게 바로 가지 않게 한다. 끄는 차례를 이쪽이 정한다.
                 start_new_session=True,
-                **_run_as(self.account),
+                **account_options(self.account),
             )
         except PermissionError as error:
             raise SetupError(_unreadable(self.account)) from error
@@ -182,23 +198,49 @@ def _make_folder(folder: Path, account: str, group: str, mode: int) -> None:
     folder.chmod(mode)
 
 
+def _arrangement(port: int) -> dict[str, Any]:
+    """다른 명령이 알아야 하는 것. 업데이트는 적힌 대로 새 버전을 켜 보고, 이쪽을 다시 켜게 한다."""
+    return {
+        "pid": os.getpid(),
+        "port": port,
+        "program": str(PACKAGE),
+        # 켠 뒤에 폴더의 프로그램만 바뀌었는지 안다.
+        "commit": find_commit(),
+        "arguments": sys.argv[1:],
+        "environment": {
+            name: value
+            for name, value in os.environ.items()
+            if name.startswith(SETTING_PREFIX) or name == "TZ"
+        },
+    }
+
+
 @contextlib.contextmanager
-def _only_one(layout: Layout, port: int) -> Iterator[None]:
-    """같은 폴더에서 둘이 돌지 못하게 한다. 누가 도는지도 적어 둔다."""
+def only_one(
+    layout: Layout,
+    record: dict[str, Any],
+    *,
+    limit_s: float = 1.0,
+    failure: str = "이 폴더에서 이미 실행 중입니다. `automaticdb status`로 확인하세요.",
+) -> Iterator[int]:
+    """같은 폴더에서 둘이 돌지 못하게 한다. 누가 도는지도 적어 둔다.
+
+    잠근 파일의 번호를 준다. 자식에게 물려주면 이쪽이 갑자기 죽어도 자식이 끝날 때까지 잠겨 있다.
+    """
     with layout.lock.open("a+", encoding="utf-8") as file:
         os.fchmod(file.fileno(), 0o600)
         # `status`가 잠깐 잡고 있을 수 있어 조금 기다려 본다.
-        deadline = time.monotonic() + 1
+        deadline = time.monotonic() + limit_s
         while not _try_lock(file):
             if time.monotonic() < deadline:
                 time.sleep(0.1)
                 continue
-            raise SetupError("이 폴더에서 이미 실행 중입니다. `automaticdb status`로 확인하세요.")
+            raise SetupError(failure)
         file.truncate(0)
-        json.dump({"pid": os.getpid(), "port": port}, file)
+        json.dump(record, file)
         file.flush()
         try:
-            yield
+            yield file.fileno()
         finally:
             file.truncate(0)
 
@@ -211,13 +253,13 @@ def _try_lock(file: IO[str]) -> bool:
     return True
 
 
-def running(layout: Layout) -> dict[str, int] | None:
-    """지금 도는 것의 프로세스 번호와 포트. 돌고 있지 않으면 None."""
+def running(layout: Layout) -> dict[str, Any] | None:
+    """지금 도는 것의 프로세스 번호와 포트와 켠 방법. 돌고 있지 않으면 None."""
     try:
         with layout.lock.open("r", encoding="utf-8") as file:
             if _try_lock(file):
                 return None
-            record: dict[str, int] = json.load(file)
+            record: dict[str, Any] = json.load(file)
             return record
     except (FileNotFoundError, ValueError):
         return None
@@ -230,26 +272,28 @@ def _check_port(port: int) -> None:
         one.close()
 
 
-def _stop_leftover(layout: Layout, binaries: Path) -> None:
-    """지난번에 이쪽만 갑자기 죽어 홀로 남은 PostgreSQL을 끈다.
+def _free_port() -> int:
+    """아무도 쓰지 않는 포트. 시험으로 켠 것은 밖에서 찾아오지 못해야 한다."""
+    for _ in range(20):
+        with socket.create_server(("127.0.0.1", 0)) as probe:
+            port: int = probe.getsockname()[1]
+        with contextlib.suppress(SetupError):
+            _check_port(port)
+            return port
+    raise SetupError("시험에 쓸 포트를 찾지 못했습니다.")
 
-    소켓이 답할 때만 끈다. PC가 갑자기 꺼졌다 켜지면 파일에 적힌 번호를 다른 프로그램이 쓰고
-    있을 수 있는데, `pg_ctl`은 그것을 가리지 않고 신호를 보낸다.
-    """
-    if _answers(layout.socket) or _answers(layout.admin_socket):
+
+def stop_leftover(layout: Layout, binaries: Path) -> None:
+    """지난번에 이쪽만 갑자기 죽어 홀로 남은 PostgreSQL을 끈다."""
+    deadline = time.monotonic() + _STOP_LIMIT_S
+    # `dbsetup`이 함께 남아 있으면, 끈 뒤에도 하던 일을 마치느라 몇 번 더 켠다.
+    while find_running(layout.data) is not None and time.monotonic() < deadline:
         run_as(
             layout.db_account,
             [str(binaries / "pg_ctl"), "stop", "-s", "-m", "fast", "-D", str(layout.data)],
         )
-
-
-def _answers(folder: Path) -> bool:
-    with socket.socket(socket.AF_UNIX) as probe:
-        try:
-            probe.connect(str(folder / ".s.PGSQL.5432"))
-        except OSError:
-            return False
-    return True
+        time.sleep(0.1)
+    wait_until_off(layout.data)
 
 
 @dataclass
@@ -257,31 +301,79 @@ class _Stop:
     """끄라는 신호를 받았는가."""
 
     asked: bool = False
+    #: 껐다가 다시 켜야 한다. 업데이트가 부탁했거나, 업데이트하는 중에 켰다.
+    again: bool = False
 
     def listen(self) -> None:
         for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
             signal.signal(number, self._on_signal)
+        signal.signal(PAUSE, self._on_pause)
+
+    @property
+    def is_over(self) -> bool:
+        return self.asked or self.again
 
     def _on_signal(self, _number: int, _frame: FrameType | None) -> None:
         self.asked = True
 
+    def _on_pause(self, _number: int, _frame: FrameType | None) -> None:
+        self.again = True
 
-def serve(layout: Layout, port: int, workers: int, timezone: str) -> None:
-    """끄라는 신호가 올 때까지 돈다."""
-    binaries = find_binaries()
-    _make_folders(layout)
+
+def serve(layout: Layout, port: int, workers: int, timezone: str, *, trial: bool = False) -> None:
+    """끄라는 신호가 올 때까지 돈다.
+
+    `trial`이면 업데이트가 새 버전을 시험하는 것이다. 다른 포트로 켜서 답하는지 보고 바로 끈다.
+    켜지지 않으면 SetupError가 난다.
+    """
     stop = _Stop()
     stop.listen()
-    with _only_one(layout, port):
+    with in_use() as is_free:
+        if is_free:
+            _serve(layout, _free_port() if trial else port, workers, timezone, stop, trial=trial)
+        else:
+            stop.again = True
+    if not stop.again:
+        return
+    if is_updating():
+        say("업데이트가 끝나면 다시 시작합니다.")
+    while (is_updating() or is_being_replaced()) and not stop.asked:
+        time.sleep(0.2)
+    if not stop.asked:
+        run_again()
+
+
+def _serve(
+    layout: Layout, port: int, workers: int, timezone: str, stop: _Stop, *, trial: bool
+) -> None:
+    binaries = find_binaries()
+    _make_folders(layout)
+    if trial:
+        _check_lent(layout)
+    with contextlib.nullcontext() if trial else only_one(layout, _arrangement(port)):
         _check_port(port)
-        _stop_leftover(layout, binaries)
-        if run_as(layout.db_account, dbsetup.command(layout, binaries)) != 0:
+        stop_leftover(layout, binaries)
+        if run_as(layout.db_account, dbsetup.command(layout, binaries, trial=trial)) != 0:
             raise SetupError("데이터베이스를 준비하지 못했습니다. 위의 기록을 확인하세요.")
-        _look_after_all(layout, binaries, port, workers, timezone, stop)
+        _look_after_all(layout, binaries, port, workers, timezone, stop, trial=trial)
+
+
+def _check_lent(layout: Layout) -> None:
+    """시험은 업데이트가 잠가 둔 폴더에서 한다. 켠 쪽이 잠그고 자기 번호를 적어 두었는지 본다."""
+    holder = running(layout)
+    if holder is None or holder["pid"] != os.getppid():
+        raise SetupError("--trial은 업데이트할 때만 사용합니다.")
 
 
 def _look_after_all(
-    layout: Layout, binaries: Path, port: int, workers: int, timezone: str, stop: _Stop
+    layout: Layout,
+    binaries: Path,
+    port: int,
+    workers: int,
+    timezone: str,
+    stop: _Stop,
+    *,
+    trial: bool,
 ) -> None:
     database = _Child(
         name="PostgreSQL",
@@ -333,23 +425,46 @@ def _look_after_all(
     try:
         server = database.start()
         deadline = time.monotonic() + _READY_LIMIT_S
-        while not stop.asked and not is_ready(layout, server):
+        while not stop.is_over and not is_ready(layout, server):
             if server.poll() is not None or time.monotonic() > deadline:
                 raise SetupError(f"PostgreSQL이 켜지지 않았습니다. 기록: {layout.log}")
             time.sleep(0.1)
-        if not stop.asked:
+        if not stop.is_over:
             # 웹은 켜지자마자 AI에게 묻는다. 끌 때는 웹이 먼저 꺼져야, 묻던 것을 돌려놓는다.
             for child in reversed(others):
                 child.start()
+        if trial:
+            _try_out([database, *others], port, stop)
+            return
+        if not stop.is_over:
             _announce(layout, port)
-        while not stop.asked:
+        while not stop.is_over:
             for child in (database, *others):
                 child.look_after()
             time.sleep(0.2)
     finally:
-        say("종료하고 있습니다.")
+        if not trial:
+            say("업데이트를 위해 잠시 멈춥니다." if stop.again else "종료하고 있습니다.")
         for child in (*others, database):
             child.stop()
+
+
+def _try_out(children: list[_Child], port: int, stop: _Stop) -> None:
+    """시험으로 켠 것이 모두 살아서 답하는지 본다."""
+    deadline = time.monotonic() + _READY_LIMIT_S
+    answered_at: float | None = None
+    while answered_at is None or time.monotonic() - answered_at < _TRIAL_STEADY_S:
+        if stop.is_over:
+            raise SetupError("새 버전의 시험을 그만두었습니다.")
+        for child in children:
+            if child.process is None or child.process.poll() is not None:
+                raise SetupError(f"{child.name}이(가) 켜지자마자 멈췄습니다.")
+        if answered_at is None:
+            if ask_health(port) is not None:
+                answered_at = time.monotonic()
+            elif time.monotonic() > deadline:
+                raise SetupError("웹이 제때 응답하지 않았습니다.")
+        time.sleep(0.2)
 
 
 def _announce(layout: Layout, port: int) -> None:

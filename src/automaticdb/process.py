@@ -4,11 +4,16 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import json
 import os
 import signal
 import socket
 import sys
 import threading
+import urllib.request
+from http.client import HTTPException
+from pathlib import Path
+from typing import Any
 
 from automaticdb.errors import SetupError
 
@@ -20,6 +25,27 @@ def say(text: str) -> None:
     # 쓰지 못한 글이 버퍼에 남으면 끝날 때 다시 틀리므로 바로 쓴다.
     with contextlib.suppress(OSError):
         os.write(sys.stderr.fileno(), f"[automaticdb] {text}\n".encode())
+
+
+def ask_health(port: int) -> dict[str, Any] | None:
+    """실행 중인 웹이 스스로 알리는 상태. 답하지 않으면 None."""
+    # 시스템에 정해 둔 프록시를 거치지 않고 바로 묻는다.
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(f"http://localhost:{port}/v1/health", timeout=10) as answer:
+            health: dict[str, Any] = json.load(answer)
+            return health
+    except (OSError, HTTPException, ValueError):
+        return None
+
+
+def sync_folder(folder: Path) -> None:
+    """폴더 안에서 이름을 바꾼 것이 갑자기 꺼져도 남게 한다."""
+    place = os.open(folder, os.O_RDONLY)
+    try:
+        os.fsync(place)
+    finally:
+        os.close(place)
 
 
 def open_local(port: int) -> list[socket.socket]:

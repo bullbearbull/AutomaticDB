@@ -36,6 +36,22 @@ uv run automaticdb setup-code
 
 종료하려면 실행한 터미널에서 Ctrl+C를 누르거나 `uv run automaticdb stop`을 실행하세요.
 
+## 업데이트
+
+`AutomaticDB` 폴더에서 다음 명령어를 실행합니다.
+
+```sh
+uv run automaticdb update
+```
+
+새 버전을 받아 이 PC에서 실행되는지 확인한 뒤 프로그램을 바꿉니다. 실행 중이던 서버는 잠시 멈췄다가 같은 설정으로 다시 시작됩니다. 터미널에서 실행했든 launchd나 systemd로 실행했든 같습니다.
+
+- **실패하면 이전 버전으로 돌아갑니다.** 새 버전이 데이터베이스의 구조를 바꾸면 먼저 데이터를 복사해 두고, 새 버전이 실행되지 않으면 그 복사본으로 되돌립니다. 확인하는 동안에는 데이터를 받지 않으므로 잃어버리는 데이터가 없습니다. 도중에 PC가 꺼져도 다음에 실행할 때 프로그램과 데이터를 함께 되돌립니다.
+- **직접 수정한 파일은 덮어쓰지 않습니다.** 폴더에 수정한 파일이나 직접 만든 커밋이 있거나, 새 버전에 있는 파일과 이름이 같은 파일이 있으면 업데이트하지 않고 알려 줍니다.
+- **복사본을 둘 공간이 필요할 수 있습니다.** APFS처럼 복사본이 공간을 더 차지하지 않는 파일 시스템이 아니면, 데이터 크기만큼 빈 공간이 있어야 합니다. 부족하면 업데이트하지 않습니다. 복사본은 업데이트가 끝나면 삭제합니다.
+- macOS에서 내려받은 PostgreSQL이 새 버전에 필요한 것과 다르면 함께 새로 받습니다. AI 추천의 실행 파일을 다시 만들어야 하면 업데이트한 뒤에 알려 줍니다.
+- `--home`으로 데이터 폴더를 지정해 실행했다면 `update`에도 똑같이 붙이세요.
+
 ## 명령어
 
 | 명령어 | 설명 |
@@ -43,6 +59,7 @@ uv run automaticdb setup-code
 | `automaticdb start` | PostgreSQL과 미들웨어를 실행합니다. 옵션: `--port`(기본값 8710), `--workers`(기본값 2), `--timezone`(응답에 표시할 시간대. 기본값은 이 PC의 시간대) |
 | `automaticdb stop` | 종료합니다 |
 | `automaticdb status` | 실행 상태와 주소를 표시합니다 |
+| `automaticdb update` | [새 버전으로 업데이트합니다](#업데이트) |
 | `automaticdb sample` | 가상의 예시 데이터를 추가합니다 |
 | `automaticdb setup-code` | 첫 관리자를 등록할 때 사용하는 설정 코드를 만듭니다. 15분 동안 한 번만 사용할 수 있습니다 |
 | `automaticdb setup-code --recover` | 패스키를 모두 잃어버린 관리자의 계정을 복구하는 코드를 만듭니다. 복구하면 기존 패스키, 로그인, 토큰은 모두 해제됩니다. 동기화되는 패스키를 차단해 두었는데 그런 패스키밖에 없으면 `--allow-synced`를 붙이세요. 차단 설정도 함께 해제됩니다 |
@@ -62,6 +79,8 @@ sudo automaticdb setup-accounts
 sudo automaticdb start
 sudo automaticdb setup-code   # 다른 터미널에서
 ```
+
+업데이트는 `sudo automaticdb update`로 합니다. 새 버전에 필요한 계정이 더 있으면 함께 만듭니다. `git clone`으로 받은 폴더에서 실행해야 하고, 그 폴더의 소유자가 관리자(root)여야 합니다.
 
 AI 추천이 없던 버전에서 계정을 만들었다면 `sudo automaticdb setup-accounts`를 한 번 더 실행하세요. AI용 계정만 추가됩니다.
 
