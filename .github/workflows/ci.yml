@@ -103,4 +103,5 @@ jobs:
           sudo install -d -o "$USER" /opt/automaticdb
           uv sync --frozen --no-editable
           sudo /opt/automaticdb/venv/bin/automaticdb setup-accounts
-          sudo AUTOMATICDB_TEST_DEDICATED=1 /opt/automaticdb/venv/bin/python -m pytest
+          sudo UV="$(command -v uv)" AUTOMATICDB_TEST_DEDICATED=1 \
+            /opt/automaticdb/venv/bin/python -m pytest

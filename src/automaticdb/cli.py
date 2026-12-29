@@ -4,15 +4,12 @@ from __future__ import annotations
 
 import argparse
 import getpass
-import json
 import os
 import shutil
 import signal
 import subprocess
 import sys
 import time
-import urllib.error
-import urllib.request
 import zoneinfo
 from pathlib import Path
 
@@ -38,6 +35,7 @@ def main(arguments: list[str] | None = None) -> int:
             "change-devices": _change_devices,
             "number-key": _number_key,
             "setup-accounts": _setup_accounts,
+            "update": _update,
         }[options.command]
         return handler(options)
     except SetupError as error:
@@ -63,6 +61,8 @@ def _parser() -> argparse.ArgumentParser:
         "--timezone",
         help="시간대(예: Asia/Seoul). 생략하면 이 PC의 시간대를 사용",
     )
+    # 업데이트가 새 버전을 시험할 때 붙인다. 앞선 버전도 붙이므로 바꾸지 않는다.
+    start.add_argument("--trial", action="store_true", help=argparse.SUPPRESS)
     commands.add_parser("stop", parents=[home], help="종료")
     commands.add_parser("status", parents=[home], help="실행 상태 확인")
     commands.add_parser("sample", parents=[home], help="예시 데이터 넣기")
@@ -88,6 +88,9 @@ def _parser() -> argparse.ArgumentParser:
     )
     key.add_argument("--restore", action="store_true", help="보관해 둔 암호화 키 복구")
     commands.add_parser(
+        "update", parents=[home], help="새 버전을 받아 설치하고, 실행 중이면 다시 시작"
+    )
+    commands.add_parser(
         "setup-accounts", help="전용 운영체제 계정 만들기(리눅스, 관리자 권한 필요)"
     )
     return parser
@@ -95,6 +98,7 @@ def _parser() -> argparse.ArgumentParser:
 
 def _start(options: argparse.Namespace) -> int:
     from automaticdb.layout import find_layout
+    from automaticdb.process import stop_when_abandoned
     from automaticdb.supervisor import serve
 
     if not 1 <= options.port <= 65535 or not 1 <= options.workers <= 32:
@@ -108,7 +112,10 @@ def _start(options: argparse.Namespace) -> int:
         timezone = "UTC"
     elif not _is_timezone(timezone):
         raise SetupError(f"모르는 시간대입니다: {timezone}\nAsia/Seoul처럼 적으세요.")
-    serve(find_layout(options.home), options.port, options.workers, timezone)
+    if options.trial:
+        # 업데이트가 갑자기 죽으면 시험도 그만둔다.
+        stop_when_abandoned()
+    serve(find_layout(options.home), options.port, options.workers, timezone, trial=options.trial)
     return 0
 
 
@@ -128,8 +135,10 @@ def _is_timezone(name: str) -> bool:
 
 def _stop(options: argparse.Namespace) -> int:
     from automaticdb.layout import find_layout
+    from automaticdb.program import refuse_while_replaced
     from automaticdb.supervisor import running
 
+    refuse_while_replaced()
     layout = find_layout(options.home)
     record = running(layout)
     if record is None:
@@ -149,24 +158,23 @@ def _stop(options: argparse.Namespace) -> int:
 
 def _status(options: argparse.Namespace) -> int:
     from automaticdb.layout import find_layout
+    from automaticdb.process import ask_health
+    from automaticdb.program import refuse_while_replaced
     from automaticdb.supervisor import running
 
+    refuse_while_replaced()
     layout = find_layout(options.home)
     record = running(layout)
     if record is None:
         print(f"실행 중이 아닙니다. 폴더: {layout.home}")
         return 1
     address = f"http://localhost:{record['port']}"
-    # 시스템에 정해 둔 프록시를 거치지 않고 바로 묻는다.
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    try:
-        with opener.open(f"{address}/v1/health", timeout=10) as answer:
-            notes = json.load(answer)["notes"]
-    except (urllib.error.URLError, OSError, ValueError):
+    health = ask_health(record["port"])
+    if health is None:
         print(f"실행 중이지만 응답하지 않습니다. 주소: {address}")
         return 1
     print(f"실행 중입니다. 주소: {address}, 폴더: {layout.home}")
-    for item in notes:
+    for item in health["notes"]:
         print(f"- {item['message']}")
     return 0
 
@@ -174,8 +182,10 @@ def _status(options: argparse.Namespace) -> int:
 def _sample(options: argparse.Namespace) -> int:
     from automaticdb import sample
     from automaticdb.layout import find_layout
+    from automaticdb.program import refuse_while_replaced
     from automaticdb.supervisor import run_as
 
+    refuse_while_replaced()
     layout = find_layout(options.home)
     return run_as(layout.keeper_account, sample.command(layout))
 
@@ -183,8 +193,10 @@ def _sample(options: argparse.Namespace) -> int:
 def _setup_code(options: argparse.Namespace) -> int:
     from automaticdb.keeper import setup_code
     from automaticdb.layout import find_layout
+    from automaticdb.program import refuse_while_replaced
     from automaticdb.supervisor import run_as, running
 
+    refuse_while_replaced()
     if options.allow_synced and not options.recover:
         raise SetupError("--allow-synced는 --recover와 함께 사용하세요.")
     layout = find_layout(options.home)
@@ -201,8 +213,10 @@ def _setup_code(options: argparse.Namespace) -> int:
 def _change_devices(options: argparse.Namespace) -> int:
     from automaticdb.keeper import change_devices
     from automaticdb.layout import find_layout
+    from automaticdb.program import refuse_while_replaced
     from automaticdb.supervisor import run_as, running
 
+    refuse_while_replaced()
     layout = find_layout(options.home)
     if running(layout) is None:
         raise SetupError("실행 중이 아닙니다. 먼저 `automaticdb start`로 실행하세요.")
@@ -212,8 +226,10 @@ def _change_devices(options: argparse.Namespace) -> int:
 def _number_key(options: argparse.Namespace) -> int:
     from automaticdb.keeper import number_key
     from automaticdb.layout import find_layout
+    from automaticdb.program import refuse_while_replaced
     from automaticdb.supervisor import run_as, running
 
+    refuse_while_replaced()
     layout = find_layout(options.home)
     if running(layout) is None:
         raise SetupError("실행 중이 아닙니다. 먼저 `automaticdb start`로 실행하세요.")
@@ -226,6 +242,12 @@ def _number_key(options: argparse.Namespace) -> int:
     return run_as(
         layout.keeper_account, number_key.command(layout, restore=options.restore), text_in=text
     )
+
+
+def _update(options: argparse.Namespace) -> int:
+    from automaticdb.update import update
+
+    return update(options.home)
 
 
 def _setup_accounts(_options: argparse.Namespace) -> int:
