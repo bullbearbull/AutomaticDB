@@ -244,7 +244,7 @@ def _refuse_binary(body: bytes) -> None:
 
 def _sep_delimiter(text: str) -> Delimiter | None:
     """첫 줄이 엑셀의 구분 기호 표시면 그 기호를 돌려준다."""
-    first = text.split("\n", 1)[0].rstrip("\r")
+    first = text.split("\n", 1)[0].split("\r", 1)[0]
     if (found := _SEP_LINE.fullmatch(first)) is not None:
         return cast(Delimiter, found.group(1))
     return None

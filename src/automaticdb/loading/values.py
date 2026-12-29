@@ -93,7 +93,7 @@ def tidy(text: str, kind: ColumnType) -> str | None:
     """빈 칸은 빈 값으로 본다. 글자가 아닌 타입은 앞뒤의 빈칸을 뺀다."""
     if kind != "text":
         text = text.strip()
-    return text or None
+    return text if text.strip() else None
 
 
 #: 넘겨받은 값이 모두 들어가는 것 가운데 앞의 것을 고른다.
