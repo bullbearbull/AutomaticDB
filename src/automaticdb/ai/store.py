@@ -59,8 +59,13 @@ class Store:
 
     def use(self) -> None:
         with self._lock:
-            if self.path.exists() or (self._thread is not None and self._thread.is_alive()):
+            if self.path.exists():
                 return
+            if self._thread is not None and self._thread.is_alive():
+                if self.failure is None:
+                    return
+                # 실패를 알린 앞 받기가 아직 끝나는 중이다. 기다려야 다시 누른 것이 버려지지 않는다.
+                self._thread.join()
             self.failure = None
             self._stop.clear()
             self._part.touch(mode=0o600)
