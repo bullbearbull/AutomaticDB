@@ -233,6 +233,17 @@ async def answer_for(
 ) -> dict[str, Any]:
     """적어 둔 조각의 답."""
     answer = _answer(batch, batch["batch_id"], batch["status"], batch["report"])
+    report = batch["report"]
+    if batch["status"] == "waiting" and report.get("stops") == ["numbers_found"]:
+        # 그사이 답한 컬럼은 다시 묻지 않는다. 가운데 답한 것이 있으면 그것만 빼고 알린다.
+        cursor = await conn.execute(
+            f"SELECT {UNANSWERED} FROM load.batch b JOIN load.feed f USING (feed_id)"
+            " WHERE b.batch_id = %s",
+            [batch["batch_id"]],
+        )
+        row = await cursor.fetchone()
+        left = set(row[0] or []) if row else set()
+        answer["columns"] = [name for name in report.get("columns", []) if name in left]
     if batch["status"] == "open":
         cursor = await conn.execute(
             # 다른 토큰으로 보낸 것은 열 수 없으니 받지 않은 것으로 알린다.
@@ -507,6 +518,8 @@ def _fit(feed: _Feed, table: Table | None, told: AnnouncedTable) -> _Fit:
     elif told.mode == "replace" and feed.sent_mode != "replace":
         # 사람이 정한 뒤에 통째로 바꾸는 자료가 되었다. 하던 대로 더하면 같은 행이 겹친다.
         fit.reasons.append("mode_changed")
+    # 새 컬럼이 바뀐 열쇠와 겹치면 양쪽에서 한 번씩 적힌다. 차례는 두고 한 번만 남긴다.
+    fit.columns = list(dict.fromkeys(fit.columns))
     return fit
 
 
@@ -738,7 +751,9 @@ async def _look_over(
 ) -> dict[str, Seen]:
     """사람이 답하지 않은 컬럼을 훑어, 무엇을 권할지와 신분 번호의 모양이 있는지 본다."""
     # 표가 있으면, 답한 컬럼과 넣지 않기로 한 컬럼과 숨긴 컬럼은 묻지 않는다.
-    settled = set(feed.columns) if fit.targets else set()
+    # 새 표이거나 표를 지금 쓸 수 없을 때만 정해 둔 것 없이 모두 본다.
+    blind = bool({"new_table", "table_not_available"} & set(fit.reasons))
+    settled = set(feed.columns) if fit.targets or not blind else set()
     settled -= {target.title for target in fit.targets if target.replacement is None}
     asked = {
         index: column.target_column

@@ -105,6 +105,9 @@ class Llama:
         self._is_abandoned = True
         if process is not None:
             process.kill()
+            # 죽어 가는 서버에 다음 질문이 닿지 않게 끝날 때까지 기다린다.
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                process.wait(10)
 
     def _keep(self) -> None:
         if self._timer is not None:

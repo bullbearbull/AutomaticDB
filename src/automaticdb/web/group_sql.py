@@ -274,7 +274,7 @@ class GroupSql(LoadSql):
             " ORDER BY 1 LIMIT {sample})"
             " SELECT {answers} FROM"
             " (SELECT {old_hash} AS hash, {old} FROM {table} t"
-            " WHERE {old_hash} IN (SELECT hash FROM picked) GROUP BY 1 HAVING count(*) > {few}) o"
+            " WHERE {old_hash} IN (SELECT hash FROM picked) GROUP BY 1) o"
             " JOIN (SELECT {new_hash} AS hash, {new} FROM {staged}"
             " WHERE {mine} AND {new_hash} IN (SELECT hash FROM picked) GROUP BY 1) n USING (hash)"
         ).format(

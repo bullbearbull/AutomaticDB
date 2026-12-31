@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import psycopg
 from psycopg.types.json import Jsonb
 
@@ -15,6 +17,20 @@ _MOST_KEPT = 2000
 _MOST_BYTES = 50 * 1024 * 1024
 #: 토큰 하나가 자리를 다 써서 다른 프로그램이 알리지 못하게 하지 않는다.
 _SHARE = 4
+
+
+def _same_meaning(kept: dict[str, Any]) -> dict[str, Any]:
+    """차례와 빈 칸은 뜻이 아니다. 같은 뜻을 다시 알리면 같은 것으로 둔다."""
+    if "renewed" in kept:
+        kept["renewed"] = sorted(set(kept["renewed"]))
+    columns = kept.get("columns", [])
+    for column in columns:
+        if not column.get("unit"):
+            column.pop("unit", None)
+    kept["columns"] = sorted(columns, key=lambda column: column["name"]) if columns else columns
+    if not kept["columns"]:
+        kept.pop("columns", None)
+    return kept
 
 
 async def keep_description(
@@ -45,7 +61,13 @@ async def keep_description(
                 WHERE d.told <> excluded.told
             """,
             [
-                (told.service, one.dataset, one.target, Jsonb(to_keep(one)), sender.token.token_id)
+                (
+                    told.service,
+                    one.dataset,
+                    one.target,
+                    Jsonb(_same_meaning(to_keep(one))),
+                    sender.token.token_id,
+                )
                 for one in told.datasets
             ],
         )

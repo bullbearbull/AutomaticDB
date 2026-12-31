@@ -136,13 +136,21 @@ async def read_table(conn: psycopg.AsyncConnection, name: str, where: str) -> Ta
                format_type(a.atttypid, a.atttypmod), format_type(a.atttypid, -1), NOT a.attnotnull,
                e.replacement, e.number_system IS NOT NULL, pt.name || '.' || pc.name
         FROM catalog.table_entry t
-        JOIN catalog.column_entry e USING (table_id)
         JOIN pg_class c ON c.relname = t.name AND c.relnamespace = 'business'::regnamespace
-        JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = e.name AND NOT a.attisdropped
+        -- 보이는 컬럼이 하나도 없어도 표의 뜻은 돌려준다. 지운 컬럼은 빼고 본다.
+        LEFT JOIN catalog.column_entry e ON e.table_id = t.table_id AND e.hidden_at IS NULL
+            AND EXISTS (SELECT 1 FROM pg_attribute x
+                        WHERE x.attrelid = c.oid AND x.attname = e.name
+                          AND NOT x.attisdropped)
+        LEFT JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = e.name
+            AND NOT a.attisdropped
         LEFT JOIN catalog.relation r ON r.from_column = e.column_id
+        -- 숨긴 표와 컬럼의 이름은 가리키는 곳으로 알리지 않는다.
         LEFT JOIN catalog.column_entry pc ON pc.column_id = r.to_column
+            AND pc.hidden_at IS NULL
         LEFT JOIN catalog.table_entry pt ON pt.table_id = pc.table_id
-        WHERE t.name = %s AND t.hidden_at IS NULL AND e.hidden_at IS NULL
+            AND pt.hidden_at IS NULL
+        WHERE t.name = %s AND t.hidden_at IS NULL
         ORDER BY e.position
         """,
         [name],
@@ -151,5 +159,5 @@ async def read_table(conn: psycopg.AsyncConnection, name: str, where: str) -> Ta
     if not rows:
         raise missing
     label, row_meaning, description, subject, accepts = rows[0][:5]
-    columns = tuple(Column(*row[5:]) for row in rows)
+    columns = tuple(Column(*row[5:]) for row in rows if row[5] is not None)
     return Table(name, label, row_meaning, description, subject, accepts, columns)

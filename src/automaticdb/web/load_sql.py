@@ -181,7 +181,20 @@ class LoadSql:
                     here,
                 )
             )
-        return found
+        if not found:
+            return []
+        # 거절되는 행을 가리키는 행도 거절한다. 한 문장이 적은 오류는 다음 문장에서야 보이므로,
+        # 새로 거절되는 행이 없어질 때까지 되풀이한다.
+        again = sql.SQL(" ").join(
+            sql.SQL("{}; GET DIAGNOSTICS hit = ROW_COUNT; changed := changed + hit;").format(one)
+            for one in found
+        )
+        return [
+            sql.SQL(
+                "DO $do$ DECLARE changed bigint := 1; hit bigint; BEGIN WHILE changed > 0 LOOP"
+                " changed := 0; {} END LOOP; END $do$"
+            ).format(again)
+        ]
 
     def _ranked(self, picked: sql.Composable) -> sql.Composed:
         return sql.SQL(

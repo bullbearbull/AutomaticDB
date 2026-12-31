@@ -98,7 +98,10 @@ async def list_feeds(request: Request, person: LoggedIn) -> JSONResponse:
             LEFT JOIN load.guess g USING (feed_id)
             LEFT JOIN LATERAL (
                 SELECT max(b.loaded_at) AS loaded_at FROM load.batch b
-                WHERE b.table_id = f.table_id AND b.feed_id = f.feed_id AND b.status = 'loaded'
+                WHERE b.feed_id = f.feed_id AND b.status = 'loaded'
+                  -- 행이 없던 조각은 표의 번호를 적지 않는다. 그래도 넣은 조각이다.
+                  AND (b.table_id = f.table_id
+                       OR (b.table_id IS NULL AND f.table_id IS NOT NULL))
             ) last ON true
             -- 물을 것이 있는 자료를 앞에 둔다.
             ORDER BY f.proposal IS NULL, f.service, f.dataset, f.target

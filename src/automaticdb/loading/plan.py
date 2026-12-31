@@ -138,6 +138,16 @@ class NewColumn(Strict):
 ROW_NUMBER = "row_no"
 
 
+def _row_number_reserved() -> PydanticCustomError:
+    """자동으로 붙이는 번호의 이름은 사람이 컬럼에 쓸 수 없다."""
+    return bad_table(
+        Say(
+            f"{ROW_NUMBER}는 자동으로 붙이는 번호의 이름입니다. 다른 이름을 입력하세요.",
+            f"{ROW_NUMBER} is the name of the automatic row number. Use a different name.",
+        )
+    )
+
+
 class NewTable(Strict):
     name: Name
     label: Label
@@ -151,13 +161,8 @@ class NewTable(Strict):
         names = [column.name for column in self.columns]
         if len(set(names)) != len(names):
             raise bad_table(Say("이름이 같은 컬럼이 있습니다.", "Two columns have the same name."))
-        if ROW_NUMBER in names and not any(column.is_key for column in self.columns):
-            raise bad_table(
-                Say(
-                    f"{ROW_NUMBER}는 자동으로 붙이는 번호의 이름입니다. 다른 이름을 입력하세요.",
-                    f"{ROW_NUMBER} is the name of the automatic row number. Use a different name.",
-                )
-            )
+        if ROW_NUMBER in names:
+            raise _row_number_reserved()
         self._check_subject()
         return self
 
@@ -291,6 +296,8 @@ class FeedPlan(Strict):
                     "Only columns that allow empty values can be added to an existing table.",
                 )
             )
+        if ROW_NUMBER in added:
+            raise _row_number_reserved()
         if not set(added) <= set(places):
             raise bad_table(
                 Say(
@@ -421,6 +428,8 @@ class AddColumn(_TableChange):
                     "Only columns that allow empty values can be added to an existing table.",
                 )
             )
+        if self.new.name == ROW_NUMBER:
+            raise _row_number_reserved()
         return self
 
 

@@ -144,7 +144,10 @@ class Layout:
 
 
 def current_account() -> str:
-    return pwd.getpwuid(os.geteuid()).pw_name
+    try:
+        return pwd.getpwuid(os.geteuid()).pw_name
+    except KeyError:
+        raise SetupError("지금 계정의 이름을 알 수 없습니다.") from None
 
 
 def account_exists(name: str) -> bool:
@@ -161,8 +164,10 @@ def default_home(*, dedicated: bool) -> Path:
         return base / "Application Support" / "AutomaticDB"
     if dedicated:
         return Path("/var/lib/automaticdb")
-    data_home = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
-    return Path(data_home) / "automaticdb"
+    chosen = os.environ.get("XDG_DATA_HOME", "")
+    # 상대 경로는 켠 폴더에 따라 달라지므로 기본 자리로 본다.
+    data_home = Path(chosen) if Path(chosen).is_absolute() else Path.home() / ".local" / "share"
+    return data_home / "automaticdb"
 
 
 def find_layout(home: Path | None) -> Layout:

@@ -116,8 +116,20 @@ async def usable_key(conn: psycopg.AsyncConnection) -> tuple[str, bytes]:
 
 
 def as_checked(filled: list[Column]) -> list[list[Any]]:
-    """대기 표의 값을 만들 때 쓴 규칙. 번호를 어떻게 가렸는지와 어느 타입으로 봤는지."""
-    return [[c.column_id, c.name, c.type, c.replacement, c.is_key, c.required] for c in filled]
+    """대기 표의 값을 만들 때 쓴 규칙. 번호를 어떻게 가렸는지, 어느 타입으로 봤는지,
+    무엇을 가리키는지."""
+    return [
+        [
+            c.column_id,
+            c.name,
+            c.type,
+            c.replacement,
+            c.is_key,
+            c.required,
+            list(c.parent) if c.parent else None,
+        ]
+        for c in filled
+    ]
 
 
 async def hold_run(

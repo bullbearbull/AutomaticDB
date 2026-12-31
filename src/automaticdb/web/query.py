@@ -106,15 +106,31 @@ def _reference(column: Column) -> sql.Identifier:
 
 
 _ZONED = re.compile(r"[0-9](Z|[+-][0-9]{2}(:?[0-9]{2})?)$", re.IGNORECASE)
+# 연도가 네 자리인 날짜. `2026-12-24`, `2026/1/5`, `20261224`를 받는다.
+_DATED = re.compile(r"[0-9]{4,}([-/.])[0-9]{1,2}\1[0-9]{1,2}|(?<![0-9.])[0-9]{8}(?![0-9])")
 
 
 def _check_zone(column: Column, value: Any, where: str) -> None:
-    """시간대가 없는 시각을 서버의 시간대로 짐작하지 않는다."""
-    if column.type != "timestamp with time zone" or value is None or isinstance(value, bool):
+    """날짜나 시간대가 없는 시각을 오늘 날짜나 서버의 시간대로 짐작하지 않는다."""
+    if not column.type.startswith("timestamp") or value is None or isinstance(value, bool):
         return
     for one in value if isinstance(value, list) else [value]:
+        text = str(one).strip()
+        if text.lower() in ("infinity", "-infinity", "epoch"):
+            continue
+        if not _DATED.search(text):
+            raise _invalid(
+                Say("시각에 날짜가 없습니다.", "The time has no date."),
+                where,
+                Say(
+                    "2026-12-24T09:00:00처럼 날짜까지 적으세요.",
+                    "Write the date too, like 2026-12-24T09:00:00.",
+                ),
+            )
+        if column.type != "timestamp with time zone":
+            continue
         # 날짜만 적은 `2026-12-24`의 끝도 `-24`여서, 시각이 있는지를 함께 본다.
-        if ":" not in str(one) or not _ZONED.search(str(one).strip()):
+        if ":" not in text or not _ZONED.search(text):
             raise _invalid(
                 Say("시각에 시간대가 없습니다.", "The time has no time zone."),
                 where,
@@ -162,7 +178,8 @@ def _condition(table: Table, item: Condition, where: str) -> tuple[sql.Composabl
         )
     text = _as_text(item.value, where)
     if item.op == "starts_with":
-        if column.type != "text" and not column.type.startswith("character varying"):
+        # 길이가 정해진 글자(character)도 텍스트다.
+        if column.type != "text" and not column.type.startswith("character"):
             raise _invalid(
                 Say(
                     "starts_with는 텍스트 컬럼에만 사용할 수 있습니다.",
@@ -226,6 +243,10 @@ def build(table: Table, request: QueryRequest) -> tuple[list[Column], sql.Compos
     # 같은 요청에 늘 같은 순서로 답하도록 기본 키를 끝에 더한다.
     named = {o.column for o in request.order_by}
     order += [_reference(c) for c in table.columns if c.is_key and c.name not in named]
+    if not any(c.is_key for c in table.columns):
+        # 키가 없으면 모든 컬럼을 글자로 견주어 동점인 행의 순서까지 정한다.
+        # json처럼 그대로 정렬할 수 없는 타입도 글자로는 견줄 수 있다.
+        order += [sql.SQL("{}::text").format(_reference(c)) for c in table.columns]
     if order:
         parts.append(sql.SQL("ORDER BY ") + sql.SQL(", ").join(order))
     # 하나 더 읽어서 뒤에 남은 행이 있는지 안다.
