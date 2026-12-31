@@ -165,6 +165,25 @@ def test_failed_download_says_why(
     assert _settled(store) == "ready"
 
 
+def test_pressing_again_while_a_failed_download_ends_starts_over(
+    shop: Shop, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    unlink = Path.unlink
+
+    def slow(path: Path, missing_ok: bool = False) -> None:
+        # 실패를 적은 뒤에도 받던 일은 조금 더 돈다. 그 틈을 넓힌다.
+        time.sleep(0.3)
+        unlink(path, missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", slow)
+    store = Store(tmp_path, shop.model(sha256="0" * 64))
+    store.use()
+    assert _settled(store) == "failed"
+    store.model = shop.model()
+    store.use()
+    assert _settled(store) == "ready"
+
+
 def test_cancel_does_not_wait_for_a_slow_line(shop: Shop, tmp_path: Path) -> None:
     shop.piece = 1000
     store = Store(tmp_path, shop.model())
