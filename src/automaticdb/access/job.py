@@ -58,6 +58,8 @@ Reason = Literal[
     "groups_not_usable",
     "replace_not_sent",
     "table_taken",
+    "extensions_not_running",
+    "extension_changed",
 ]
 
 

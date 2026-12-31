@@ -21,6 +21,7 @@ from typing import IO, Any
 from automaticdb import dbsetup
 from automaticdb.ai.llama import find_llama
 from automaticdb.errors import SetupError
+from automaticdb.extension.known import EXTENSIONS
 from automaticdb.layout import Layout
 from automaticdb.postgres import (
     child_environment,
@@ -52,9 +53,8 @@ _TRIAL_STEADY_S = 3.0
 PAUSE = signal.SIGUSR1
 #: 이 프로그램의 설정으로 쓰는 환경 변수.
 SETTING_PREFIX = "AUTOMATICDB_"
-#: AI에 물려주는 설정. 모델을 내려받을 때 회사 프록시를 거쳐야 할 수 있다.
-_FOR_AI = (
-    "AUTOMATICDB_AI_MEMORY",
+#: 인터넷에서 내려받는 프로세스에 물려주는 설정. 회사 프록시를 거쳐야 할 수 있다.
+_FOR_OUTSIDE = (
     "HTTPS_PROXY",
     "https_proxy",
     "NO_PROXY",
@@ -189,6 +189,24 @@ def _make_folders(layout: Layout) -> None:
         # 웹은 폴더를 지나 소켓에만 닿는다. 그 안에 만드는 소켓도 웹의 그룹을 따른다.
         mode = 0o2710 if layout.dedicated else 0o700
         _make_folder(layout.ai, layout.ai_account, layout.web_account, mode)
+    if layout.install_account is not None:
+        _make_extension_folders(layout, layout.install_account)
+
+
+def _make_extension_folders(layout: Layout, installer: str) -> None:
+    layout.extensions.mkdir(exist_ok=True)
+    layout.extensions.chmod(0o755)
+    shared = layout.dedicated
+    for name, account, group, mode in (
+        # 웹은 새 버전을 찾아보라고만 하고, 놓으라고 시키는 소켓에는 집행만 닿는다.
+        ("install", installer, layout.web_account, 0o2710),
+        ("order", installer, layout.keeper_account, 0o2710),
+        # 놓인 프로그램은 누구나 읽을 수 있고, 놓는 쪽만 고칠 수 있다.
+        ("programs", installer, installer, 0o755),
+        # 놓는 쪽은 이 폴더를 지나, 켰는지 적은 파일만 읽는다.
+        *((key, one, layout.web_account, 0o2711) for key, one in layout.extension_accounts.items()),
+    ):
+        _make_folder(layout.extensions / name, account, group, mode if shared else 0o700)
 
 
 def _make_folder(folder: Path, account: str, group: str, mode: int) -> None:
@@ -394,6 +412,9 @@ def _look_after_all(
             "AUTOMATICDB_PORT": str(port),
             "AUTOMATICDB_DEDICATED": "1" if layout.dedicated else "0",
             "AUTOMATICDB_AI": str(layout.ai_socket) if layout.ai_account is not None else "",
+            "AUTOMATICDB_EXTENSIONS": (
+                str(layout.extensions) if layout.install_account is not None else ""
+            ),
         },
     )
     keeper = _Child(
@@ -405,6 +426,7 @@ def _look_after_all(
             str(layout.socket),
             str(port),
             str(layout.keys),
+            str(layout.order_socket) if layout.install_account is not None else "",
         ],
         account=layout.keeper_account,
         stop_signal=signal.SIGTERM,
@@ -419,9 +441,10 @@ def _look_after_all(
                 command=[sys.executable, "-m", "automaticdb.ai", *words],
                 account=layout.ai_account,
                 stop_signal=signal.SIGTERM,
-                environment={name: os.environ[name] for name in _FOR_AI if name in os.environ},
+                environment=_given("AUTOMATICDB_AI_MEMORY", *_FOR_OUTSIDE),
             )
         )
+    others += _extension_children(layout, trial=trial)
     try:
         server = database.start()
         deadline = time.monotonic() + _READY_LIMIT_S
@@ -447,6 +470,39 @@ def _look_after_all(
             say("업데이트를 위해 잠시 멈춥니다." if stop.again else "종료하고 있습니다.")
         for child in (*others, database):
             child.stop()
+
+
+def _given(*names: str) -> dict[str, str]:
+    return {name: os.environ[name] for name in names if name in os.environ}
+
+
+def _extension_children(layout: Layout, *, trial: bool) -> list[_Child]:
+    """확장을 놓는 것 하나와, 확장마다 켜는 것 하나."""
+    if layout.install_account is None:
+        return []
+    # 시험으로 켠 것은 듣기만 하고, 놓인 것을 바꾸거나 켜지 않는다.
+    words = [str(layout.extensions), *(["trial"] if trial else [])]
+    install = _Child(
+        name="확장 설치",
+        command=[sys.executable, "-m", "automaticdb.extension.install", *words],
+        account=layout.install_account,
+        stop_signal=signal.SIGTERM,
+        # 받을 때 쓰는 도구가 켠 사람의 설정을 읽지 않게, 홈 폴더를 따로 준다.
+        environment={
+            "HOME": str(layout.extensions / "install" / "home"),
+            **_given(*_FOR_OUTSIDE),
+        },
+    )
+    runners = [
+        _Child(
+            name=f"{EXTENSIONS[key].name} 관리",
+            command=[sys.executable, "-m", "automaticdb.extension.run", key, *words],
+            account=account,
+            stop_signal=signal.SIGTERM,
+        )
+        for key, account in layout.extension_accounts.items()
+    ]
+    return [install, *runners]
 
 
 def _try_out(children: list[_Child], port: int, stop: _Stop) -> None:

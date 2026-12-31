@@ -33,7 +33,8 @@ _RECONNECT_S = 1.0
 
 
 def main() -> None:
-    folder, port, keys = sys.argv[1:]
+    # 마지막은 확장을 놓는 프로세스의 소켓. 없으면 비어 있다.
+    folder, port, keys, order = sys.argv[1:]
     stop_when_abandoned()
     site = local_site(port)
     told = False
@@ -47,26 +48,26 @@ def main() -> None:
                     )
                 told = True
                 number_key.prepare(conn, Path(keys))
-                _work(conn, site, Path(keys))
+                _work(conn, site, Path(keys), order)
         except psycopg.OperationalError:
             # DB가 멈췄다. 관리 프로세스가 다시 켤 때까지 기다린다.
             time.sleep(_RECONNECT_S)
 
 
-def _work(conn: psycopg.Connection, site: Site, keys: Path) -> None:
+def _work(conn: psycopg.Connection, site: Site, keys: Path, order: str) -> None:
     conn.execute(f"LISTEN {CHANNEL}")
     clean_at = 0.0
     while True:
         if time.monotonic() >= clean_at:
             _clean(conn)
             clean_at = time.monotonic() + _CLEAN_EVERY_S
-        while _do_one(conn, site, keys):
+        while _do_one(conn, site, keys, order):
             pass
         for _ in conn.notifies(timeout=_CLEAN_EVERY_S, stop_after=1):
             pass
 
 
-def _do_one(conn: psycopg.Connection, site: Site, keys: Path) -> bool:
+def _do_one(conn: psycopg.Connection, site: Site, keys: Path, order: str) -> bool:
     """일감 하나를 한다. 없으면 False."""
     found = conn.execute(
         "SELECT job_id, kind, body FROM access.job"
@@ -78,7 +79,7 @@ def _do_one(conn: psycopg.Connection, site: Site, keys: Path) -> bool:
     job_id, kind, body = found
     try:
         with conn.transaction():
-            _finish(conn, job_id, _answer(conn, site, keys, kind, body))
+            _finish(conn, job_id, _answer(conn, site, keys, order, kind, body))
     except psycopg.OperationalError:
         raise
     except Exception as error:
@@ -89,23 +90,23 @@ def _do_one(conn: psycopg.Connection, site: Site, keys: Path) -> bool:
 
 
 def _answer(
-    conn: psycopg.Connection, site: Site, keys: Path, kind: str, body: Any
+    conn: psycopg.Connection, site: Site, keys: Path, order: str, kind: str, body: Any
 ) -> dict[str, Any]:
     try:
-        return _run(conn, site, keys, read_job.validate_python({**body, "kind": kind}))
+        return _run(conn, site, keys, order, read_job.validate_python({**body, "kind": kind}))
     except ValidationError:
         return {"refused": "not_readable"}
     except Refusal as refusal:
         return {"refused": refusal.reason, "needed": refusal.needed, "where": refusal.where}
 
 
-def _run(conn: psycopg.Connection, site: Site, keys: Path, job: Job) -> dict[str, Any]:
+def _run(conn: psycopg.Connection, site: Site, keys: Path, order: str, job: Job) -> dict[str, Any]:
     if isinstance(job, BeginRegistration):
         return registration.begin(conn, site, job)
     if isinstance(job, FinishRegistration):
         return registration.finish(conn, site, job)
     if isinstance(job, ConfirmChange):
-        return change.confirm(conn, site, keys, job)
+        return change.confirm(conn, site, keys, order, job)
     if isinstance(job, CreateTable):
         return schema.create(conn, job)
     if isinstance(job, ChangeSchema):

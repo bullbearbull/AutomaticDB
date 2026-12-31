@@ -18,9 +18,12 @@ from automaticdb.access import limits, passkey
 from automaticdb.access.change import (
     AddDevice,
     Change,
+    GoBackExtension,
     HideOrDrop,
+    InstallExtension,
     IssueToken,
     RemoveDevice,
+    RemoveExtension,
     RevealNumbers,
     SetChangeDevices,
     SetLoginPolicy,
@@ -35,7 +38,7 @@ from automaticdb.access.permission import (
     SETTINGS_MANAGE,
     TOKEN_ISSUE,
 )
-from automaticdb.keeper import change_devices, reveal, schema
+from automaticdb.keeper import change_devices, extensions, reveal, schema
 from automaticdb.keeper.database import Refusal, fetch_one, record
 from automaticdb.keeper.registration import (
     open_registration,
@@ -50,6 +53,9 @@ _NEEDS = {
     SetChangeDevices: SETTINGS_MANAGE,
     HideOrDrop: SCHEMA_APPROVE,
     RevealNumbers: NUMBER_REVEAL,
+    InstallExtension: SETTINGS_MANAGE,
+    GoBackExtension: SETTINGS_MANAGE,
+    RemoveExtension: SETTINGS_MANAGE,
 }
 #: 정한 수보다 기기가 적어도 하는 것. 바꾸는 것이 없거나, 자기 기기를 더하고 지우는 일이다.
 #: 여럿을 함께 잃은 사람이 잃은 기기를 모두 지울 수 있어야 한다. 마지막 하나는 따로 지킨다.
@@ -81,7 +87,9 @@ def propose(conn: psycopg.Connection, site: Site, job: ProposeChange) -> dict[st
     }
 
 
-def confirm(conn: psycopg.Connection, site: Site, keys: Path, job: ConfirmChange) -> dict[str, Any]:
+def confirm(
+    conn: psycopg.Connection, site: Site, keys: Path, order: str, job: ConfirmChange
+) -> dict[str, Any]:
     # 맞든 틀리든 한 번만 쓴다. 뒤에서 거절해도 이 줄은 되돌리지 않는다.
     found = conn.execute(
         "DELETE FROM access.confirmation"
@@ -95,7 +103,7 @@ def confirm(conn: psycopg.Connection, site: Site, keys: Path, job: ConfirmChange
     _verify(conn, site, job, challenge)
     with conn.transaction():
         _check(conn, job.account_id, change)
-        return {"action": change.action, **_apply(conn, site, keys, job, change)}
+        return {"action": change.action, **_apply(conn, site, keys, order, job, change)}
 
 
 def _verify(conn: psycopg.Connection, site: Site, job: ConfirmChange, challenge: bytes) -> None:
@@ -203,7 +211,12 @@ def _find_tables(conn: psycopg.Connection, change: IssueToken) -> list[int]:
 
 
 def _apply(
-    conn: psycopg.Connection, site: Site, keys: Path, job: ConfirmChange, change: Change
+    conn: psycopg.Connection,
+    site: Site,
+    keys: Path,
+    order: str,
+    job: ConfirmChange,
+    change: Change,
 ) -> dict[str, Any]:
     if isinstance(change, AddDevice):
         handle, name = fetch_one(
@@ -229,6 +242,8 @@ def _apply(
     if isinstance(change, SetChangeDevices):
         change_devices.set_needed(conn, job.account_id, change.devices)
         return {"devices": change.devices}
+    if isinstance(change, extensions.ExtensionChange):
+        return extensions.apply(conn, order, job.account_id, change)
     set_synced_devices(conn, job.account_id, change.synced_devices)
     return {"synced_devices": change.synced_devices}
 

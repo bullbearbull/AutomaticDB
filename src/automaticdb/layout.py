@@ -2,8 +2,8 @@
 
 두 가지 방식으로 돈다.
 
-- **전용 계정**: 관리자 권한으로 켠다. DB, 웹, 집행, AI가 서로 다른 운영체제 계정으로 돌고,
-  데이터 폴더는 DB 계정만 읽는다. 같은 PC의 다른 프로그램은 DB에 붙을 수 없다.
+- **전용 계정**: 관리자 권한으로 켠다. DB, 웹, 집행, AI, 확장이 서로 다른 운영체제 계정으로
+  돌고, 데이터 폴더는 DB 계정만 읽는다. 같은 PC의 다른 프로그램은 DB에 붙을 수 없다.
 - **사용자 계정**: 보통 사용자가 켠다. 모두 그 사용자의 계정으로 돈다. 그 사용자가 켠 다른
   프로그램도 데이터를 읽고 바꿀 수 있으므로 화면에 알린다.
 """
@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from automaticdb.errors import SetupError
+from automaticdb.extension.known import EXTENSIONS
 
 DATABASE = "automaticdb"
 
@@ -25,6 +26,18 @@ WEB_ACCOUNT = "automaticdb-web"
 KEEPER_ACCOUNT = "automaticdb-keeper"
 #: 이름을 지어 주는 AI. DB에 로그인하지 못한다.
 AI_ACCOUNT = "automaticdb-ai"
+#: 확장을 받아서 놓는 계정과, 확장마다의 계정. DB에 로그인하지 못한다.
+INSTALL_ACCOUNT = "automaticdb-install"
+EXTENSION_ACCOUNTS = {key: f"automaticdb-{key}" for key in EXTENSIONS}
+#: 이 프로그램이 쓰는 계정 전부.
+ACCOUNTS = (
+    DB_ACCOUNT,
+    WEB_ACCOUNT,
+    KEEPER_ACCOUNT,
+    AI_ACCOUNT,
+    INSTALL_ACCOUNT,
+    *EXTENSION_ACCOUNTS.values(),
+)
 
 #: 소켓 파일 경로의 한도. macOS가 104바이트로 가장 짧다(끝의 0 포함).
 _MAX_SOCKET_PATH = 103
@@ -38,6 +51,9 @@ class Layout:
     keeper_account: str
     #: 앞선 판에서 계정을 만들었으면 없다. 그때는 AI 없이 돈다.
     ai_account: str | None
+    #: 확장을 놓는 계정과, 확장마다 켜는 계정. 앞선 판에서 계정을 만들었으면 없다.
+    install_account: str | None
+    extension_accounts: dict[str, str]
 
     @property
     def dedicated(self) -> bool:
@@ -105,12 +121,22 @@ class Layout:
         return self.ai / "ask.sock"
 
     @property
+    def extensions(self) -> Path:
+        """확장의 폴더. 안의 폴더마다 쓰는 계정이 다르다."""
+        return self.home / "extensions"
+
+    @property
+    def order_socket(self) -> Path:
+        """집행이 확장을 놓거나 지우라고 시키는 소켓."""
+        return self.extensions / "order" / "order.sock"
+
+    @property
     def lock(self) -> Path:
         return self.home / "supervisor.json"
 
     def check(self) -> None:
-        for folder in (self.socket, self.admin_socket):
-            path = folder / ".s.PGSQL.5432"
+        folders = (self.socket, self.admin_socket)
+        for path in (*(one / ".s.PGSQL.5432" for one in folders), self.order_socket):
             if len(os.fsencode(path)) > _MAX_SOCKET_PATH:
                 raise SetupError(
                     f"폴더의 경로가 너무 깁니다: {self.home}\n--home으로 더 짧은 폴더를 고르세요."
@@ -150,12 +176,17 @@ def find_layout(home: Path | None) -> Layout:
                 "이 프로그램의 전용 계정이 없습니다: " + ", ".join(missing) + "\n"
                 "먼저 `automaticdb setup-accounts`를 실행하세요."
             )
+        has_extensions = all(
+            account_exists(n) for n in (INSTALL_ACCOUNT, *EXTENSION_ACCOUNTS.values())
+        )
         layout = Layout(
             home=(home or default_home(dedicated=True)).resolve(),
             db_account=DB_ACCOUNT,
             web_account=WEB_ACCOUNT,
             keeper_account=KEEPER_ACCOUNT,
             ai_account=AI_ACCOUNT if account_exists(AI_ACCOUNT) else None,
+            install_account=INSTALL_ACCOUNT if has_extensions else None,
+            extension_accounts=EXTENSION_ACCOUNTS if has_extensions else {},
         )
     else:
         me = current_account()
@@ -165,6 +196,8 @@ def find_layout(home: Path | None) -> Layout:
             web_account=me,
             keeper_account=me,
             ai_account=me,
+            install_account=me,
+            extension_accounts=dict.fromkeys(EXTENSIONS, me),
         )
     layout.check()
     return layout

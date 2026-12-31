@@ -25,6 +25,7 @@ from automaticdb.web import (
     batches,
     catalog,
     changes,
+    extensions,
     feeds,
     loads,
     login,
@@ -35,6 +36,7 @@ from automaticdb.web.caller import AnyCaller, Token, check_table
 from automaticdb.web.envelope import ApiError, Note, failure, new_request_id, success
 from automaticdb.web.helper import Helper
 from automaticdb.web.invalid import explain, unreadable
+from automaticdb.web.programs import Programs
 from automaticdb.web.services import make_services
 
 _log = logging.getLogger("uvicorn.error")
@@ -67,6 +69,7 @@ def create_app() -> FastAPI:
         port,
         local_site(port),
         Helper(os.environ["AUTOMATICDB_AI"]),
+        Programs(os.environ["AUTOMATICDB_EXTENSIONS"]),
     )
 
     @asynccontextmanager
@@ -97,6 +100,7 @@ def create_app() -> FastAPI:
     app.state.services = tools
     app.include_router(login.router)
     app.include_router(admin.router)
+    app.include_router(extensions.router)
     app.include_router(loads.router)
     app.include_router(batches.router)
     app.include_router(feeds.router)

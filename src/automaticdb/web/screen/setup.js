@@ -4,13 +4,14 @@
 // 창을 닫았다 열어도 이어서 한다. 등록은 다른 때와 똑같이 서버 PC의 설정 코드가 있어야 된다.
 
 const SETUP_KEY = "automaticdb.setup";
-const SETUP_STEPS = ["language", "admin", "safety", "ai", "connect"];
+const SETUP_STEPS = ["language", "admin", "safety", "ai", "connect", "extensions"];
 const SETUP = {
   language: showSetupLanguage,
   admin: showSetupAdmin,
   safety: showSetupSafety,
   ai: showSetupAi,
   connect: showSetupConnect,
+  extensions: showSetupExtensions,
   done: showSetupDone,
 };
 
@@ -21,7 +22,7 @@ function setupLeft() {
 
 async function goSetup(step) {
   // 창을 열어 둔 사이에 다른 탭에서 마쳤거나 다른 곳에서 등록했으면 더 잇지 않는다.
-  if (person && !setupLeft()) return open();
+  if (person && !setupLeft()) return enter();
   if (step === "admin" && !person && !(await isNew())) return showTaken();
   await SETUP[step]();
   localStorage.setItem(SETUP_KEY, step);
@@ -81,7 +82,7 @@ function showSetupAdmin() {
   }
   const after = async () => {
     localStorage.setItem(SETUP_KEY, "safety");
-    await open();
+    await enter();
   };
   setupFrame(
     "admin",
@@ -140,13 +141,13 @@ function showSetupConnect() {
     if (!tables) return;
     const done = await issueToken(label.value, "data:load", tables, Number(days.value));
     // 토큰은 다시 볼 수 없으니, 창을 닫았다 열면 발급을 마친 것으로 이어 간다.
-    localStorage.setItem(SETUP_KEY, "done");
+    localStorage.setItem(SETUP_KEY, "extensions");
     setupFrame(
       "connect",
       make("h1", {}, T.setup.connected),
       issuedToken(done.token),
       make("p", {}, T.setup.connectedAbout),
-      make("p", { className: "actions" }, setupNext("done")),
+      make("p", { className: "actions" }, setupNext("extensions")),
     );
   });
   setupFrame(
@@ -164,9 +165,19 @@ function showSetupConnect() {
         { className: "actions" },
         setupBack("ai"),
         make("button", { type: "submit", className: "main" }, T.tokens.issue),
-        button(T.setup.later, () => goSetup("done"), { className: "link" }),
+        button(T.setup.later, () => goSetup("extensions"), { className: "link" }),
       ),
     ),
+  );
+}
+
+async function showSetupExtensions() {
+  setupFrame(
+    "extensions",
+    make("h1", {}, T.setup.extensionsTitle),
+    make("p", { className: "quiet" }, T.setup.extensionsAbout),
+    await extensionsPart(),
+    make("p", { className: "actions" }, setupBack("connect"), setupNext("done")),
   );
 }
 
@@ -174,6 +185,8 @@ async function showSetupDone() {
   const { devices, devices_for_change: needed } = (await call("/v1/admin/devices")).data;
   const { tokens } = (await call("/v1/admin/tokens")).data;
   const { state: ai } = (await call("/v1/admin/ai")).data;
+  const { extensions } = (await call(EXTENSIONS_PATH)).data;
+  const installed = extensions.filter((one) => one.version).map((one) => one.name);
   const issued = tokens.filter((token) => token.status === "active").length;
   const summary = [
     [T.settings.language, LANGUAGES[language][0]],
@@ -182,6 +195,7 @@ async function showSetupDone() {
     [T.settings.changeTitle, T.setup.howMany(needed)],
     [T.setup.steps.ai, T.ai.states[ai]],
     [T.setup.steps.connect, issued ? T.setup.issued(issued) : T.setup.notConnected],
+    [T.setup.steps.extensions, installed.join(", ") || T.extensions.states.none],
   ];
   const start = async () => {
     localStorage.removeItem(SETUP_KEY);
@@ -193,6 +207,6 @@ async function showSetupDone() {
     make("dl", {}, ...summary.flatMap(([name, value]) => [make("dt", {}, name), make("dd", {}, value)])),
     devices.length < 2 ? make("p", { className: "notice" }, ...prose(T.passkeys.onlyOne)) : null,
     make("p", {}, T.setup.doneAbout),
-    make("p", { className: "actions" }, setupBack("connect"), button(T.setup.start, start, { className: "main" })),
+    make("p", { className: "actions" }, setupBack("extensions"), button(T.setup.start, start, { className: "main" })),
   );
 }

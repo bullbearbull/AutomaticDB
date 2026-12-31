@@ -2,13 +2,8 @@
 
 from __future__ import annotations
 
-import contextlib
-import json
 import os
-import signal
-import socketserver
 import sys
-import threading
 from pathlib import Path
 from typing import Any
 
@@ -16,11 +11,8 @@ from automaticdb.ai import names
 from automaticdb.ai.llama import Abandoned, Llama, NotAnswered
 from automaticdb.ai.model import pick, total_memory
 from automaticdb.ai.store import Store
+from automaticdb.ask import Listener, on_stop
 from automaticdb.process import stop_when_abandoned
-
-#: 컬럼 30개를 묻는 말보다 넉넉하게 크다.
-_LONGEST_LINE = 256 * 1024
-_READ_LIMIT_S = 10
 
 
 class Helper:
@@ -78,39 +70,14 @@ class Helper:
         return {"names": told}
 
 
-class _Handler(socketserver.StreamRequestHandler):
-    timeout = _READ_LIMIT_S
-    server: _Server
-
-    def handle(self) -> None:
-        # 부른 쪽이 기다리다 갔거나 읽을 수 없는 것을 보냈으면 답하지 않는다.
-        with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
-            asked = json.loads(self.rfile.readline(_LONGEST_LINE))
-            answer = self.server.helper.answer(asked)
-            self.wfile.write(json.dumps(answer, ensure_ascii=False).encode() + b"\n")
-
-
-class _Server(socketserver.ThreadingUnixStreamServer):
-    daemon_threads = True
-
-    def __init__(self, path: Path, helper: Helper) -> None:
-        self.helper = helper
-        path.unlink(missing_ok=True)
-        super().__init__(str(path), _Handler)
-        # 폴더에 들어올 수 있는 것은 웹 계정뿐이다.
-        path.chmod(0o660)
-
-
 def main() -> None:
     os.umask(0o077)
     # 조회와 저장이 먼저다.
     os.nice(10)
     folder = Path(sys.argv[1])
     helper = Helper(folder, Path(sys.argv[2]) if len(sys.argv) > 2 else None)
-    server = _Server(folder / "ask.sock", helper)
-    for number in (signal.SIGTERM, signal.SIGINT):
-        # `shutdown`은 도는 것이 끝나기를 기다리므로 다른 스레드에서 부른다.
-        signal.signal(number, lambda *_: threading.Thread(target=server.shutdown).start())
+    server = Listener(folder / "ask.sock", helper.answer)
+    on_stop(server.shutdown)
     stop_when_abandoned()
     if helper.store is not None:
         helper.store.resume()
