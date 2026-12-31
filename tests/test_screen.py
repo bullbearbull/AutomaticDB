@@ -2136,6 +2136,11 @@ def test_an_extension_is_installed_with_one_press(
     start(screen)
     card = page.locator("section", has=page.get_by_role("heading", name="AutomaticETL"))
     state = card.locator(".state")
+
+    # 환경을 만들어 채우고 켜는 일은 진짜로 한다. 느린 PC에서는 기본값인 5초를 넘긴다.
+    def becomes(text: str) -> None:
+        expect(state).to_have_text(text, timeout=60_000)
+
     screen.button("확장")
     screen.title("확장")
     expect(state).to_have_text("설치 안 함")
@@ -2169,7 +2174,7 @@ def test_an_extension_is_installed_with_one_press(
     expect(state).to_have_text("설치 안 함")
     screen.picture("x3-찾음")
     held[0].continue_()
-    expect(state).to_have_text("실행 중")
+    becomes("실행 중")
     expect(card).to_contain_text("버전 0.4.0")
     screen.picture("x4-실행 중")
     # 화면이 스스로 묻는 것은 사람이 쓰는 것으로 치지 않는다.
@@ -2198,17 +2203,17 @@ def test_an_extension_is_installed_with_one_press(
     expect(card).to_contain_text("버전 0.4.0")
     screen.button("새 버전 확인")
     screen.button("업데이트")
-    expect(card).to_contain_text("버전 0.5.0")
-    expect(state).to_have_text("실행 중")
+    expect(card).to_contain_text("버전 0.5.0", timeout=60_000)
+    becomes("실행 중")
     screen.button("0.4.0 버전으로 되돌리기")
     screen.picture("x6-되돌리기")
     screen.button("되돌리기")
-    expect(card).to_contain_text("버전 0.4.0")
+    expect(card).to_contain_text("버전 0.4.0", timeout=60_000)
 
     screen.button("중지")
-    expect(state).to_have_text("중지됨")
+    becomes("중지됨")
     screen.button("시작")
-    expect(state).to_have_text("실행 중")
+    becomes("실행 중")
 
     # 다른 화면에 갔다 와도 하던 일이 이어진다.
     shelf.feel("slow")
@@ -2221,14 +2226,14 @@ def test_an_extension_is_installed_with_one_press(
     screen.button("확장")
     expect(card).to_contain_text("함께 필요한 파일을 받고 있습니다")
     screen.button("취소")
-    expect(state).to_have_text("실행 중")
+    becomes("실행 중")
 
     screen.button("삭제")
     expect(card).to_contain_text("되돌릴 수 없습니다")
     screen.picture("x8-삭제")
     screen.button("취소")
-    expect(state).to_have_text("실행 중")
+    becomes("실행 중")
     screen.button("삭제")
     screen.button("자료까지 모두 삭제")
-    expect(state).to_have_text("설치 안 함")
+    becomes("설치 안 함")
     assert screen.problems == []
