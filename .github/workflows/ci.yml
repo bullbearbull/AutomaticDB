@@ -30,14 +30,19 @@ jobs:
         run: uv run --frozen mypy
 
   test:
-    name: 시험 ${{ matrix.os }} py${{ matrix.python }}
+    name: 시험 ${{ matrix.system.os }} py${{ matrix.system.python }} (${{ matrix.part.name }})
     strategy:
       fail-fast: false
       matrix:
-        include:
+        system:
           - { os: ubuntu-latest, python: "3.11" }
           - { os: macos-latest, python: "3.13" }
-    runs-on: ${{ matrix.os }}
+        # 오래 걸리는 두 파일을 나눠 함께 돌린다. 새로 만든 파일은 "나머지"에 든다.
+        part:
+          - { name: 화면과 확장, tests: tests/test_screen.py tests/test_extensions.py }
+          - name: 나머지
+            tests: --ignore=tests/test_screen.py --ignore=tests/test_extensions.py
+    runs-on: ${{ matrix.system.os }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
@@ -45,7 +50,7 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          python-version: ${{ matrix.python }}
+          python-version: ${{ matrix.system.python }}
 
       - name: PostgreSQL 설치(리눅스)
         if: runner.os == 'Linux'
@@ -73,9 +78,10 @@ jobs:
       - name: 시험
         env:
           AUTOMATICDB_TEST_BROWSER: chrome
-        run: uv run --frozen pytest
+        run: uv run --frozen pytest --durations=10 ${{ matrix.part.tests }}
 
       - name: README의 "시작하기"
+        if: matrix.part.name == '나머지'
         shell: bash
         run: |
           uv run --frozen automaticdb start > "$RUNNER_TEMP/start.log" 2>&1 &
@@ -104,4 +110,4 @@ jobs:
           uv sync --frozen --no-editable
           sudo /opt/automaticdb/venv/bin/automaticdb setup-accounts
           sudo UV="$(command -v uv)" AUTOMATICDB_TEST_DEDICATED=1 \
-            /opt/automaticdb/venv/bin/python -m pytest
+            /opt/automaticdb/venv/bin/python -m pytest --durations=10 ${{ matrix.part.tests }}

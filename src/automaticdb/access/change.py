@@ -131,6 +131,38 @@ class RevealNumbers(Strict):
     ]
 
 
+#: 설치할 수 있는 확장. `extension/known.py`에 적은 것과 같다.
+ExtensionKey = Literal["etl"]
+_Version = Annotated[str, Field(max_length=64, pattern=r"^[0-9][0-9A-Za-z.!+]*$")]
+
+
+class InstallExtension(Strict):
+    """출처를 확인해 둔 확장을 설치하거나 새 버전으로 바꾼다. 받은 프로그램이 이 PC에서 돈다."""
+
+    action: Literal["extension.install"]
+    extension: ExtensionKey
+    version: _Version
+    #: 화면에서 본 바로 그 파일.
+    sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+
+
+class GoBackExtension(Strict):
+    """확장을 바로 앞에 쓰던 버전으로 되돌린다."""
+
+    action: Literal["extension.go_back"]
+    extension: ExtensionKey
+    version: _Version
+
+
+class RemoveExtension(Strict):
+    """확장을 지운다."""
+
+    action: Literal["extension.remove"]
+    extension: ExtensionKey
+    #: 확장이 저장한 자료도 지운다.
+    forget: bool
+
+
 Change = Annotated[
     AddDevice
     | RemoveDevice
@@ -138,7 +170,10 @@ Change = Annotated[
     | SetLoginPolicy
     | SetChangeDevices
     | HideOrDrop
-    | RevealNumbers,
+    | RevealNumbers
+    | InstallExtension
+    | GoBackExtension
+    | RemoveExtension,
     Field(discriminator="action"),
 ]
 read_change: TypeAdapter[Change] = TypeAdapter(Change)

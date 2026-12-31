@@ -62,6 +62,7 @@ const KO = {
     feeds: "프로그램 연동",
     passkeys: "패스키",
     tokens: "토큰",
+    extensions: "확장",
     settings: "설정",
   },
 
@@ -99,7 +100,7 @@ const KO = {
   // 처음 설정 창
   setup: {
     title: "처음 설정",
-    steps: { language: "언어", admin: "관리자", safety: "보안", ai: "AI 추천", connect: "프로그램 연결" },
+    steps: { language: "언어", admin: "관리자", safety: "보안", ai: "AI 추천", connect: "프로그램 연결", extensions: "확장" },
     back: "이전",
     next: "다음",
     later: "나중에",
@@ -120,6 +121,8 @@ const KO = {
     program: "프로그램 이름",
     connected: "토큰을 발급했습니다",
     connectedAbout: "토큰을 프로그램의 설정에 입력하세요. 프로그램이 데이터를 처음 보내면 '프로그램 연동'에 표시됩니다.",
+    extensionsTitle: "함께 쓸 프로그램을 설치할까요?",
+    extensionsAbout: "설치하지 않아도 됩니다. 나중에 '확장'에서 설치하고 삭제할 수 있습니다.",
     doneTitle: "설정을 마쳤습니다",
     doneAbout: "언어, 필요한 패스키 수, AI 추천은 '설정'에서, 패스키와 토큰은 '패스키'와 '토큰'에서 바꿀 수 있습니다.",
     howMany: (n) => `${count(n)}개`,
@@ -226,6 +229,98 @@ const KO = {
     syncedAllow: "허용",
   },
 
+  // 함께 쓰는 프로그램. `rest`는 아직 설치할 수 없는 것이라 화면에만 있다.
+  extensions: {
+    title: "확장",
+    about: "AutomaticDB와 함께 쓰는 프로그램을 설치합니다. 모두 이 PC에서 실행합니다.",
+    apart: "확장은 전용 계정으로 실행하므로 AutomaticDB의 데이터를 읽지 못합니다.",
+    shared:
+      "이 서버는 일반 사용자 계정으로 실행 중이라 확장도 같은 계정으로 실행합니다. " +
+      "설치한 프로그램은 이 계정으로 볼 수 있는 파일을 모두 읽을 수 있습니다.",
+    programs: {
+      etl:
+        "PDF나 한글 같은 문서에서 글과 표를 꺼내고, 엑셀 파일을 정리하고, 문서 내용을 검색하는 프로그램입니다. " +
+        "아직 AutomaticDB로 바로 보내지는 못합니다. 결과를 CSV 파일로 저장해 '파일 가져오기'에서 넣으세요.",
+    },
+    rest: {
+      name: "AutomaticREST",
+      about: "공개 API에서 데이터를 받아 AutomaticDB로 보내는 프로그램입니다.",
+      why: "아직 정식으로 배포되지 않아 여기서 설치할 수 없습니다. 배포되면 이 화면에서 설치할 수 있게 됩니다.",
+    },
+    locked: "설치할 수 없음",
+    unavailable: {
+      no_account: "확장을 실행할 계정이 없습니다. 서버 PC에서 `automaticdb setup-accounts`를 실행하고 다시 시작하세요.",
+      not_running: "확장을 관리하는 프로세스가 응답하지 않습니다. 계속되면 AutomaticDB를 실행한 터미널의 기록을 확인하세요.",
+    },
+    states: {
+      none: "설치 안 함",
+      looking: "확인 중",
+      changing: "작업 중",
+      starting: "시작하는 중",
+      running: "실행 중",
+      stopped: "중지됨",
+      failed: "실행하지 못함",
+      broken: "다시 설치 필요",
+    },
+    steps: {
+      looking: "최신 버전을 받아 출처를 확인하고 있습니다.",
+      fetching: "함께 필요한 파일을 받고 있습니다.",
+      placing: "설치하고 있습니다. 다른 화면으로 이동해도 계속합니다.",
+      trying: "실행되는지 확인하고 있습니다.",
+      removing: "삭제하고 있습니다.",
+    },
+    version: (version, date) => `버전 ${version} (${date} 배포)`,
+    install: "설치",
+    installAbout: (repository) =>
+      `'설치'를 누르면 PyPI에서 최신 버전을 받고, GitHub의 ${repository} 저장소에서 배포한 파일인지 확인합니다. ` +
+      "확인되면 패스키로 승인한 뒤 설치합니다.",
+    found: (version, date, repository) =>
+      `${version} 버전(${date} 배포)을 설치할 수 있습니다. GitHub의 ${repository} 저장소에서 배포한 파일임을 확인했습니다.`,
+    trial: "정식으로 나오기 전에 시험하는 버전(베타)입니다.",
+    skipped: {
+      too_new: (version) =>
+        `가장 새로운 ${version} 버전은 지금 사용하는 AutomaticDB와 맞지 않습니다. AutomaticDB를 업데이트한 뒤 다시 확인하세요.`,
+      too_old: (version) => `가장 새로운 ${version} 버전에는 여기서 설치하는 데 필요한 정보가 없습니다.`,
+      python: (version) => `가장 새로운 ${version} 버전은 AutomaticDB가 사용하는 Python 버전에서 실행되지 않습니다.`,
+    },
+    update: "업데이트",
+    look: "새 버전 확인",
+    newest: (time) => `최신 버전입니다. (${time} 확인)`,
+    open: "열기",
+    openLink: (name) => `${name} 열기`,
+    start: "시작",
+    stop: "중지",
+    again: "다시 설치",
+    goBack: (version) => `${version} 버전으로 되돌리기`,
+    backTitle: (name, version) => `${name} 프로그램을 ${version} 버전으로 되돌릴까요?`,
+    backAbout: "프로그램만 되돌리고 저장한 자료는 그대로 둡니다. 새 버전에서 저장한 자료는 이전 버전에서 열리지 않을 수 있습니다.",
+    back: "되돌리기",
+    remove: "삭제",
+    removeTitle: (name) => `${name} 프로그램을 삭제할까요?`,
+    removeAbout:
+      "프로그램이 저장한 자료에는 작업 기록과 가린 값을 되돌리는 키가 있습니다. " +
+      "프로그램만 삭제하면 자료가 남아 있어, 다시 설치하면 이어서 사용할 수 있습니다. 자료까지 삭제하면 되돌릴 수 없습니다.",
+    removeOnly: "프로그램만 삭제",
+    removeAll: "자료까지 모두 삭제",
+    withdrawn: "배포한 쪽에서 이 버전을 회수했습니다. 새 버전을 확인하세요.",
+    crashed: "여러 번 시도해도 실행되지 않아 멈췄습니다. '시작'을 누르면 다시 시도합니다. 원인은 AutomaticDB를 실행한 터미널에서 확인하세요.",
+    broken: "이 PC의 Python이 바뀌어 실행할 수 없습니다. 다시 설치하세요. 저장한 자료는 그대로 있습니다.",
+    failed: {
+      network: "필요한 파일을 받지 못했습니다. 인터넷 연결을 확인하고 다시 시도하세요. 어디에 연결하지 못했는지는 AutomaticDB를 실행한 터미널에 있습니다.",
+      no_release: "PyPI에 설치할 수 있는 버전이 없습니다.",
+      nothing_fits: "이 PC에 설치할 수 있는 버전이 없습니다.",
+      needs_update: "지금 사용하는 AutomaticDB와 맞는 버전이 없습니다. AutomaticDB를 먼저 업데이트하세요.",
+      not_genuine:
+        "받은 파일이 공식 저장소에서 배포한 것인지 확인하지 못해 설치하지 않았습니다. 다시 시도해도 같으면 설치하지 말고 배포한 쪽에 알리세요.",
+      no_space: "디스크 공간이 부족합니다. 2GB 이상 비우고 다시 시도하세요.",
+      not_placed: "설치하지 못했습니다. AutomaticDB를 실행한 터미널의 기록을 확인하세요.",
+      not_starting: "새로 설치한 버전이 실행되지 않아 이전 상태로 되돌렸습니다. 원인은 AutomaticDB를 실행한 터미널에서 확인하세요.",
+      not_stopped: "프로그램은 삭제했지만, 실행 중이던 것이 멈췄는지 확인하지 못했습니다. AutomaticDB를 다시 시작하세요.",
+      data_left: "프로그램은 삭제했지만, 저장한 자료를 모두 지우지는 못했습니다. AutomaticDB의 데이터 폴더에서 extensions 안을 확인하세요.",
+      interrupted: "작업하던 중에 AutomaticDB가 종료되어 마치지 못했습니다. 다시 시도하세요.",
+      python_changed: "이 PC의 Python이 바뀌어 다시 설치해야 합니다.",
+    },
+  },
   // 이 컴퓨터에서 실행하는 AI.
   ai: {
     title: "AI 추천",

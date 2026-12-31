@@ -43,6 +43,7 @@ def script(
         "ai",
         "app",
         "decide",
+        "extensions",
         "feed",
         "language",
         "load",

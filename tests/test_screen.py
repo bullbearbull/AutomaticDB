@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import re
 import tempfile
+from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -21,7 +22,8 @@ import automaticdb
 from automaticdb.ai.model import pick, total_memory
 from automaticdb.postgres import LOADER_ROLE
 from tests import fake_llama
-from tests.conftest import KEEPER, WEB, Server, as_account
+from tests.conftest import DEDICATED, KEEPER, WEB, Server, as_account
+from tests.fake_shop import Shelf
 from tests.feeding import Piece, Program
 
 BROWSER = os.environ.get("AUTOMATICDB_TEST_BROWSER")
@@ -91,28 +93,38 @@ class Screen:
 
 
 @pytest.fixture
-def screen(new_server: Callable[[], Server], request: pytest.FixtureRequest) -> Iterator[Screen]:
-    """브라우저의 언어는 따로 정하지 않으면 한국어이다."""
-    server = new_server()
-    server.start()
-    assert server.command("sample").returncode == 0
+def browse(request: pytest.FixtureRequest) -> Iterator[Callable[[Server], Screen]]:
+    """켜 둔 서버를 볼 브라우저를 연다. 언어는 따로 정하지 않으면 한국어이다."""
     with sync_playwright() as playwright:
         chosen = {"channel": "chrome"} if BROWSER == "chrome" else {"executable_path": BROWSER}
         browser = playwright.chromium.launch(**chosen)
         locale: str = getattr(request, "param", "ko-KR")
-        page = browser.new_page(locale=locale, viewport={"width": 1100, "height": 800})
-        page.set_default_timeout(15_000)
-        devices = page.context.new_cdp_session(page)
-        devices.send("WebAuthn.enable")
-        one = Screen(server, page, devices)
-        page.on("request", lambda request: one.requests.append(request.url))
-        page.on("pageerror", lambda error: one.problems.append(str(error)))
-        page.on(
-            "console",
-            lambda line: one.problems.append(line.text) if line.type == "error" else None,
-        )
-        yield one
+
+        def look(server: Server) -> Screen:
+            page = browser.new_page(locale=locale, viewport={"width": 1100, "height": 800})
+            page.set_default_timeout(15_000)
+            devices = page.context.new_cdp_session(page)
+            devices.send("WebAuthn.enable")
+            one = Screen(server, page, devices)
+            page.on("request", lambda request: one.requests.append(request.url))
+            page.on("pageerror", lambda error: one.problems.append(str(error)))
+            page.on(
+                "console",
+                lambda line: one.problems.append(line.text) if line.type == "error" else None,
+            )
+            return one
+
+        yield look
         browser.close()
+
+
+@pytest.fixture
+def screen(new_server: Callable[[], Server], browse: Callable[[Server], Screen]) -> Screen:
+    """지어낸 자료를 넣은 서버와 그것을 볼 브라우저."""
+    server = new_server()
+    server.start()
+    assert server.command("sample").returncode == 0
+    return browse(server)
 
 
 def start(screen: Screen) -> str:
@@ -125,6 +137,7 @@ def start(screen: Screen) -> str:
     screen.button("다음")
     screen.button("다음")
     screen.button("나중에")
+    screen.button("다음")
     screen.button("시작하기")
     screen.title("표")
     screen.button("패스키")
@@ -1308,6 +1321,7 @@ def test_the_whole_way_through_the_screen(screen: Screen) -> None:
     screen.button("다음")
     screen.button("다음")
     screen.button("나중에")
+    screen.button("다음")
     screen.button("시작하기")
     screen.button("패스키")
     screen.title("패스키")
@@ -1507,6 +1521,17 @@ def shown(screen: Screen) -> str:
     return text.replace("한국어", "")
 
 
+def test_scripts_do_not_take_each_others_names() -> None:
+    """화면의 스크립트는 이름을 함께 쓴다. 이름이 같은 함수는 오류 없이 앞의 것을 덮는다."""
+    declared = re.compile(r"^(?:async )?(?:function|const|let|class) (\w+)", re.MULTILINE)
+    folder = Path(__file__).parents[1] / "src" / "automaticdb" / "web" / "screen"
+    names = Counter(
+        name for file in folder.glob("*.js") for name in declared.findall(file.read_text())
+    )
+    assert len(names) > 100
+    assert [name for name, times in names.items() if times > 1] == []
+
+
 def test_both_languages_have_every_word(screen: Screen) -> None:
     page = screen.page
     page.goto(f"{screen.server.origin}/")
@@ -1536,7 +1561,7 @@ def test_both_languages_have_every_word(screen: Screen) -> None:
     assert {name.rstrip(".") for name in used} <= names
 
 
-@pytest.mark.parametrize("screen", ["en-US"], indirect=True)
+@pytest.mark.parametrize("browse", ["en-US"], indirect=True)
 def test_the_screen_speaks_english(screen: Screen) -> None:
     page, server = screen.page, screen.server
     hangul = re.compile("[가-힣]")
@@ -1578,6 +1603,11 @@ def test_the_screen_speaks_english(screen: Screen) -> None:
     screen.picture("e1-connect")
     assert not hangul.search(shown(screen))
     screen.button("Later")
+    screen.title("Install programs that work with AutomaticDB?")
+    expect(page.get_by_role("heading", name="AutomaticREST")).to_be_visible()
+    screen.picture("e1-extensions")
+    assert not hangul.search(shown(screen))
+    screen.button("Next")
     screen.title("You're all set")
     screen.picture("e1-done")
     assert not hangul.search(shown(screen))
@@ -1721,6 +1751,7 @@ def test_the_ai_is_turned_on_and_off(model: Path, screen: Screen) -> None:
     # 내려받는 동안 다른 일을 해도 된다.
     screen.button("다음")
     screen.button("나중에")
+    screen.button("다음")
     expect(page.locator("dl")).to_contain_text("내려받는 중")
     screen.button("시작하기")
     screen.button("설정")
@@ -2001,12 +2032,18 @@ def test_the_first_setup_leads_the_way(screen: Screen) -> None:
     piece = Piece("filings", ["no"], [("1",)], ["no"])
     assert Program(server, headers).one(piece)["state"] == "waiting"
 
-    # 토큰은 다시 보이지 않고, 마친 화면으로 이어진다.
+    # 토큰은 다시 보이지 않고, 다음 단계로 이어진다.
     page.reload()
+    screen.title("함께 쓸 프로그램을 설치할까요?")
+    step(screen, "확장")
+    expect(page.get_by_text("아직 정식으로 배포되지 않아")).to_be_visible()
+    screen.picture("s5-확장")
+    screen.button("다음")
     screen.title("설정을 마쳤습니다")
     expect(page.get_by_text(text)).to_have_count(0)
     expect(page.locator("dl")).to_contain_text("토큰 1개 발급")
-    screen.picture("s5-마침")
+    expect(page.locator("dl")).to_contain_text("설치 안 함")
+    screen.picture("s6-마침")
     screen.button("시작하기")
     screen.title("표")
     page.reload()
@@ -2029,6 +2066,7 @@ def test_the_setup_ends_when_someone_else_registered(screen: Screen) -> None:
     screen.button("다음")
     screen.button("다음")
     screen.button("나중에")
+    screen.button("다음")
     # 하나뿐인 패스키를 잃으면 어떻게 되는지 마지막에 알린다.
     expect(page.get_by_text("사용할 수 있는 패스키가 하나뿐입니다")).to_be_visible()
     screen.button("시작하기")
@@ -2082,4 +2120,120 @@ def test_the_setup_never_opens_for_data_already_in_use(screen: Screen) -> None:
     screen.title("패스키")
     page.reload()
     screen.title("표")
+    assert screen.problems == []
+
+
+def test_an_extension_is_installed_with_one_press(
+    new_server: Callable[[], Server], browse: Callable[[Server], Screen]
+) -> None:
+    server = new_server()
+    shelf = Shelf(server.home.parent / f"{server.home.name}-shop")
+    server.program = [str(shelf.code)]
+    server.start()
+    assert server.command("sample").returncode == 0
+    screen = browse(server)
+    page = screen.page
+    start(screen)
+    card = page.locator("section", has=page.get_by_role("heading", name="AutomaticETL"))
+    state = card.locator(".state")
+
+    # 환경을 만들어 채우고 켜는 일은 진짜로 한다. 느린 PC에서는 기본값인 5초를 넘긴다.
+    def becomes(text: str) -> None:
+        expect(state).to_have_text(text, timeout=60_000)
+
+    screen.button("확장")
+    screen.title("확장")
+    expect(state).to_have_text("설치 안 함")
+    if DEDICATED:
+        expect(page.get_by_text("전용 계정으로 실행하므로")).to_be_visible()
+    else:
+        expect(page.get_by_text("같은 계정으로 실행합니다")).to_be_visible()
+    # 배포되지 않은 것은 까닭을 알리고, 누를 것을 두지 않는다.
+    locked = page.locator("section", has=page.get_by_role("heading", name="AutomaticREST"))
+    expect(locked).to_contain_text("아직 정식으로 배포되지 않아")
+    expect(locked.get_by_role("button")).to_have_count(0)
+    screen.picture("x1-확장")
+
+    # 내놓은 것이 없거나 진짜가 아니면 까닭을 알리고, 다시 해 볼 수 있다.
+    screen.button("설치")
+    expect(card).to_contain_text("PyPI에 설치할 수 있는 버전이 없습니다")
+    shelf.put("0.3.0", "forged")
+    screen.button("다시 시도")
+    expect(card).to_contain_text("확인하지 못해 설치하지 않았습니다")
+    screen.picture("x2-진짜가 아님")
+
+    # 한 번 누르면 찾고, 확인하고, 패스키를 묻고, 놓고, 켠다.
+    shelf.put("0.4.0")
+    held: list[Route] = []
+    answer = re.compile("/v1/admin/confirmations/")
+    page.route(answer, held.append, times=1)
+    with page.expect_request(answer):
+        screen.button("다시 시도")
+    expect(card).to_contain_text("0.4.0 버전(2026. 12. 30. 배포)을 설치할 수 있습니다")
+    expect(page.locator("#message")).to_contain_text("패스키")
+    expect(state).to_have_text("설치 안 함")
+    screen.picture("x3-찾음")
+    held[0].continue_()
+    becomes("실행 중")
+    expect(card).to_contain_text("버전 0.4.0")
+    screen.picture("x4-실행 중")
+    # 화면이 스스로 묻는 것은 사람이 쓰는 것으로 치지 않는다.
+    with page.expect_request(re.compile("/v1/admin/extensions$")) as asked:
+        pass
+    assert asked.value.headers["x-automaticdb-watch"] == "1"
+    # 다른 주소의 화면이라 이 화면과 이어지지 않은 새 창으로 열린다.
+    with page.context.expect_page() as opened:
+        screen.button("열기")
+    expect(opened.value).to_have_title("ETL 0.4.0")
+    opened.value.close()
+
+    # 새 버전은 찾기만 하고, 바꾸는 것은 다시 누른다.
+    screen.button("새 버전 확인")
+    expect(card).to_contain_text("최신 버전입니다.")
+    shelf.put("0.6.0", contract=2)
+    screen.button("새 버전 확인")
+    expect(card).to_contain_text(
+        "가장 새로운 0.6.0 버전은 지금 사용하는 AutomaticDB와 맞지 않습니다"
+    )
+    shelf.put("0.5.0")
+    screen.button("새 버전 확인")
+    expect(card).to_contain_text("0.5.0 버전")
+    screen.picture("x5-새 버전")
+    screen.button("나중에")
+    expect(card).to_contain_text("버전 0.4.0")
+    screen.button("새 버전 확인")
+    screen.button("업데이트")
+    expect(card).to_contain_text("버전 0.5.0", timeout=60_000)
+    becomes("실행 중")
+    screen.button("0.4.0 버전으로 되돌리기")
+    screen.picture("x6-되돌리기")
+    screen.button("되돌리기")
+    expect(card).to_contain_text("버전 0.4.0", timeout=60_000)
+
+    screen.button("중지")
+    becomes("중지됨")
+    screen.button("시작")
+    becomes("실행 중")
+
+    # 다른 화면에 갔다 와도 하던 일이 이어진다.
+    shelf.feel("slow")
+    screen.button("새 버전 확인")
+    screen.button("업데이트")
+    expect(card).to_contain_text("함께 필요한 파일을 받고 있습니다")
+    screen.picture("x7-받는 중")
+    screen.button("표")
+    screen.title("표")
+    screen.button("확장")
+    expect(card).to_contain_text("함께 필요한 파일을 받고 있습니다")
+    screen.button("취소")
+    becomes("실행 중")
+
+    screen.button("삭제")
+    expect(card).to_contain_text("되돌릴 수 없습니다")
+    screen.picture("x8-삭제")
+    screen.button("취소")
+    becomes("실행 중")
+    screen.button("삭제")
+    screen.button("자료까지 모두 삭제")
+    becomes("설치 안 함")
     assert screen.problems == []

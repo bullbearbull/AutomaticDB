@@ -56,6 +56,8 @@ class Server:
         self.home = home
         #: 프로그램을 설치한 환경의 파이썬.
         self.python = python
+        #: 켤 때 파이썬에 줄 인자.
+        self.program = ["-m", "automaticdb"]
         self.output = home.parent / f"{home.name}.log"
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
@@ -82,7 +84,7 @@ class Server:
         with self.output.open("ab") as output:
             place = ["--home", str(self.home), "--port", str(self.port), *words]
             self.process = subprocess.Popen(
-                [self.python, "-m", "automaticdb", "start", *place],
+                [self.python, *self.program, "start", *place],
                 stdout=screen or output,
                 stderr=screen or output,
             )
@@ -219,8 +221,9 @@ with psycopg.connect(host=folder, dbname=database, user=role, autocommit=True) a
 def pids_of(server: Server, module: str) -> list[int]:
     """관리 프로세스가 켠 자식과, 그 자식이 켠 것들."""
     assert server.process is not None
+    # `-ww`가 없으면 긴 명령이 80자에서 잘린다.
     found = subprocess.run(
-        ["ps", "-Ao", "pid=,pgid=,ppid=,args="], capture_output=True, text=True, check=True
+        ["ps", "-Awwo", "pid=,pgid=,ppid=,args="], capture_output=True, text=True, check=True
     )
     rows = [line.split(None, 3) for line in found.stdout.splitlines()]
     leader = next(

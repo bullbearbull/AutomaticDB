@@ -12,6 +12,7 @@ from automaticdb.layout import DATABASE
 from automaticdb.postgres import LOADER_ROLE, READER_ROLE, STATE_ROLE, WEB_POOL_SIZE
 from automaticdb.web.helper import Helper
 from automaticdb.web.namer import Namer
+from automaticdb.web.programs import Programs
 
 
 @dataclass(frozen=True)
@@ -25,6 +26,8 @@ class Services:
     #: 이름을 지어 주는 AI와, 거기에 미리 물어 두는 일.
     helper: Helper
     namer: Namer
+    #: 함께 쓰는 프로그램.
+    programs: Programs
     site: Site
     #: 쿠키는 포트를 가리지 않으므로 이름에 포트를 넣는다.
     cookie: str
@@ -47,7 +50,9 @@ def _pool(folder: str, role: str, size: int = WEB_POOL_SIZE) -> AsyncConnectionP
     )
 
 
-def make_services(folder: str, port: str, site: Site, helper: Helper) -> Services:
+def make_services(
+    folder: str, port: str, site: Site, helper: Helper, programs: Programs
+) -> Services:
     # 하나는 AI에게 묻는 동안 쓴다.
     loader = _pool(folder, LOADER_ROLE, WEB_POOL_SIZE + 1)
     return Services(
@@ -56,6 +61,7 @@ def make_services(folder: str, port: str, site: Site, helper: Helper) -> Service
         loader=loader,
         helper=helper,
         namer=Namer(loader, helper),
+        programs=programs,
         site=site,
         cookie=f"automaticdb_{port}",
     )

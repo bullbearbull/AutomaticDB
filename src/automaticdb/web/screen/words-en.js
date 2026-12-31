@@ -44,6 +44,7 @@ const EN = {
     feeds: "Feeds",
     passkeys: "Passkeys",
     tokens: "Tokens",
+    extensions: "Extensions",
     settings: "Settings",
   },
 
@@ -80,7 +81,7 @@ const EN = {
 
   setup: {
     title: "First-time setup",
-    steps: { language: "Language", admin: "Admin", safety: "Security", ai: "AI suggestions", connect: "Connect a program" },
+    steps: { language: "Language", admin: "Admin", safety: "Security", ai: "AI suggestions", connect: "Connect a program", extensions: "Extensions" },
     back: "Back",
     next: "Next",
     later: "Later",
@@ -101,6 +102,8 @@ const EN = {
     program: "Program name",
     connected: "Token issued",
     connectedAbout: "Enter the token in your program's settings. The first time the program sends data, it appears in Feeds.",
+    extensionsTitle: "Install programs that work with AutomaticDB?",
+    extensionsAbout: "This is optional. You can install and remove them later in Extensions.",
     doneTitle: "You're all set",
     doneAbout: "You can change the language, the number of passkeys, and AI suggestions in Settings, and manage passkeys and tokens in Passkeys and Tokens.",
     howMany: (n) => count(n),
@@ -207,6 +210,97 @@ const EN = {
     syncedAllow: "Allow",
   },
 
+  extensions: {
+    title: "Extensions",
+    about: "Install programs that work with AutomaticDB. They all run on this computer.",
+    apart: "Extensions run under their own account and can't read AutomaticDB's data.",
+    shared:
+      "This server runs under a regular user account, so extensions run under the same account. " +
+      "An installed program can read any file this account can read.",
+    programs: {
+      etl:
+        "Extracts text and tables from documents such as PDF and HWP files, cleans up Excel files, and searches document contents. " +
+        "It can't send data to AutomaticDB directly yet. Save the results as a CSV file and add them in Import.",
+    },
+    rest: {
+      name: "AutomaticREST",
+      about: "Collects data from public APIs and sends it to AutomaticDB.",
+      why: "It hasn't been released yet, so it can't be installed here. Once it's released, you'll be able to install it on this page.",
+    },
+    locked: "Not available",
+    unavailable: {
+      no_account: "There's no account to run extensions. Run `automaticdb setup-accounts` on the server, then restart it.",
+      not_running: "The process that manages extensions isn't responding. If it keeps happening, check the log in the terminal where AutomaticDB is running.",
+    },
+    states: {
+      none: "Not installed",
+      looking: "Checking",
+      changing: "Working",
+      starting: "Starting",
+      running: "Running",
+      stopped: "Stopped",
+      failed: "Can't run",
+      broken: "Needs reinstalling",
+    },
+    steps: {
+      looking: "Downloading the latest version and checking where it came from.",
+      fetching: "Downloading the other files it needs.",
+      placing: "Installing. It continues if you go to another page.",
+      trying: "Checking that it runs.",
+      removing: "Removing.",
+    },
+    version: (version, date) => `Version ${version} (released ${date})`,
+    install: "Install",
+    installAbout: (repository) =>
+      `Install downloads the latest version from PyPI and checks that it was released from ${repository} on GitHub. ` +
+      "Then you approve it with your passkey.",
+    found: (version, date, repository) =>
+      `Version ${version} (released ${date}) is ready to install. It was released from ${repository} on GitHub.`,
+    trial: "This is a beta, released for testing before the final version.",
+    skipped: {
+      too_new: (version) =>
+        `The latest version, ${version}, doesn't work with your AutomaticDB. Update AutomaticDB, then check again.`,
+      too_old: (version) => `The latest version, ${version}, doesn't include the information needed to install it here.`,
+      python: (version) => `The latest version, ${version}, doesn't run on the Python version that AutomaticDB uses.`,
+    },
+    update: "Update",
+    look: "Check for updates",
+    newest: (time) => `You have the latest version. (Checked ${time})`,
+    open: "Open",
+    openLink: (name) => `Open ${name}`,
+    start: "Start",
+    stop: "Stop",
+    again: "Reinstall",
+    goBack: (version) => `Go back to ${version}`,
+    backTitle: (name, version) => `Go back to ${name} ${version}?`,
+    backAbout: "Only the program changes. Saved data stays, but data saved by the newer version might not open in the older one.",
+    back: "Go back",
+    remove: "Remove",
+    removeTitle: (name) => `Remove ${name}?`,
+    removeAbout:
+      "The program's saved data includes its history and the key that restores masked values. " +
+      "If you remove only the program, the data stays and you can pick up where you left off after reinstalling. Deleting the data can't be undone.",
+    removeOnly: "Remove the program only",
+    removeAll: "Remove the program and its data",
+    withdrawn: "This version was withdrawn by its publisher. Check for updates.",
+    crashed: "It didn't run after several tries, so it was stopped. Select Start to try again. The terminal where AutomaticDB is running shows the cause.",
+    broken: "Python on this computer changed, so it can't run. Reinstall it. Saved data is still there.",
+    failed: {
+      network: "Couldn't download the files it needs. Check your internet connection and try again. The terminal where AutomaticDB is running shows which address couldn't be reached.",
+      no_release: "There's no version on PyPI that can be installed.",
+      nothing_fits: "No version can be installed on this computer.",
+      needs_update: "No version works with your AutomaticDB. Update AutomaticDB first.",
+      not_genuine:
+        "It wasn't installed, because the file couldn't be confirmed as released from the official repository. If this keeps happening, don't install it and tell the publisher.",
+      no_space: "Not enough disk space. Free up at least 2GB and try again.",
+      not_placed: "Couldn't install it. Check the log in the terminal where AutomaticDB is running.",
+      not_starting: "The new version doesn't run, so nothing was changed. The terminal where AutomaticDB is running shows the cause.",
+      not_stopped: "The program was removed, but AutomaticDB couldn't confirm that it stopped running. Restart AutomaticDB.",
+      data_left: "The program was removed, but some of its saved data couldn't be deleted. Look in extensions in the AutomaticDB data folder.",
+      interrupted: "AutomaticDB was closed before this finished. Try again.",
+      python_changed: "Python on this computer changed, so it has to be reinstalled.",
+    },
+  },
   ai: {
     title: "AI suggestions",
     about:

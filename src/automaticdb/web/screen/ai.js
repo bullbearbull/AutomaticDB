@@ -77,7 +77,8 @@ function keepAsking(place, path, every, take) {
     if (!place.isConnected) return;
     let data = null;
     try {
-      ({ data } = await call(path));
+      // 사람이 쓰는 것이 아니라고 알린다. 화면을 켜 두기만 해도 로그인이 이어지면 안 된다.
+      ({ data } = await call(path, undefined, "GET", { "X-AutomaticDB-Watch": "1" }));
     } catch (error) {
       // 로그인이 끝났으면 다음에 누를 때 알린다.
       if (error instanceof ApiError && error.code === "not_authenticated") return;

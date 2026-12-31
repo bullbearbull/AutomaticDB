@@ -135,8 +135,8 @@ class ApiError extends Error {
 }
 
 // 파일은 그대로 보내고, 나머지는 JSON으로 보낸다.
-async function call(path, body, method = body === undefined ? "GET" : "POST") {
-  const headers = { "Accept-Language": language };
+async function call(path, body, method = body === undefined ? "GET" : "POST", extra = {}) {
+  const headers = { "Accept-Language": language, ...extra };
   const key = localStorage.getItem(PAGE_KEY);
   if (key) headers["X-AutomaticDB-Page"] = key;
   const isFile = body instanceof Blob;
@@ -259,7 +259,7 @@ async function logIn() {
   const asked = (await call("/v1/login", {})).data;
   const credential = await sign(asked.options);
   remember(await call(`/v1/login/${asked.login_id}`, { credential }));
-  await open();
+  await enter();
 }
 
 // 설정 코드로 하는 등록. 처음 온 관리자와, 기기를 모두 잃은 관리자가 쓴다.
@@ -288,7 +288,7 @@ function registration(isRecovery, after, back) {
 function showRecovery() {
   const after = async () => {
     localStorage.removeItem(SETUP_KEY);
-    await open(true);
+    await enter(true);
   };
   speaker.hidden = false;
   show(
@@ -310,11 +310,12 @@ const TABS = [
   [T.tabs.feeds, showFeeds],
   [T.tabs.passkeys, showDevices],
   [T.tabs.tokens, showTokens],
+  [T.tabs.extensions, showExtensions],
   [T.tabs.settings, showSettings],
 ];
 
 function frame(current, ...children) {
-  const hidden = { admin: [], editor: [], viewer: [showLoads, showFeeds] }[person.role];
+  const hidden = { admin: [], editor: [showExtensions], viewer: [showLoads, showFeeds, showExtensions] }[person.role];
   const tabs = TABS.filter(([, draw]) => !hidden.includes(draw));
   show(
     make(
@@ -335,7 +336,7 @@ function frame(current, ...children) {
 const AT_SETTINGS = "#settings";
 
 // 처음 설정을 하다 말았으면 이어서 하고, 되살렸거나 기기가 모자라면 기기 화면부터 연다.
-async function open(recovered = false) {
+async function enter(recovered = false) {
   const answer = await call("/v1/session");
   person = answer.data;
   who.textContent = person.name;
@@ -682,7 +683,7 @@ async function begin() {
     await goSetup(setupLeft() === "admin" ? "admin" : "language");
   } else if (localStorage.getItem(PAGE_KEY)) {
     try {
-      await open();
+      await enter();
     } catch (error) {
       if (!(error instanceof ApiError) || error.code !== "not_authenticated") throw error;
       forget();

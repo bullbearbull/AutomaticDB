@@ -509,4 +509,26 @@ REASONS: dict[Reason, tuple[str, Say, Say, Retry]] = {
         ),
         "after_fix",
     ),
+    "extensions_not_running": (
+        "unavailable",
+        Say(
+            "확장을 설치하는 프로세스가 응답하지 않습니다.",
+            "The process that installs extensions isn't responding.",
+        ),
+        Say(
+            "잠시 뒤에 다시 시도하세요. 계속되면 AutomaticDB를 실행한 터미널의 기록을 확인하세요.",
+            "Try again shortly. If it keeps happening, check the log in the terminal where "
+            "AutomaticDB is running.",
+        ),
+        "later",
+    ),
+    "extension_changed": (
+        "conflict",
+        Say(
+            "그 사이 확장의 상태가 바뀌어 하지 않았습니다.",
+            "The extension changed in the meantime, so nothing was done.",
+        ),
+        Say("확장 화면에서 다시 확인하세요.", "Check the Extensions screen again."),
+        "after_fix",
+    ),
 }

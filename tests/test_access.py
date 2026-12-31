@@ -7,13 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from automaticdb.layout import (
-    AI_ACCOUNT,
-    DB_ACCOUNT,
-    KEEPER_ACCOUNT,
-    WEB_ACCOUNT,
-    current_account,
-)
+from automaticdb.layout import ACCOUNTS, DB_ACCOUNT, current_account
 from automaticdb.postgres import (
     ACCESS_ROLE,
     ADMIN_ROLE,
@@ -45,9 +39,7 @@ for database in databases.split(","):
 
 @pytest.mark.parametrize(
     "account",
-    ["root", "nobody", DB_ACCOUNT, WEB_ACCOUNT, KEEPER_ACCOUNT, AI_ACCOUNT]
-    if DEDICATED
-    else [current_account()],
+    ["root", "nobody", *ACCOUNTS] if DEDICATED else [current_account()],
 )
 def test_only_the_middleware_can_connect(server: Server, account: str) -> None:
     databases = "automaticdb,postgres,template1"
@@ -185,7 +177,7 @@ def test_folders_are_closed_to_others(server: Server) -> None:
 
 
 @pytest.mark.skipif(not DEDICATED, reason="전용 계정 방식에만 있는 경계다")
-@pytest.mark.parametrize("account", ["nobody", WEB_ACCOUNT, KEEPER_ACCOUNT, AI_ACCOUNT])
+@pytest.mark.parametrize("account", ["nobody", *(one for one in ACCOUNTS if one != DB_ACCOUNT)])
 def test_other_accounts_cannot_read_the_data_folder(server: Server, account: str) -> None:
     answer = subprocess.run(
         ["ls", str(server.home / "postgres")],

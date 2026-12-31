@@ -221,6 +221,9 @@ mark { background: var(--caution); color: inherit; padding: 0 3px; }     /* 잠�
 /* 자료마다의 묶음 */
 .each { border-top: 1px solid var(--rule); padding: var(--s4) 0; }
 .each .tale { margin-top: var(--s2); }
+/* 확장마다의 묶음 */
+.extension { max-width: 60em; }
+.extension > :is(.run-head, h2) { margin: 0 0 var(--s2); }
 
 /* ---- 오래 걸리는 일: 막대 하나가 조각 하나, 높이가 그 조각의 행 수 ---- */
 .run { margin: var(--s8) 0 var(--s6); }
