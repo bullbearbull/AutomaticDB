@@ -155,6 +155,17 @@ def test_a_login_ends_by_itself(desk: tuple[Server, Device], age: str) -> None:
     server.log_in(device)
 
 
+def test_a_screen_left_open_does_not_keep_the_login(desk: tuple[Server, Device]) -> None:
+    server, device = desk
+    server.log_in(device)
+    late = "UPDATE access.session SET last_used_at = now() - interval '10 minutes'"
+    assert as_account(server, WEB, STATE_ROLE, late).returncode == 0
+    fresh = "SELECT max(last_used_at) > now() - interval '1 minute' FROM access.session"
+    for headers, expected in (({"X-AutomaticDB-Watch": "1"}, "False"), ({}, "True")):
+        assert server.call("/v1/session", headers=headers)[0] == 200
+        assert as_account(server, WEB, STATE_ROLE, fresh).stdout.strip() == expected
+
+
 def test_setup_codes(new_server: Callable[[], Server]) -> None:
     server = new_server()
     server.start()

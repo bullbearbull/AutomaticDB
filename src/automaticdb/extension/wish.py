@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import os
+import stat
 from pathlib import Path
 from typing import Annotated, TypeVar
 
@@ -44,6 +45,7 @@ class Done(BaseModel):
 
 
 _Shape = TypeVar("_Shape", bound=BaseModel)
+_LONGEST = 256 * 1024
 
 
 def wish_file(folder: Path, key: str) -> Path:
@@ -66,8 +68,17 @@ def write(file: Path, told: BaseModel, mode: int = 0o644) -> None:
 
 
 def read(file: Path, shape: type[_Shape]) -> _Shape | None:
-    """없거나 알아볼 수 없으면 None."""
+    """없거나 알아볼 수 없으면 None.
+
+    다른 계정이 적는 폴더에 있다. 보통 파일이 아니면 열다가 멈춰 있을 수 있어 읽지 않는다.
+    """
     try:
-        return shape.model_validate_json(file.read_bytes())
+        place = os.open(file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            if not stat.S_ISREG(os.fstat(place).st_mode):
+                return None
+            return shape.model_validate_json(os.read(place, _LONGEST))
+        finally:
+            os.close(place)
     except (OSError, ValidationError):
         return None

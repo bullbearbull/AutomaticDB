@@ -257,8 +257,12 @@ const EN = {
     found: (version, date, repository) =>
       `Version ${version} (released ${date}) is ready to install. It was released from ${repository} on GitHub.`,
     trial: "This is a beta, released for testing before the final version.",
-    skipped: (version) =>
-      `The newer version ${version} doesn't work with your AutomaticDB. Update AutomaticDB, then check again.`,
+    skipped: {
+      too_new: (version) =>
+        `The latest version, ${version}, doesn't work with your AutomaticDB. Update AutomaticDB, then check again.`,
+      too_old: (version) => `The latest version, ${version}, doesn't include the information needed to install it here.`,
+      python: (version) => `The latest version, ${version}, doesn't run on the Python version that AutomaticDB uses.`,
+    },
     update: "Update",
     look: "Check for updates",
     newest: (time) => `You have the latest version. (Checked ${time})`,
@@ -279,10 +283,10 @@ const EN = {
     removeOnly: "Remove the program only",
     removeAll: "Remove the program and its data",
     withdrawn: "This version was withdrawn by its publisher. Check for updates.",
-    crashed: "It kept stopping right after it started, so it's no longer being restarted. The terminal where AutomaticDB is running shows where the log is.",
+    crashed: "It didn't run after several tries, so it was stopped. Select Start to try again. The terminal where AutomaticDB is running shows the cause.",
     broken: "Python on this computer changed, so it can't run. Reinstall it. Saved data is still there.",
     failed: {
-      network: "Can't reach PyPI. Check your internet connection and try again.",
+      network: "Couldn't download the files it needs. Check your internet connection and try again. The terminal where AutomaticDB is running shows which address couldn't be reached.",
       no_release: "There's no version on PyPI that can be installed.",
       nothing_fits: "No version can be installed on this computer.",
       needs_update: "No version works with your AutomaticDB. Update AutomaticDB first.",
@@ -290,8 +294,9 @@ const EN = {
         "It wasn't installed, because the file couldn't be confirmed as released from the official repository. If this keeps happening, don't install it and tell the publisher.",
       no_space: "Not enough disk space. Free up at least 2GB and try again.",
       not_placed: "Couldn't install it. Check the log in the terminal where AutomaticDB is running.",
-      not_starting: "The new version doesn't run, so nothing was changed.",
-      not_removed: "Couldn't remove it. Try again.",
+      not_starting: "The new version doesn't run, so nothing was changed. The terminal where AutomaticDB is running shows the cause.",
+      not_stopped: "The program was removed, but AutomaticDB couldn't confirm that it stopped running. Restart AutomaticDB.",
+      data_left: "The program was removed, but some of its saved data couldn't be deleted. Look in extensions in the AutomaticDB data folder.",
       interrupted: "AutomaticDB was closed before this finished. Try again.",
       python_changed: "Python on this computer changed, so it has to be reinstalled.",
     },

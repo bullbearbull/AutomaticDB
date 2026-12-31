@@ -135,8 +135,8 @@ class ApiError extends Error {
 }
 
 // 파일은 그대로 보내고, 나머지는 JSON으로 보낸다.
-async function call(path, body, method = body === undefined ? "GET" : "POST") {
-  const headers = { "Accept-Language": language };
+async function call(path, body, method = body === undefined ? "GET" : "POST", extra = {}) {
+  const headers = { "Accept-Language": language, ...extra };
   const key = localStorage.getItem(PAGE_KEY);
   if (key) headers["X-AutomaticDB-Page"] = key;
   const isFile = body instanceof Blob;

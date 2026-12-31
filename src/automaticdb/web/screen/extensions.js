@@ -29,6 +29,8 @@ async function extensionsPart() {
 const extensionHead = (name, look, text) =>
   make("div", { className: "run-head" }, make("h2", {}, name), make("span", { className: `state ${look}`, role: "status" }, text));
 
+const skippedNote = ({ version, why }) => make("p", { className: "notice" }, T.extensions.skipped[why](version));
+
 // 아직 설치할 수 없는 것. 까닭을 적어 둔다.
 function lockedCard({ name, about, why }) {
   return make(
@@ -154,7 +156,7 @@ function extensionCard(first) {
       ];
     }
     if (one.offer) return [...parts, ...offered(one)];
-    if (one.skipped) parts.push(make("p", { className: "notice" }, T.extensions.skipped(one.skipped)));
+    if (one.skipped) parts.push(skippedNote(one.skipped));
     if (!one.version) {
       return [
         ...parts,
@@ -162,7 +164,7 @@ function extensionCard(first) {
         make(
           "p",
           { className: "actions" },
-          button(one.failure ? T.trouble.retry : T.extensions.install, install, { className: "main" }),
+          button(["data_left", "not_stopped", null].includes(one.failure) ? T.extensions.install : T.trouble.retry, install, { className: "main" }),
         ),
       ];
     }
@@ -190,7 +192,7 @@ function extensionCard(first) {
     return [
       make("p", {}, T.extensions.found(offer.version, day(offer.released_at), repository)),
       offer.trial ? make("p", { className: "notice" }, T.extensions.trial) : null,
-      skipped ? make("p", { className: "notice" }, T.extensions.skipped(skipped)) : null,
+      skipped ? skippedNote(skipped) : null,
       make(
         "p",
         { className: "actions" },

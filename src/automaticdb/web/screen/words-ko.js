@@ -277,8 +277,12 @@ const KO = {
     found: (version, date, repository) =>
       `${version} 버전(${date} 배포)을 설치할 수 있습니다. GitHub의 ${repository} 저장소에서 배포한 파일임을 확인했습니다.`,
     trial: "정식으로 나오기 전에 시험하는 버전(베타)입니다.",
-    skipped: (version) =>
-      `더 새로운 ${version} 버전은 지금 사용하는 AutomaticDB와 맞지 않습니다. AutomaticDB를 업데이트한 뒤 다시 확인하세요.`,
+    skipped: {
+      too_new: (version) =>
+        `가장 새로운 ${version} 버전은 지금 사용하는 AutomaticDB와 맞지 않습니다. AutomaticDB를 업데이트한 뒤 다시 확인하세요.`,
+      too_old: (version) => `가장 새로운 ${version} 버전에는 여기서 설치하는 데 필요한 정보가 없습니다.`,
+      python: (version) => `가장 새로운 ${version} 버전은 AutomaticDB가 사용하는 Python 버전에서 실행되지 않습니다.`,
+    },
     update: "업데이트",
     look: "새 버전 확인",
     newest: (time) => `최신 버전입니다. (${time} 확인)`,
@@ -299,10 +303,10 @@ const KO = {
     removeOnly: "프로그램만 삭제",
     removeAll: "자료까지 모두 삭제",
     withdrawn: "배포한 쪽에서 이 버전을 회수했습니다. 새 버전을 확인하세요.",
-    crashed: "실행하자마자 멈추는 일이 되풀이되어 더 실행하지 않습니다. 자세한 기록의 위치는 AutomaticDB를 실행한 터미널에 있습니다.",
+    crashed: "여러 번 시도해도 실행되지 않아 멈췄습니다. '시작'을 누르면 다시 시도합니다. 원인은 AutomaticDB를 실행한 터미널에서 확인하세요.",
     broken: "이 PC의 Python이 바뀌어 실행할 수 없습니다. 다시 설치하세요. 저장한 자료는 그대로 있습니다.",
     failed: {
-      network: "PyPI에 연결하지 못했습니다. 인터넷 연결을 확인하고 다시 시도하세요.",
+      network: "필요한 파일을 받지 못했습니다. 인터넷 연결을 확인하고 다시 시도하세요. 어디에 연결하지 못했는지는 AutomaticDB를 실행한 터미널에 있습니다.",
       no_release: "PyPI에 설치할 수 있는 버전이 없습니다.",
       nothing_fits: "이 PC에 설치할 수 있는 버전이 없습니다.",
       needs_update: "지금 사용하는 AutomaticDB와 맞는 버전이 없습니다. AutomaticDB를 먼저 업데이트하세요.",
@@ -310,8 +314,9 @@ const KO = {
         "받은 파일이 공식 저장소에서 배포한 것인지 확인하지 못해 설치하지 않았습니다. 다시 시도해도 같으면 설치하지 말고 배포한 쪽에 알리세요.",
       no_space: "디스크 공간이 부족합니다. 2GB 이상 비우고 다시 시도하세요.",
       not_placed: "설치하지 못했습니다. AutomaticDB를 실행한 터미널의 기록을 확인하세요.",
-      not_starting: "새로 설치한 버전이 실행되지 않아 이전 상태로 되돌렸습니다.",
-      not_removed: "삭제하지 못했습니다. 다시 시도하세요.",
+      not_starting: "새로 설치한 버전이 실행되지 않아 이전 상태로 되돌렸습니다. 원인은 AutomaticDB를 실행한 터미널에서 확인하세요.",
+      not_stopped: "프로그램은 삭제했지만, 실행 중이던 것이 멈췄는지 확인하지 못했습니다. AutomaticDB를 다시 시작하세요.",
+      data_left: "프로그램은 삭제했지만, 저장한 자료를 모두 지우지는 못했습니다. AutomaticDB의 데이터 폴더에서 extensions 안을 확인하세요.",
       interrupted: "작업하던 중에 AutomaticDB가 종료되어 마치지 못했습니다. 다시 시도하세요.",
       python_changed: "이 PC의 Python이 바뀌어 다시 설치해야 합니다.",
     },

@@ -2172,6 +2172,10 @@ def test_an_extension_is_installed_with_one_press(
     expect(state).to_have_text("실행 중")
     expect(card).to_contain_text("버전 0.4.0")
     screen.picture("x4-실행 중")
+    # 화면이 스스로 묻는 것은 사람이 쓰는 것으로 치지 않는다.
+    with page.expect_request(re.compile("/v1/admin/extensions$")) as asked:
+        pass
+    assert asked.value.headers["x-automaticdb-watch"] == "1"
     # 다른 주소의 화면이라 이 화면과 이어지지 않은 새 창으로 열린다.
     with page.context.expect_page() as opened:
         screen.button("열기")
@@ -2181,6 +2185,11 @@ def test_an_extension_is_installed_with_one_press(
     # 새 버전은 찾기만 하고, 바꾸는 것은 다시 누른다.
     screen.button("새 버전 확인")
     expect(card).to_contain_text("최신 버전입니다.")
+    shelf.put("0.6.0", contract=2)
+    screen.button("새 버전 확인")
+    expect(card).to_contain_text(
+        "가장 새로운 0.6.0 버전은 지금 사용하는 AutomaticDB와 맞지 않습니다"
+    )
     shelf.put("0.5.0")
     screen.button("새 버전 확인")
     expect(card).to_contain_text("0.5.0 버전")

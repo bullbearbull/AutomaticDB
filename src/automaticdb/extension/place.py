@@ -11,10 +11,12 @@ import os
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
 
+from automaticdb.extension.family import end_descendants
 from automaticdb.extension.shop import Stopped
 from automaticdb.postgres import child_environment
 from automaticdb.process import say
@@ -66,9 +68,22 @@ def _pip(place: Path) -> list[str]:
     return [*_PIP, "--python", str(place / "bin" / "python")]
 
 
+def temporary_folder() -> Path:
+    """도구들이 받던 것을 잠깐 두는 곳. 도중에 멈추면 남으므로 이쪽 폴더에 둔다."""
+    return Path(os.environ["HOME"]) / "tmp"
+
+
 def _run(command: list[str], folder: Path, stop: threading.Event) -> None:
+    temporary_folder().mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(
+        dir=temporary_folder(), ignore_cleanup_errors=True
+    ) as temporary:
+        _run_with(command, folder, temporary, stop)
+
+
+def _run_with(command: list[str], folder: Path, temporary: str, stop: threading.Event) -> None:
     outside = {name: os.environ[name] for name in _OUTSIDE if name in os.environ}
-    settings = {"HOME": os.environ["HOME"], "PIP_CONFIG_FILE": os.devnull}
+    settings = {"HOME": os.environ["HOME"], "PIP_CONFIG_FILE": os.devnull, "TMPDIR": temporary}
     process = subprocess.Popen(
         command,
         cwd=folder,
@@ -78,7 +93,6 @@ def _run(command: list[str], folder: Path, stop: threading.Event) -> None:
         stderr=subprocess.PIPE,
         # 놓은 것은 프로그램의 계정이 읽어야 한다. 쓰는 것은 이쪽만 한다.
         umask=0o022,
-        start_new_session=True,
     )
     try:
         deadline = time.monotonic() + _LIMIT_S
@@ -93,8 +107,10 @@ def _run(command: list[str], folder: Path, stop: threading.Event) -> None:
                     raise NotPlaced from None
     finally:
         if process.poll() is None:
-            # `pip`은 만든 환경의 파이썬으로 자신을 한 번 더 켠다.
-            os.killpg(process.pid, signal.SIGKILL)
+            # `pip`은 자신을 한 번 더 켠다. 더 켜지 못하게 세우고 함께 끝낸다.
+            process.send_signal(signal.SIGSTOP)
+            end_descendants(process.pid)
+            process.kill()
             process.wait()
     if process.returncode != 0:
         say(f"확장을 설치하지 못했습니다: {trouble.decode(errors='replace').strip()[-2000:]}")

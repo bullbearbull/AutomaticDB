@@ -12,15 +12,17 @@ import json
 import shutil
 import sys
 import threading
+import time
 import zipfile
 from pathlib import Path
 from typing import Any
 
 _LIBRARY = "adb_test_library-1.0-py3-none-any.whl"
 
-#: 확장인 척하는 프로그램. `read`로 파일이 열리는지, `write`로 폴더에 쓸 수 있는지 답한다.
+#: 확장인 척하는 프로그램. `read`로 파일이 열리는지, `write`로 폴더에 쓸 수 있는지, `connect`로
+#: 소켓에 닿는지, `link`로 파일을 제 폴더에 이어 붙일 수 있는지 답한다. `spawn`이면 다른 것도 켠다.
 _PROGRAM = """
-import http.server, json, os, pathlib, sys, urllib.parse
+import http.server, json, os, pathlib, socket, subprocess, sys, urllib.parse
 import adb_test_library
 
 VERSION, HOW = {version!r}, {how!r}
@@ -37,6 +39,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             told["list"] = attempt(lambda: os.listdir(asked["list"]))
         if "write" in asked:
             told["write"] = attempt(lambda: pathlib.Path(asked["write"], "mark").touch())
+        if "connect" in asked:
+            line = socket.socket(socket.AF_UNIX)
+            told["connect"] = attempt(lambda: line.connect(asked["connect"]))
+        if "link" in asked:
+            told["link"] = attempt(lambda: os.link(asked["link"], "linked"))
+        if "spawn" in asked:
+            told["spawn"] = spawn()
         if "die" in asked:
             os._exit(1)
         body = f"<title>ETL {{VERSION}}</title><p id=told>{{json.dumps(told)}}</p>"
@@ -48,6 +57,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
 
+def spawn():
+    sleep = ["sleep", "600"]
+    own = [subprocess.Popen(sleep, start_new_session=apart).pid for apart in (False, True)]
+    # 어미가 먼저 끝난 것. 무리까지 따로 두면 리눅스에서만 찾을 수 있다.
+    for apart in (False, True) if sys.platform == "linux" else (False,):
+        command = ["sh", "-c", "sleep 600 >/dev/null & echo $!"]
+        own.append(int(subprocess.check_output(command, start_new_session=apart)))
+    return own
+
 def attempt(work):
     try:
         work()
@@ -57,8 +75,8 @@ def attempt(work):
 
 def main():
     if sys.argv[1:] == ["--version"]:
-        if HOW == "broken":
-            sys.exit(3)
+        if HOW == "broken" or pathlib.Path.home().joinpath("not now").exists():
+            sys.exit("시험 삼아 켜지지 않는다")
         print("autoetl", "0.0.1" if HOW == "other version" else VERSION)
         return
     if HOW == "dies":
@@ -121,7 +139,10 @@ class Shelf:
         self._save()
 
     def feel(self, mood: str) -> None:
-        """`offline`이면 닿지 않고, `slow`이면 딸린 것을 받는 데서 멈춰 있고, 비우면 보통이다."""
+        """`offline`이면 닿지 않고, `slow`이면 딸린 것을 받는 데서 멈춰 있고, 비우면 보통이다.
+
+        `stuck`이면 `slow`와 같지만 멈추라고 해도 몇 초 더 멈춰 있다.
+        """
         self._mood = mood
         self._save()
 
@@ -181,7 +202,7 @@ def _install(folder: Path) -> None:
     def shelf() -> dict[str, Any]:
         told: dict[str, Any] = json.loads((folder / "shelf.json").read_text())
         if told["mood"] == "offline":
-            raise shop.NotReached
+            raise shop.NotReached("pypi.example: 닿지 않음")
         return told
 
     def list_releases(*_: Any) -> list[shop.Release]:
@@ -205,8 +226,10 @@ def _install(folder: Path) -> None:
             raise proof.NotGenuine("시험")
 
     def fetch_libraries(_place: Path, _listed: Path, kept: Path, stop: threading.Event) -> None:
-        if shelf()["mood"] == "slow":
+        mood = shelf()["mood"]
+        if mood in ("slow", "stuck"):
             stop.wait()
+            time.sleep(4 if mood == "stuck" else 0)
             raise shop.Stopped
         shutil.copy(folder / _LIBRARY, kept)
 

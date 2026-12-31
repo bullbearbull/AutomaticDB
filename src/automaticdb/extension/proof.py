@@ -89,7 +89,7 @@ def check(file: Path, provenance: bytes, extension: Extension, *, offline: bool 
         try:
             kind, _ = proof.verify(source, what, offline=offline)
         except TUFError as error:
-            raise Unreachable from error
+            raise Unreachable(f"서명 확인용 열쇠(tuf-repo-cdn.sigstore.dev): {error}") from error
         except (AttestationError, SigstoreError, ValueError) as error:
             trouble = error
             continue

@@ -23,6 +23,8 @@ from automaticdb.web.services import services
 #:
 #: 쿠키는 포트를 가리지 않으므로, 이 주소의 화면만 갖는 값이 함께 와야 로그인으로 본다.
 PAGE_HEADER = "X-AutomaticDB-Page"
+#: 화면이 사람 없이 스스로 묻는 것. 이것만으로는 쓰고 있는 것으로 보지 않는다.
+WATCH_HEADER = "X-AutomaticDB-Watch"
 
 
 @dataclass(frozen=True)
@@ -106,7 +108,9 @@ async def identify(
     if not secret or not page_key:
         raise _unknown()
     async with services(request).state.connection() as conn:
-        return await _read_session(conn, digest(secret), digest(page_key))
+        return await _read_session(
+            conn, digest(secret), digest(page_key), is_watching=WATCH_HEADER in request.headers
+        )
 
 
 async def identify_person(caller: Annotated[Person | Token, Depends(identify)]) -> Person:
@@ -122,7 +126,9 @@ AnyCaller = Annotated[Person | Token, Depends(identify)]
 LoggedIn = Annotated[Person, Depends(identify_person)]
 
 
-async def _read_session(conn: psycopg.AsyncConnection, session: bytes, page: bytes) -> Person:
+async def _read_session(
+    conn: psycopg.AsyncConnection, session: bytes, page: bytes, *, is_watching: bool
+) -> Person:
     cursor = await conn.execute(
         """
         SELECT a.account_id, a.name, a.role, s.device_id,
@@ -139,7 +145,7 @@ async def _read_session(conn: psycopg.AsyncConnection, session: bytes, page: byt
     if row is None:
         raise _unknown()
     account_id, name, role, device_id, stale = row
-    if stale:
+    if stale and not is_watching:
         await conn.execute(
             "UPDATE access.session SET last_used_at = now() WHERE session_hash = %s", [session]
         )

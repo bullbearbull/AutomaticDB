@@ -14,6 +14,7 @@ from email.message import Message
 from http.client import HTTPException
 from pathlib import Path
 from typing import IO, Annotated
+from urllib.parse import urlsplit
 
 from packaging.utils import InvalidWheelFilename, parse_wheel_filename
 from packaging.version import Version
@@ -98,7 +99,7 @@ def list_releases(package: str, stop: threading.Event) -> list[Release]:
     try:
         found = _List.model_validate_json(text)
     except ValidationError as error:
-        raise NotReached from error
+        raise NotReached(f"{_INDEX}의 목록을 읽을 수 없습니다") from error
     return [release for file in found.files if (release := _release(package, file)) is not None]
 
 
@@ -131,7 +132,7 @@ def read_proof(package: str, release: Release, stop: threading.Event) -> bytes:
 def fetch(release: Release, folder: Path, stop: threading.Event) -> Path:
     content = _read(release.url, "*/*", _LONGEST_WHEEL, stop)
     if hashlib.sha256(content).hexdigest() != release.sha256:
-        raise NotReached
+        raise NotReached(f"{release.file}의 해시가 목록과 다릅니다")
     place = folder / release.file
     place.write_bytes(content)
     return place
@@ -139,6 +140,7 @@ def fetch(release: Release, folder: Path, stop: threading.Event) -> Path:
 
 def _read(address: str, kind: str, limit: int, stop: threading.Event) -> bytes:
     request = urllib.request.Request(address, headers={"Accept": kind, "User-Agent": "automaticdb"})
+    host = urlsplit(address).hostname
     parts: list[bytes] = []
     size = 0
     try:
@@ -148,11 +150,11 @@ def _read(address: str, kind: str, limit: int, stop: threading.Event) -> bytes:
                     raise Stopped
                 size += len(chunk)
                 if size > limit:
-                    raise NotReached
+                    raise NotReached(f"{host}에서 받는 것이 너무 큽니다")
                 parts.append(chunk)
     except urllib.error.HTTPError as error:
         error.close()
-        raise (NotThere if error.code == 404 else NotReached) from error
+        raise (NotThere if error.code == 404 else NotReached)(f"{host}: {error}") from error
     except (OSError, HTTPException) as error:
-        raise NotReached from error
+        raise NotReached(f"{host}: {error}") from error
     return b"".join(parts)

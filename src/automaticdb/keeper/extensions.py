@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 import psycopg
@@ -18,6 +19,8 @@ from automaticdb.keeper.database import Refusal, record
 ExtensionChange = InstallExtension | GoBackExtension | RemoveExtension
 
 _ANSWER_LIMIT_S = 3.0
+#: 놓는 쪽이 이 안에 시작하지 못하면 하지 않는다. 거절한 뒤에 뒤늦게 하면 안 되므로 위보다 짧다.
+_START_LIMIT_S = 1.5
 
 
 class _Taken(BaseModel):
@@ -39,7 +42,11 @@ def apply(
             told = f"{name}을(를) {also}삭제하도록 허용했습니다."
     # 시킨 뒤에 기록하지 못하는 일이 없게 먼저 적는다. 거절되면 이 기록도 되돌린다.
     record(conn, account_id, change.action, change.model_dump(exclude={"action"}), told)
-    asked = {"do": change.action.removeprefix("extension."), **change.model_dump()}
+    asked = {
+        "do": change.action.removeprefix("extension."),
+        "until": time.monotonic() + _START_LIMIT_S,
+        **change.model_dump(),
+    }
     answer = ask_and_wait(order, asked, _ANSWER_LIMIT_S, _Taken)
     if answer is None:
         raise Refusal("extensions_not_running")

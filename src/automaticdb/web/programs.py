@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from automaticdb.ask import ask
 from automaticdb.extension.install import Failure, Step
 from automaticdb.extension.known import Extension
+from automaticdb.extension.manifest import Misfit
 from automaticdb.extension.run import State
 
 _Shape = TypeVar("_Shape", bound=BaseModel)
@@ -25,6 +26,11 @@ class _Offer(BaseModel):
     trial: bool
 
 
+class _Skipped(BaseModel):
+    version: str
+    why: Misfit
+
+
 class _Placed(BaseModel):
     """놓는 쪽의 답."""
 
@@ -36,7 +42,8 @@ class _Placed(BaseModel):
     step: Step | None
     failure: Failure | None
     offer: _Offer | None
-    skipped: str | None
+    #: 가장 새 버전인데 맞지 않아 건너뛴 것.
+    skipped: _Skipped | None
     checked_at: str | None
 
 

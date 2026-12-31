@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import errno
 import json
 import os
 import pwd
@@ -11,10 +12,12 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
+import time
 import urllib.error
 import urllib.request
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, get_args
 from urllib.parse import urlencode
@@ -23,10 +26,12 @@ import pytest
 from packaging.version import Version
 
 from automaticdb.access.change import ExtensionKey
-from automaticdb.extension import proof, versions
+from automaticdb.extension import install, place, proof, versions
 from automaticdb.extension.known import ETL, EXTENSIONS, Extension
 from automaticdb.extension.manifest import DoesNotFit, read, read_pins
-from automaticdb.extension.shop import Release
+from automaticdb.extension.shop import Release, Stopped
+from automaticdb.extension.wish import Done, Program, Wish, write
+from automaticdb.extension.wish import read as read_told
 from automaticdb.layout import EXTENSION_ACCOUNTS, INSTALL_ACCOUNT
 from tests.conftest import (
     DEDICATED,
@@ -154,13 +159,13 @@ def test_a_changed_proof_is_refused() -> None:
         (material, "transparency_entries", []),
         (material, "certificate", material["certificate"][:-8] + "AAAAAAA="),
     ]
-    for place, name, value in cases:
-        before = place[name]
+    for part, name, value in cases:
+        before = part[name]
         assert before != value
-        place[name] = value
+        part[name] = value
         with pytest.raises(proof.NotGenuine):
             _check(told=json.dumps(told).encode())
-        place[name] = before
+        part[name] = before
     assert json.dumps(attestation) == kept
     _check(told=json.dumps(told).encode())
     for nothing in (b"", b"{}", b"[]", b'{"version": 1, "attestation_bundles": []}'):
@@ -230,6 +235,141 @@ def test_a_version_that_does_not_fit_says_why(tmp_path: Path) -> None:
 
 def test_the_screen_and_the_keeper_know_the_same_extensions() -> None:
     assert set(get_args(ExtensionKey)) == set(EXTENSIONS) == set(EXTENSION_ACCOUNTS)
+
+
+# --- 놓는 쪽만 따로 ---
+
+
+class Bench:
+    """이미 하나를 놓아 둔 놓는 쪽. 켜는 쪽은 시험이 대신한다."""
+
+    def __init__(self, folder: Path) -> None:
+        self.folder = folder
+        for name in ("install/kept/etl/0.3.0", "programs/etl/0.3.0-1/bin", "etl"):
+            (folder / name).mkdir(parents=True)
+        (folder / "programs" / "etl" / "0.3.0-1" / "bin" / "python").touch()
+        program = Program(version="0.3.0", folder="0.3.0-1", check=["--version"], screen=["ui"])
+        now = install.Installed(
+            sha256="", released_at="", python=place.this_python(), program=program
+        )
+        self.record = folder / "install" / "etl.json"
+        self.record.write_text(json.dumps({"now": now.model_dump()}))
+        self.wish = folder / "programs" / "etl.json"
+        self.done = folder / "etl" / "done.json"
+        write(self.wish, Wish(serial=1, program=program))
+        self.installer = install.Installer(ETL, folder)
+
+    def remove(self, *, late: bool = False) -> bool:
+        return self.installer.remove(time.monotonic() + (-1 if late else 5), forget=False)
+
+    def settled(self) -> dict[str, Any]:
+        wait_for(lambda: self.installer.status()["step"] is None, "하던 일")
+        return self.installer.status()
+
+    def say_done(self) -> None:
+        """적힌 대로 했다고 답한다."""
+        wait_for(lambda: self._asked().serial > 1, "켜는 쪽에 시키기")
+        write(self.done, Done(serial=self._asked().serial, ok=True))
+
+    def _asked(self) -> Wish:
+        wish = read_told(self.wish, Wish)
+        assert wish is not None
+        return wish
+
+
+@pytest.fixture
+def bench(tmp_path: Path) -> Iterator[Bench]:
+    made = Bench(tmp_path / "extensions")
+    yield made
+    made.installer.finish()
+
+
+def test_a_late_order_is_not_carried_out(bench: Bench) -> None:
+    assert not bench.remove(late=True)
+    told = bench.installer.status()
+    assert (told["step"], told["version"]) == (None, "0.3.0")
+    assert not json.loads(bench.record.read_text())["busy"]
+
+
+def test_giving_up_does_not_hold_up_others(bench: Bench) -> None:
+    going, enough = threading.Event(), threading.Event()
+
+    def stuck() -> None:
+        going.set()
+        enough.wait(20)
+        raise Stopped
+
+    assert bench.installer._begin("fetching", stuck)
+    going.wait(5)
+    cancel = threading.Thread(target=bench.installer.cancel)
+    cancel.start()
+    started = time.monotonic()
+    assert not bench.remove()
+    assert bench.installer.status()["step"] == "fetching"
+    assert time.monotonic() - started < 2
+    assert cancel.is_alive()
+    enough.set()
+    cancel.join(5)
+    assert bench.installer.status()["step"] is None
+
+
+def test_a_full_disk_does_not_block_what_comes_next(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def full(*_: Any) -> None:
+        raise OSError(errno.ENOSPC, "시험")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(install, "write", full)
+        assert bench.remove()
+        told = bench.settled()
+        assert (told["version"], told["failure"]) == ("0.3.0", "no_space")
+    assert bench.remove()
+    bench.say_done()
+    told = bench.settled()
+    assert (told["version"], told["failure"]) == (None, None)
+
+
+@pytest.mark.parametrize("trick", ["nothing", "pipe", "link", "endless"])
+def test_the_extension_cannot_keep_itself_from_being_removed(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch, trick: str
+) -> None:
+    monkeypatch.setattr(install, "_TRY_LIMIT_S", 1.0)
+    match trick:
+        case "pipe":
+            os.mkfifo(bench.done)
+        case "link":
+            elsewhere = bench.folder / "elsewhere"
+            write(elsewhere, Done(serial=2, ok=True))
+            bench.done.symlink_to(elsewhere)
+        case "endless":
+            bench.done.write_text(" " * (1024 * 1024) + '{"serial": 2, "ok": true}')
+    assert bench.remove()
+    told = bench.settled()
+    assert (told["version"], told["failure"]) == (None, "not_stopped")
+    assert not list((bench.folder / "programs" / "etl").iterdir())
+
+
+def test_a_tool_is_ended_with_everything_it_started(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    stop = threading.Event()
+    seen = tmp_path / "pids"
+    command = f"touch $TMPDIR/part; sleep 600 & echo $$ $! > {seen}.new; mv {seen}.new {seen}; wait"
+
+    def give_up() -> None:
+        wait_for(seen.exists, "켜기")
+        stop.set()
+
+    other = threading.Thread(target=give_up)
+    other.start()
+    with pytest.raises(Stopped):
+        place._run(["sh", "-c", command], tmp_path, stop)
+    other.join()
+    for pid in map(int, seen.read_text().split()):
+        wait_for(lambda pid=pid: not _is_alive(pid), "끝나기")  # type: ignore[misc]
+    assert not list(place.temporary_folder().iterdir())
 
 
 # --- 서버에서 ---
@@ -387,6 +527,10 @@ def test_a_version_that_does_not_run_changes_nothing(office: Office) -> None:
         assert (done["version"], done["failure"]) == ("0.3.0", "not_starting")
         assert office.running()["before"] is None
         assert office.visit()["version"] == "0.3.0"
+    # 까닭은 터미널에 남는다.
+    said = office.server.output.read_text()
+    assert "시험 삼아 켜지지 않는다" in said
+    assert "autoetl 0.0.1" in said
     # 실패한 까닭은 치울 수 있다.
     assert office.do("cancel")["failure"] is None
 
@@ -405,11 +549,22 @@ def test_only_versions_that_fit_are_offered(office: Office) -> None:
     assert office.look()["failure"] == "needs_update"
     office.shelf.put("0.4.0")
     done = office.look()
-    assert (done["offer"]["version"], done["skipped"], done["failure"]) == ("0.4.0", "0.5.0", None)
+    skipped = {"version": "0.5.0", "why": "too_new"}
+    assert (done["offer"]["version"], done["skipped"], done["failure"]) == ("0.4.0", skipped, None)
     office.do("cancel")
-    assert office.told()["offer"] is None
+    told = office.told()
+    assert (told["offer"], told["skipped"]) == (None, None)
+
+    # 쓰는 것이 있으면, 더 새것이 맞지 않는 것은 틀린 것이 아니다.
+    office.install()
+    office.shelf.put("0.6.0", python=">=9")
+    done = office.look()
+    skipped = {"version": "0.6.0", "why": "python"}
+    assert (done["skipped"], done["failure"], done["checked_at"]) == (skipped, None, None)
+
     office.shelf.feel("offline")
     assert office.look()["failure"] == "network"
+    assert "pypi.example" in office.server.output.read_text()
 
 
 def test_a_withdrawn_version_is_told(office: Office) -> None:
@@ -470,6 +625,70 @@ def test_an_extension_that_dies_does_not_take_the_server(office: Office) -> None
     os.kill(runner, signal.SIGKILL)
     wait_for(lambda: not _is_alive(program), "남은 확장 끄기")
     office.running()
+
+
+def test_nothing_an_extension_started_is_left_behind(office: Office) -> None:
+    office.shelf.put("0.3.0")
+    office.install()
+
+    def started() -> list[int]:
+        office.running()
+        found: list[int] = office.visit(spawn="1")["spawn"]
+        assert all(map(_is_alive, found))
+        return found
+
+    def gone(found: list[int]) -> None:
+        wait_for(lambda: not any(map(_is_alive, found)), "딸린 것까지 끝나기")
+
+    first = started()
+    assert office.do("stop")["state"] == "stopped"
+    gone(first)
+    office.do("start")
+    second = started()
+    if sys.platform == "linux":
+        # 혼자 죽어도 마찬가지다. macOS에서는 따로 떨어져 나간 것을 찾을 수 없다.
+        with pytest.raises((OSError, ValueError)):
+            office.visit(die="1")
+        gone(second)
+        second = started()
+    assert office.change("remove", forget=False)[0] == 200
+    assert office.settled()["failure"] is None
+    gone(second)
+
+
+def test_a_version_that_was_refused_is_tried_again(office: Office) -> None:
+    office.shelf.put("0.3.0")
+    office.install()
+    office.running()
+    office.server.stop()
+    # 켜 보았는데 안 되었다고 적혀 있어도, 다시 켜면 한 번 더 해 본다.
+    trouble = office.data / "not now"
+    trouble.touch()
+    done = office.data.parent / "done.json"
+    done.write_text(done.read_text().replace("true", "false"))
+    office.server.start()
+    wait_for(lambda: office.told()["state"] == "failed", "켜 보기")
+    assert "시험 삼아 켜지지 않는다" in office.server.output.read_text()
+    trouble.unlink()
+    office.do("start")
+    office.running()
+
+
+def test_saved_data_is_deleted_even_if_it_is_locked(office: Office) -> None:
+    office.shelf.put("0.3.0")
+    office.install()
+    office.running()
+    locked = office.data / "locked"
+    (locked / "inner").mkdir(parents=True)
+    (locked / "inner" / "file").touch()
+    if DEDICATED:
+        for path in (locked, locked / "inner", locked / "inner" / "file"):
+            shutil.chown(path, EXTENSION_ACCOUNTS["etl"])
+    (locked / "inner").chmod(0o500)
+    locked.chmod(0)
+    assert office.change("remove", forget=True)[0] == 200
+    assert office.settled()["failure"] is None
+    assert not office.data.exists()
 
 
 def _is_alive(pid: int) -> bool:
@@ -586,7 +805,17 @@ def test_the_extension_sees_only_its_own_place(office: Office) -> None:
     if not DEDICATED and sys.platform != "darwin":
         return
     for closed in ("postgres", "keys", "extensions/install", "extensions/order", "ai"):
-        assert not office.visit(list=str(home / closed))["list"], closed
+        told = office.visit(list=str(home / closed), write=str(home / closed))
+        assert not told["list"] and not told["write"], closed
+    for file in (*(home / "keys").iterdir(), home / "postgres" / "data" / "PG_VERSION"):
+        # 자기 폴더로 이어 붙여서도 읽지 못한다.
+        told = office.visit(read=str(file), link=str(file))
+        assert not told["read"] and not told["link"], file
+    # 전용 계정에서는 DB의 소켓에 닿을 수 있고, 누구인지는 DB가 계정을 보고 가린다.
+    database = () if DEDICATED else (home / "run" / ".s.PGSQL.5432",)
+    for line in (home / "extensions" / "order" / "order.sock", *database):
+        assert line.is_socket()
+        assert not office.visit(connect=str(line))["connect"], line
     programs = home / "extensions" / "programs"
     [program] = (programs / "etl").iterdir()
     for folder in (programs, programs / "etl", program, program / "bin", home / "extensions"):
