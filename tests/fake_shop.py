@@ -22,7 +22,7 @@ _LIBRARY = "adb_test_library-1.0-py3-none-any.whl"
 #: 확장인 척하는 프로그램. `read`로 파일이 열리는지, `write`로 폴더에 쓸 수 있는지, `connect`로
 #: 소켓에 닿는지, `link`로 파일을 제 폴더에 이어 붙일 수 있는지 답한다. `spawn`이면 다른 것도 켠다.
 _PROGRAM = """
-import http.server, json, os, pathlib, socket, subprocess, sys, urllib.parse
+import http.server, json, os, pathlib, socket, socketserver, subprocess, sys, urllib.parse
 import adb_test_library
 
 VERSION, HOW = {version!r}, {how!r}
@@ -57,6 +57,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
 
+class Server(socketserver.ThreadingTCPServer):
+    # `HTTPServer`는 켤 때 이 PC의 이름을 찾는다. GitHub의 macOS에서는 35초가 걸린다.
+    allow_reuse_address = daemon_threads = True
+
 def spawn():
     sleep = ["sleep", "600"]
     own = [subprocess.Popen(sleep, start_new_session=apart).pid for apart in (False, True)]
@@ -83,7 +87,7 @@ def main():
         sys.exit(1)
     (pathlib.Path.home() / "history").write_text(VERSION)
     port = int(sys.argv[sys.argv.index("--port") + 1])
-    http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
+    Server(("127.0.0.1", port), Handler).serve_forever()
 """
 
 
