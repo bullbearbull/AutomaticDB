@@ -35,3 +35,28 @@ def test_spaces_before_a_quoted_cell_do_not_hide_the_delimiter() -> None:
     rows = list(read_rows(file, shape, drop_empty_tail=False, fill_short=False))
     assert (file.delimiter, shape.titles) == (";", ("이름", "메모,추가"))
     assert [row.cells for row in rows] == [["가", "사과,배"], ["나", "감,귤"]]
+
+
+def test_a_quote_that_does_not_wrap_the_whole_cell_stays_as_written() -> None:
+    # 칸을 끝까지 감싸지 않은 따옴표는 값의 글자다.
+    file = open_csv('이름,크기\n가, "12"인치\n나, "b" c\n다, "b" "c"\n'.encode())
+    shape = measure(file)
+    rows = list(read_rows(file, shape, drop_empty_tail=False, fill_short=False))
+    assert [row.cells for row in rows] == [
+        ["가", ' "12"인치'],
+        ["나", ' "b" c'],
+        ["다", ' "b" "c"'],
+    ]
+
+
+def test_two_quote_marks_written_apart_do_not_join_rows_or_cells() -> None:
+    # 같음표로 쓴 따옴표 둘은 한 칸을 감싸는 따옴표가 아니다.
+    file = open_csv('이름,크기,색\n가, ",1\n나, ",2\n다, ", "\n라, ",12"\n'.encode())
+    shape = measure(file)
+    rows = list(read_rows(file, shape, drop_empty_tail=False, fill_short=False))
+    assert [row.cells for row in rows] == [
+        ["가", ' "', "1"],
+        ["나", ' "', "2"],
+        ["다", ' "', ' "'],
+        ["라", ' "', '12"'],
+    ]
