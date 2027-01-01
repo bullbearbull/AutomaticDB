@@ -126,7 +126,9 @@ class CsvFile:
 
     def records(self) -> Iterator[Record]:
         reader = csv.reader(
-            io.StringIO(self.text, newline=""), delimiter=self.delimiter, strict=True
+            io.StringIO(_spaces_around_quotes(self.text, self.delimiter), newline=""),
+            delimiter=self.delimiter,
+            strict=True,
         )
         self.blank_lines = 0
         line = 1
@@ -250,6 +252,88 @@ def _sep_delimiter(text: str) -> Delimiter | None:
     return None
 
 
+#: 따옴표로 감싼 칸 하나. 안의 따옴표는 두 번 적는다.
+_QUOTED = re.compile(r'"[^"]*(?:""[^"]*)*"')
+
+
+def _spaces_around_quotes(text: str, delimiter: Delimiter) -> str:
+    """따옴표로 감싼 칸 앞뒤의 빈칸을 뺀다. 칸 안과 감싸지 않은 칸의 빈칸은 그대로 둔다."""
+    if ' "' not in text and '\t"' not in text and '" ' not in text and '"\t' not in text:
+        return text
+    gap = "[" + " \t".replace(delimiter, "") + "]"
+    end_of_cell = f"(?:[{re.escape(delimiter)}\r\n]|\\Z)"
+    # 뺄 빈칸은 칸의 처음이나 끝에 있는 따옴표 곁에만 있다. 없으면 글자마다 훑지 않는다.
+    before = re.compile(rf'(?:\A|[{re.escape(delimiter)}\r\n]){gap}+"')
+    after = re.compile(rf'"{gap}+{end_of_cell}')
+    if before.search(text) is None and after.search(text) is None:
+        return text
+    rest_of_cell = re.compile(f"{gap}*{end_of_cell}")
+    # 큰 파일에서 글자마다 목록에 담으면 메모리를 많이 써서, 뺄 빈칸 사이의 토막만 담는다.
+    kept: list[str] = []
+    copied = 0
+    index = 0
+    field_start = True
+    quoted = False
+    after_quote = False
+    while index < len(text):
+        char = text[index]
+        if quoted:
+            index += 1
+            if char == '"':
+                if text[index : index + 1] == '"':
+                    index += 1
+                else:
+                    quoted = False
+                    after_quote = True
+            continue
+        if char in " \t" and char != delimiter and (field_start or after_quote):
+            end = index
+            while end < len(text) and text[end] in " \t" and text[end] != delimiter:
+                end += 1
+            following = text[end : end + 1]
+            if (
+                field_start
+                and following == '"'
+                and _wraps_the_cell(text, end, delimiter, rest_of_cell)
+            ) or (after_quote and following in ("", delimiter, "\r", "\n")):
+                kept.append(text[copied:index])
+                copied = index = end
+                continue
+            index = end
+            field_start = False
+            after_quote = False
+            continue
+        index += 1
+        if char == '"' and field_start:
+            quoted = True
+            field_start = False
+        elif char == delimiter or char in "\r\n":
+            field_start = True
+            after_quote = False
+        else:
+            field_start = False
+            after_quote = False
+    kept.append(text[copied:])
+    return "".join(kept)
+
+
+def _wraps_the_cell(
+    text: str, start: int, delimiter: Delimiter, rest_of_cell: re.Pattern[str]
+) -> bool:
+    """`start`의 따옴표를 여는 따옴표로 읽어도 되는지. 아니면 앞의 빈칸째 글자 그대로 둔다."""
+    wrapped = _QUOTED.match(text, start)
+    if wrapped is None or rest_of_cell.match(text, wrapped.end()) is None:
+        return False
+    # 줄을 넘거나 구분 기호로 시작하면, 따로 적힌 따옴표 둘(같음표 등)일 수 있다.
+    # 한 칸으로 읽으면 줄이나 칸이 말없이 합쳐진다.
+    inside = wrapped[0][1:-1]
+    return (
+        "\n" not in inside
+        and "\r" not in inside
+        and not inside.lstrip(" \t".replace(delimiter, "")).startswith(delimiter)
+    )
+
+
 def _quotes_aligned(text: str, delimiter: Delimiter) -> bool:
     """따옴표가 칸의 처음과 끝에만 있는가. 표본 끝의 열린 따옴표는 둔다."""
     quoted = False
@@ -284,15 +368,16 @@ def _guess_delimiter(text: str) -> Delimiter:
     head = "".join(lines[:_LOOK_LINES])
 
     def score(delimiter: Delimiter) -> tuple[float, int, int]:
+        sample = _spaces_around_quotes(head, delimiter)
         widths = [
             len(cells)
-            for cells in csv.reader(io.StringIO(head, newline=""), delimiter=delimiter)
+            for cells in csv.reader(io.StringIO(sample, newline=""), delimiter=delimiter)
             if any(cell.strip() for cell in cells)
         ]
         if not widths or widths[0] < 2:
             return 0.0, 0, 0
         consistent = sum(w == widths[0] for w in widths) / len(widths)
-        return consistent, int(_quotes_aligned(head, delimiter)), widths[0]
+        return consistent, int(_quotes_aligned(sample, delimiter)), widths[0]
 
     try:
         return max(DELIMITERS, key=score)
