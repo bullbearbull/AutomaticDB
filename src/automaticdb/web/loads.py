@@ -141,7 +141,14 @@ async def _propose(
 ) -> None:
     """열마다 넣을 컬럼이나 새 이름을, 새 표이면 이름과 비슷한 표를 권한다."""
     columns = found["columns"]
-    taken: set[str] = set() if target is None else {c.name for c in target.columns}
+    if target is None:
+        taken: set[str] = set()
+    else:
+        # 숨긴 컬럼도 표에는 남아 있어 같은 이름으로는 더할 수 없다.
+        cursor = await conn.execute(
+            "SELECT name FROM catalog.column_entry WHERE table_id = %s", [target.table_id]
+        )
+        taken = {row[0] for row in await cursor.fetchall()}
     for column in columns:
         column["name"] = propose_name(column["title"], taken, f"column_{column['index'] + 1}")
         taken.add(column["name"])
@@ -387,7 +394,12 @@ def _missing(table: Table, filled: list[Column]) -> list[str]:
 
 
 async def _read_batch(
-    conn: psycopg.AsyncConnection, batch_id: int, person: Person, *, own: bool
+    conn: psycopg.AsyncConnection,
+    batch_id: int,
+    person: Person,
+    *,
+    own: bool,
+    lock: bool = True,
 ) -> dict[str, Any]:
     cursor = await conn.cursor(row_factory=dict_row).execute(
         """
@@ -401,8 +413,8 @@ async def _read_batch(
         WHERE b.batch_id = %s
           -- 프로그램이 보낸 조각은 여기서 보고 되돌리기만 한다. 넣는 길은 따로 있다.
           AND (NOT %s OR b.account_id = %s AND b.feed_id IS NULL)
-        FOR UPDATE OF b
-        """,
+        """
+        + (" FOR UPDATE OF b" if lock else ""),
         [batch_id, own, person.account_id],
     )
     row = await cursor.fetchone()
@@ -844,7 +856,7 @@ async def list_loads(
 async def read_load(request: Request, person: LoggedIn, batch_id: BatchId) -> JSONResponse:
     person.require(DATA_LOAD)
     async with services(request).loader.connection() as conn:
-        batch = await _read_batch(conn, batch_id, person, own=False)
+        batch = await _read_batch(conn, batch_id, person, own=False, lock=False)
         cursor = await conn.execute(
             "SELECT line, error, column_name FROM load.rejected_row WHERE batch_id = %s"
             " ORDER BY line LIMIT %s",

@@ -84,27 +84,65 @@ def _object(fields: dict[str, Any]) -> dict[str, Any]:
 
 
 def read(answer: str, asked: dict[str, Any]) -> dict[str, Any]:
-    """답에서 쓸 수 있는 것만 남긴다. 쓰지 못할 이름은 비워 두어, 받은 이름을 쓰게 한다."""
-    told = json.loads(answer)
+    """답에서 쓸 수 있는 것만 남긴다. 쓰지 못할 이름은 비워 두어, 받은 이름을 쓰게 한다.
+
+    모양이 어긋난 답은 받지 않는다. 받아 두면 다시 묻지 않게 되기 때문이다.
+    """
+    told = _told(answer)
     labels: dict[str, str | None] = {}
     personal = []
     for one in asked["columns"]:
         said = told["columns"][one["name"]]
+        if not isinstance(said, dict) or not isinstance(said.get("personal"), bool):
+            raise ValueError("답의 모양이 맞지 않다")
         label = said.get("label", "")
+        if not isinstance(label, str) or (not one["label"] and "label" not in said):
+            raise ValueError("답의 모양이 맞지 않다")
         labels[one["name"]] = _usable(label, one["name"])
         # 주민등록번호 같은 이름은 틀릴 때가 있어 쓰지 않고, 등급만 올린다.
-        if said["personal"] is True or numbers.propose(label):
+        if said["personal"] or numbers.propose(label):
             personal.append(one["name"])
-    # 이름이 같은 컬럼이 둘이면 어느 것인지 알 수 없다.
-    count = Counter([*labels.values(), *(one["label"] for one in asked["columns"])])
+    # 이름이 같은 컬럼이 둘이면 어느 것인지 알 수 없다. 띄어쓰기만 달라도 같은 이름이다.
+    count = Counter(
+        _same(one) for one in [*labels.values(), *(c["label"] for c in asked["columns"])]
+    )
     return {
         "label": _usable(told["table"], asked["dataset"]),
         "row_meaning": _usable(told["row"], asked["dataset"]) or "",
         "columns": {
-            name: {"label": label if count[label] == 1 else None, "personal": name in personal}
+            name: {
+                "label": label if count[_same(label)] == 1 else None,
+                "personal": name in personal,
+            }
             for name, label in labels.items()
         },
     }
+
+
+def _told(answer: str) -> dict[str, Any]:
+    """답 앞뒤에 붙은 글은 버린다. 같은 칸을 두 번 적은 답은 받지 않는다."""
+    start = answer.find("{")
+    if start < 0:
+        raise ValueError("답에서 표의 이름을 찾지 못했다")
+    told, _ = json.JSONDecoder(object_pairs_hook=_once).raw_decode(answer[start:])
+    if not isinstance(told, dict) or not isinstance(told.get("columns"), dict):
+        raise ValueError("답의 모양이 맞지 않다")
+    if "table" not in told or "row" not in told:
+        raise ValueError("답의 모양이 맞지 않다")
+    return told
+
+
+def _once(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    told: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in told:
+            raise ValueError("답에 같은 칸이 두 번 있다")
+        told[key] = value
+    return told
+
+
+def _same(label: str | None) -> str | None:
+    return "".join(label.split()).casefold() if label else None
 
 
 def _usable(text: str, name: str) -> str | None:
@@ -112,5 +150,6 @@ def _usable(text: str, name: str) -> str | None:
         label = _LABEL.validate_python(text)
     except ValidationError:
         return None
-    is_plain = label != name and len(label) <= _LONGEST and not numbers.propose(label)
+    is_plain = label.casefold() != name.casefold() and len(label) <= _LONGEST
+    is_plain = is_plain and not numbers.propose(label)
     return label if is_plain else None

@@ -6,8 +6,10 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import shutil
 import threading
+import urllib.error
 import urllib.request
 from http.client import HTTPException
 from pathlib import Path
@@ -93,12 +95,20 @@ class Store:
 
     def _fetch_all(self) -> Failure | None:
         waits = iter(_WAITS_S)
+        first = True
         while (before := self.done) < self.model.size:
             if shutil.disk_usage(self._part.parent).free < self.model.size - before + self._spare:
                 return "no_space"
-            self._fetch_on(before)
+            fetched = self._fetch_on(before, restart=first)
+            first = False
             if self._stop.is_set():
                 return None
+            if fetched == "restart":
+                continue
+            if fetched == "wrong":
+                self.failure = "wrong_file"
+                self._part.unlink(missing_ok=True)
+                return self.failure
             if self.done > before:
                 waits = iter(_WAITS_S)
             elif self._stop.wait(wait := next(waits, 0.0)) or not wait:
@@ -115,23 +125,46 @@ class Store:
         self._part.rename(self.path)
         return None
 
-    def _fetch_on(self, start: int) -> None:
-        """받은 데까지의 뒤를 잇는다. 끊기면 받은 만큼 남기고 돌아온다."""
+    def _fetch_on(self, start: int, *, restart: bool) -> Literal["restart", "wrong"] | None:
+        """받은 데까지의 뒤를 잇는다. 끊기면 받은 만큼 남기고 돌아온다.
+
+        처음부터 다시 받아야 하면 "restart", 다른 파일이면 "wrong"을 돌려준다.
+        """
         request = urllib.request.Request(self.model.url, headers={"Range": f"bytes={start}-"})
         try:
             answer = urllib.request.urlopen(request, timeout=_TIMEOUT_S)
+        except urllib.error.HTTPError as error:
+            error.close()
+            # 받던 파일보다 짧아졌으면 이어 받을 자리가 없다. 처음부터 받는다.
+            if restart and start and error.code == 416:
+                with self._part.open("wb"):
+                    pass
+                return "restart"
+            return None
         except (OSError, HTTPException):
-            return
+            return None
         with answer, self._part.open("r+b") as file:
             # 이어 주지 않는 곳이면 처음부터 온다.
-            file.truncate(start if answer.status == 206 else 0)
+            at = start if answer.status == 206 else 0
+            if answer.status == 206:
+                told = re.match(r"bytes (\d+)-\d+/(\d+)", answer.headers.get("Content-Range", ""))
+                if told is not None:
+                    if int(told.group(2)) != self.model.size:
+                        # 전체 크기가 다르면 이어 받아도 맞는 파일이 되지 않는다.
+                        return "wrong"
+                    if int(told.group(1)) > start:
+                        # 건너뛴 만큼은 채울 수 없어 버린다.
+                        return None
+                    at = int(told.group(1))
+            file.truncate(at)
             file.seek(0, 2)
             while not self._stop.is_set() and file.tell() <= self.model.size:
                 try:
                     # 모이기를 기다리지 않고 온 만큼 받는다. 느린 곳에서도 바로 멈출 수 있다.
                     chunk = answer.read1(_CHUNK)
                 except (OSError, HTTPException):
-                    return
+                    return None
                 if not chunk:
-                    return
+                    return None
                 file.write(chunk)
+        return None

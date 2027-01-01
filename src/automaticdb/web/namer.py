@@ -142,18 +142,25 @@ async def _put_off(conn: psycopg.AsyncConnection, feed_id: int) -> None:
 
 
 async def _keep(conn: psycopg.AsyncConnection, feed_id: int, names: Names) -> None:
-    """앞서 물은 컬럼의 이름에 더하고, 이제 오지 않는 컬럼은 지운다. 표의 이름은 그대로 둔다."""
+    """앞서 물은 컬럼의 이름에 더하고, 이제 오지 않는 컬럼은 지운다.
+
+    이미 정한 표의 이름과 행의 뜻은 그대로 두고, 비어 있던 것은 이번 답으로 채운다.
+    """
     told = names.model_dump()
     await conn.execute(
         """
         UPDATE load.guess SET tries = 0, not_before = now(),
-            names = %(names)s::jsonb || names || jsonb_build_object('columns', (
-                SELECT coalesce(jsonb_object_agg(one.key, one.value), '{}')
-                FROM jsonb_each(names -> 'columns' || %(columns)s::jsonb) one
-                WHERE one.key IN (
-                    SELECT asked.value ->> 'name'
-                    FROM load.feed f, jsonb_array_elements(f.proposal -> 'columns') asked
-                    WHERE f.feed_id = %(feed_id)s)))
+            names = jsonb_build_object(
+                'label', coalesce(nullif(names ->> 'label', ''), %(names)s::jsonb ->> 'label'),
+                'row_meaning', coalesce(nullif(names ->> 'row_meaning', ''),
+                                        %(names)s::jsonb ->> 'row_meaning', ''),
+                'columns', (
+                    SELECT coalesce(jsonb_object_agg(one.key, one.value), '{}')
+                    FROM jsonb_each(names -> 'columns' || %(columns)s::jsonb) one
+                    WHERE one.key IN (
+                        SELECT asked.value ->> 'name'
+                        FROM load.feed f, jsonb_array_elements(f.proposal -> 'columns') asked
+                        WHERE f.feed_id = %(feed_id)s)))
         WHERE feed_id = %(feed_id)s
         """,
         {"names": Jsonb(told), "columns": Jsonb(told["columns"]), "feed_id": feed_id},

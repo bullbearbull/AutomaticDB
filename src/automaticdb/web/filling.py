@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import unicodedata
 from collections import Counter
 from typing import Any
 
@@ -93,17 +94,40 @@ async def _fill_in(conn: psycopg.AsyncConnection, feeds: list[dict[str, Any]]) -
         _drop_twins(feed)
 
 
+def _plain_name(text: str) -> str:
+    """화면에 적히는 이름. 화면처럼 보이지 않는 글자를 지우고 빈칸을 하나로 묶는다."""
+    kept: list[str] = []
+    gap = False
+    for letter in text:
+        kind = unicodedata.category(letter)
+        if kind == "Cf":
+            continue
+        if kind[0] in ("C", "Z"):
+            gap = bool(kept)
+            continue
+        if gap:
+            kept.append(" ")
+            gap = False
+        kept.append(letter)
+    return "".join(kept)[:60].strip()
+
+
+def _shown(column: dict[str, Any]) -> str:
+    """그 컬럼이 화면에 적히는 이름. 이름이 없으면 보내온 이름이나 컬럼 이름을 쓴다."""
+    filled = column["filled"]
+    return _plain_name(filled.get("label") or column.get("source") or "") or column["name"]
+
+
 def _drop_twins(feed: dict[str, Any]) -> None:
     """AI가 지은 이름이 표의 다른 이름과 같으면 쓰지 않는다. 어느 컬럼인지 알 수 없게 된다."""
     labels = feed.pop("labels")
-    filled = [
-        one["filled"] for one in (feed["proposal"] or {"columns": []})["columns"] if "filled" in one
-    ]
-    count = Counter(one["label"] for one in filled)
+    filled = [one for one in (feed["proposal"] or {"columns": []})["columns"] if "filled" in one]
+    count = Counter(_shown(column) for column in filled)
     if feed["table"] and not feed["table_hidden"]:
-        count.update(labels)
-    for one in filled:
-        if one["from"].get("label") == "ai" and count[one["label"]] > 1:
+        count.update(_plain_name(label) for label in labels)
+    for column in filled:
+        one = column["filled"]
+        if one["from"].get("label") == "ai" and count[_shown(column)] > 1:
             one["label"] = None
             del one["from"]["label"]
 

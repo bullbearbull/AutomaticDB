@@ -47,15 +47,40 @@ async def list_changes(
     request: Request, person: LoggedIn, table: Annotated[str | None, Query(max_length=63)] = None
 ) -> JSONResponse:
     person.require(DATA_READ)
+    # 이름을 바꾸기 전의 기록은 옛 이름으로 남아 있다. 바꾼 기록을 거슬러 옛 이름까지 본다.
+    # 옛 이름은 이름을 바꾼 기록보다 앞의 것만 이 표의 것이다.
+    names: list[tuple[str, int | None]] = []
+    if table is not None:
+        name: str = table
+        before: int | None = None
+        while True:
+            names.append((name, before))
+            renamed = await _rows(
+                request,
+                """
+                SELECT detail ->> 'was' AS was, change_id FROM catalog.change_history
+                WHERE table_name = %s AND what = 'table.rename'
+                  AND (%s::bigint IS NULL OR change_id < %s)
+                ORDER BY change_id DESC LIMIT 1
+                """,
+                [name, before, before],
+            )
+            if not renamed or not renamed[0]["was"]:
+                break
+            name, before = renamed[0]["was"], renamed[0]["change_id"]
+    where = " OR ".join(
+        "(h.table_name = %s AND (%s::bigint IS NULL OR h.change_id < %s))" for _ in names
+    )
+    values: list[Any] = [value for name, before in names for value in (name, before, before)]
     rows = await _rows(
         request,
-        """
+        f"""
         SELECT h.change_id, h.at, a.name AS by, h.table_name AS table, h.what, h.detail
         FROM catalog.change_history h JOIN access.account a USING (account_id)
-        WHERE %s::text IS NULL OR h.table_name = %s
+        WHERE {where or "TRUE"}
         ORDER BY h.change_id DESC LIMIT %s
         """,
-        [table, table, _LISTED],
+        [*values, _LISTED],
     )
     return success(request.state.request_id, {"changes": rows})
 
@@ -83,6 +108,7 @@ async def list_hidden(request: Request, person: LoggedIn) -> JSONResponse:
 @router.get("/number-systems", summary="사람을 가리키는 번호의 체계")
 async def list_number_systems(request: Request, person: LoggedIn) -> JSONResponse:
     person.require(SCHEMA_APPROVE)
+    # 가리키는 컬럼이 없어진 체계는 다시 고를 수 있게 두지 않는다.
     rows = await _rows(
         request,
         """
@@ -91,7 +117,11 @@ async def list_number_systems(request: Request, person: LoggedIn) -> JSONRespons
             FROM catalog.column_entry e JOIN catalog.table_entry t USING (table_id)
             WHERE e.number_system = s.system_id ORDER BY 1
         ) AS used_by
-        FROM catalog.number_system s ORDER BY s.created_at
+        FROM catalog.number_system s
+        WHERE EXISTS (
+            SELECT 1 FROM catalog.column_entry e WHERE e.number_system = s.system_id
+        )
+        ORDER BY s.created_at
         """,
         [],
     )

@@ -144,7 +144,7 @@ async def _receive(request: Request, what_to_do: Say = _SPLIT, most: int = MOST_
 
 
 def _gzipped(request: Request) -> bool:
-    encoding = request.headers.get("content-encoding", "identity").strip().lower()
+    encoding = request.headers.get("content-encoding", "identity").strip().lower() or "identity"
     if encoding not in ("gzip", "identity"):
         raise invalid(
             Say("지원하지 않는 압축 형식입니다.", "This compression isn't supported."),
