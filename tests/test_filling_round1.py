@@ -2,20 +2,47 @@
 
 from __future__ import annotations
 
-import asyncio
+import json
 from collections.abc import Callable, Iterator
 from typing import Any, cast
 
-import psycopg
 import pytest
-from psycopg.types.json import Jsonb
 
 from automaticdb.postgres import LOADER_ROLE
 from automaticdb.web.filling import _drop_twins
+from tests.conftest import WEB, Server, run_python
+from tests.feeding import Office, Piece
+
+_KEEP = """
+import asyncio, json, sys
+
+import psycopg
+from psycopg.types.json import Jsonb
+
 from automaticdb.web.helper import Names
 from automaticdb.web.namer import _keep
-from tests.conftest import Server
-from tests.feeding import Office, Piece
+
+folder, role, feed_id, old, new = sys.argv[1:]
+
+
+async def main():
+    async with await psycopg.AsyncConnection.connect(
+        host=folder, dbname="automaticdb", user=role, autocommit=True
+    ) as conn:
+        await conn.execute(
+            "INSERT INTO load.guess (feed_id, names) VALUES (%s, %s)"
+            " ON CONFLICT (feed_id) DO UPDATE SET names = excluded.names",
+            [json.loads(feed_id), Jsonb(json.loads(old))],
+        )
+        await _keep(conn, json.loads(feed_id), Names.model_validate(json.loads(new)))
+        cursor = await conn.execute(
+            "SELECT names FROM load.guess WHERE feed_id = %s", [json.loads(feed_id)]
+        )
+        print(json.dumps((await cursor.fetchone())[0]))
+
+
+asyncio.run(main())
+"""
 
 
 def _column(name: str, source: str, label: str | None, by: str | None = None) -> dict[str, Any]:
@@ -64,28 +91,19 @@ def test_a_later_answer_fills_in_a_name_left_empty(office: Office) -> None:
     program.one(Piece("round1_fill", ["no", "emp_nm"], [["1", "가"]], ["no"]))
     feed_id = office.feed("round1_fill")["feed_id"]
 
-    async def keep(old: dict[str, Any], new: dict[str, Any]) -> dict[str, Any]:
-        conn = await psycopg.AsyncConnection.connect(
-            host=str(office.server.home / "run"),
-            dbname="automaticdb",
-            user=LOADER_ROLE,
-            autocommit=True,
+    def keep(old: dict[str, Any], new: dict[str, Any]) -> dict[str, Any]:
+        # 리눅스의 전용 계정 시험에서는 화면 계정만 `loader`로 붙을 수 있다.
+        answer = run_python(
+            WEB,
+            _KEEP,
+            str(office.server.home / "run"),
+            LOADER_ROLE,
+            json.dumps(feed_id),
+            json.dumps(old),
+            json.dumps(new),
         )
-        try:
-            await conn.execute(
-                "INSERT INTO load.guess (feed_id, names) VALUES (%s, %s)"
-                " ON CONFLICT (feed_id) DO UPDATE SET names = excluded.names",
-                [feed_id, Jsonb(old)],
-            )
-            await _keep(conn, feed_id, Names.model_validate(new))
-            cursor = await conn.execute(
-                "SELECT names FROM load.guess WHERE feed_id = %s", [feed_id]
-            )
-            row = await cursor.fetchone()
-            assert row is not None
-            return cast("dict[str, Any]", row[0])
-        finally:
-            await conn.close()
+        assert answer.returncode == 0, answer.stderr
+        return cast("dict[str, Any]", json.loads(answer.stdout))
 
     first = {
         "label": None,
@@ -97,15 +115,13 @@ def test_a_later_answer_fills_in_a_name_left_empty(office: Office) -> None:
         "row_meaning": "기록 한 건",
         "columns": {"emp_nm": {"label": "직원 이름", "personal": True}},
     }
-    got = asyncio.run(keep(first, later))
+    got = keep(first, later)
     assert (got["label"], got["row_meaning"]) == ("지은 표 이름", "기록 한 건")
     assert got["columns"] == {"emp_nm": {"label": "직원 이름", "personal": True}}
 
     # 먼저 지은 이름이 있으면 뒤의 답으로 바꾸지 않는다.
-    kept = asyncio.run(
-        keep(
-            {"label": "먼저 지은 이름", "row_meaning": "먼저 뜻", "columns": {}},
-            {**later, "label": "나중 표 이름", "row_meaning": "나중 뜻"},
-        )
+    kept = keep(
+        {"label": "먼저 지은 이름", "row_meaning": "먼저 뜻", "columns": {}},
+        {**later, "label": "나중 표 이름", "row_meaning": "나중 뜻"},
     )
     assert (kept["label"], kept["row_meaning"]) == ("먼저 지은 이름", "먼저 뜻")
